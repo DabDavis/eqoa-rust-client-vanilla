@@ -2,13 +2,13 @@
 //! reply 0x0E02, a stale serial dropped), `VIWndWhoList` (ten rows of name,
 //! race, class and level in a titled window, "searching..." while the reply
 //! is out) and `VIWndOptionList`, the popup a row opens: Tell (the edit box,
-//! then `/t name text`), Invite (`InviteToGroup`), Mail (not ported). A
-//! pointer (`pointer`) selects a row and opens its popup from the selection;
-//! off the popup it closes it.
+//! then `/t name text`), Invite (`InviteToGroup`), Mail (a letter to the
+//! player over the list: `Play::buddy_mail`). A pointer (`pointer`) selects
+//! a row and opens its popup from the selection; off the popup it closes it.
 //!
 //! Not the game's: the rows' order. The game shows the list as the server
 //! sent it; here it is sorted (`Sort`, F3 20261023-085524 and -090229, the
-//! user's choice), by name from the start, and ○ (C on the keyboard) or a
+//! user's choice), by name each time the list opens, and ○ (C on the keyboard) or a
 //! click on a column's heading sorts it by that column instead.
 //!
 //! A server whose patch sorts the list itself (the reference server's S2, `PatchSort`)
@@ -244,6 +244,19 @@ impl PatchSort {
         Some(PatchSort { race_rank, class_rank, name_bytes, back, on, marks, before, after, legend, sort_word })
     }
 
+    /// The legend's sort, alone: its keys and its word, the format after the
+    /// third `%S` (Select, Exit and Update before it). None when the format
+    /// has not four.
+    pub fn sort_legend(&self) -> Option<Vec<u16>> {
+        let at: Vec<usize> = self.legend.windows(2).enumerate().filter(|(_, w)| w == b"%S").map(|(i, _)| i).collect();
+        if at.len() != 4 {
+            return None;
+        }
+        let rest = &self.legend[at[2] + 2..];
+        let start = rest.iter().position(|&c| c != b' ').unwrap_or(rest.len());
+        Some(crate::searchwnd::format(&rest[start..], &[&self.sort_word], 256))
+    }
+
     /// The session's patch's, if it sorts the who list.
     pub fn current() -> Option<Arc<PatchSort>> {
         crate::s2::get().image.as_deref().and_then(PatchSort::read).map(Arc::new)
@@ -318,6 +331,11 @@ const HEADING: i32 = -10;
 /// The client's word for its sort in the legends (no WORDS.TXT entry).
 pub const SORT: &str = "Sort";
 
+/// The most choices an [`OptionList`] shows at once (ours): CLIENT's own lists
+/// are short and make a row a choice; a longer one (a mail's Attach, a pick of
+/// the whole pack) ran off the screen and now scrolls with its selection.
+pub const OPTION_ROWS: i32 = 10;
+
 /// `VIWndOptionList`: choices under a title, the chosen one ticked.
 #[derive(Default)]
 pub struct OptionList {
@@ -327,6 +345,8 @@ pub struct OptionList {
     width: i32,
     rows: i32,
     pub sel: i32,
+    /// the first choice shown, of more than [`OPTION_ROWS`]
+    top: i32,
     pub visible: bool,
     window: Window,
     /// the choices drawn, for a pointer
@@ -355,8 +375,9 @@ impl OptionList {
             w = w.max(vui.string_width(r, o) + 80);
         }
         self.width = w;
-        self.rows = options.len() as i32 + 3;
+        self.rows = (options.len() as i32).min(OPTION_ROWS) + 3;
         self.options = options;
+        self.top = 0;
         self.window.init(vui, r, center, self.width, self.rows, 0);
         self.window.set_title(Some(title));
         self.sel = 0;
@@ -370,10 +391,12 @@ impl OptionList {
         let t = self.title.clone();
         self.window.set_title(Some(&t));
         self.sel = 0;
+        self.top = 0;
     }
 
     /// `OnKeyDown`: up/down move the tick, Enter and Triangle close it with
-    /// the choice, accepted or not (308).
+    /// the choice, accepted or not (308). Ours: left/right move it a page in
+    /// a list longer than it shows.
     pub fn key(&mut self, key: i32, now: i64, cues: &mut Vec<i32>) -> Option<(i32, bool)> {
         match key {
             19 | 138 => {
@@ -388,6 +411,17 @@ impl OptionList {
             20 | 139 => {
                 if self.sel < self.options.len() as i32 - 1 {
                     self.sel += 1;
+                    self.window.reset_tick_pulse(now);
+                    cues.push(11);
+                } else {
+                    cues.push(9);
+                }
+            }
+            17 | 18 | key::LEFT | key::RIGHT if self.options.len() as i32 > OPTION_ROWS => {
+                let by = if matches!(key, 17 | key::LEFT) { -OPTION_ROWS } else { OPTION_ROWS };
+                let to = (self.sel + by).clamp(0, self.options.len() as i32 - 1);
+                if to != self.sel {
+                    self.sel = to;
                     self.window.reset_tick_pulse(now);
                     cues.push(11);
                 } else {
@@ -415,14 +449,26 @@ impl OptionList {
         self.hits.clear();
         let (tl, br) = (self.window.top_left(), self.window.bottom_right());
         self.hits.push([tl[0], tl[1], br[0], br[1]], -1);
-        for (i, o) in self.options.iter().enumerate() {
-            self.window.text(vui, r, o, 40, i as i32 + 1, UI_COLORS[(self.sel == i as i32) as usize], 0);
-            self.hits.push(rows_rect(&self.window, vui, r, 40, i as i32 + 1, self.width - 80, 1), i as i32);
+        let n = self.options.len() as i32;
+        if n > OPTION_ROWS {
+            self.top = self.top.clamp((self.sel - OPTION_ROWS + 1).max(0), self.sel.max(0)).min(n - OPTION_ROWS);
+            self.window.draw_frame_vscroll(vui, r, 30, 1, self.width - 65, OPTION_ROWS, self.top as f32 / (n - OPTION_ROWS) as f32);
         }
-        self.window.tick_r(vui, r, 36, self.sel + 1, true);
+        for (i, o) in self.options.iter().enumerate().skip(self.top as usize).take(OPTION_ROWS as usize) {
+            let (i, row) = (i as i32, i as i32 - self.top + 1);
+            self.window.text(vui, r, o, 40, row, UI_COLORS[(self.sel == i) as usize], 0);
+            self.hits.push(rows_rect(&self.window, vui, r, 40, row, self.width - 80, 1), i);
+        }
+        self.window.tick_r(vui, r, 36, self.sel - self.top + 1, true);
         let w = |id: i32| vui.words.get(id, vui.language).to_string();
         let s = wide(&format!("|x{}   |t{}", w(212), w(213)));
         self.window.text(vui, r, &s, 40, self.rows - 1, UI_COLORS[0], 0);
+        // where in the list: the PC interface draws no scroll bar
+        if n > OPTION_ROWS {
+            let at = wide(&format!("{}/{n}", self.sel + 1));
+            let x = self.width - 40 - vui.string_width(r, &at);
+            self.window.text(vui, r, &at, x, self.rows - 1, UI_COLORS[0], 0);
+        }
     }
 }
 
@@ -438,7 +484,7 @@ pub enum WhoUp {
     /// Invite: `InviteToGroup` with the row as a `VIInviteRec` (its +0x1C
     /// the id)
     Invite(String, u32),
-    /// Mail: the gram window (not ported)
+    /// Mail: the list's own compose, `name` its To
     Mail(String),
 }
 
@@ -457,7 +503,8 @@ pub struct WhoList {
     /// (`HEADING - column`), and when (for a pointer)
     hits: Hits,
     now: i64,
-    /// the column the rows are sorted by (the client's, kept while it runs)
+    /// the column the rows are sorted by (the client's, from the name each
+    /// time the list opens)
     pub sort: Sort,
     /// the rows' order as last drawn (`order`)
     view: Vec<usize>,
@@ -566,7 +613,9 @@ impl WhoList {
     }
     /// `OnMessage` 295 from outside: the window and the status box set up
     /// and titled (730, 271), the popup's three choices (425, 942, 515)
-    /// under 422.
+    /// under 422; the rows sorted by name again (the client's: Update keeps
+    /// the column, a list opened again does not; the patch's sort is done
+    /// again when the column was another).
     pub fn open(&mut self, vui: &Vui, r: &dyn Raster) {
         let w = |id: i32| wide(vui.words.get(id, vui.language));
         self.window.init(vui, r, [320, 180], 600, 13, 0);
@@ -581,6 +630,12 @@ impl WhoList {
         self.top = 0;
         self.flash.reset();
         self.patch = PatchSort::current();
+        // a column changed as a key changes it (the patch's sort done again);
+        // by name already, a list sent again keeps the server's order
+        if self.sort != Sort::default() {
+            self.set_sort(Sort::default());
+        }
+        self.keep = None;
     }
 
     /// `OnKeyDown`/`OnKeyUp` (the popup's while it is up).
@@ -696,7 +751,7 @@ impl WhoList {
             let c = UI_COLORS[(i == self.sel) as usize];
             let race = crate::racelabel::short(&e.name).map_or_else(|| w(race_word(e.race)), |s| wide(&s));
             let class = crate::classlabel::long(&e.name).map_or_else(|| w(class_word(e.class)), |s| wide(&s));
-            self.window.text_box(vui, r, &wide(&e.name), x[0], row, x[1] - x[0], 1, c, 2);
+            lang::plain(|| self.window.text_box(vui, r, &wide(&e.name), x[0], row, x[1] - x[0], 1, c, 2));
             self.window.text_box(vui, r, &race, x[1], row, x[2] - x[1], 1, c, 2);
             self.window.text_box(vui, r, &class, x[2], row, x[3] - x[2], 1, c, 2);
             self.window.text_box(vui, r, &wide(&e.level.to_string()), x[3], row, width - x[3] - 40, 1, c, 2);
@@ -712,7 +767,7 @@ impl WhoList {
         // patch's, with its keys and its word, when it sorts
         let legend = match &self.patch {
             Some(p) => crate::searchwnd::format(&p.legend, &[&w(212), &w(161), &w(811), &p.sort_word], 256),
-            None => wide(&format!("|x{}   |t{}   |s{}   |c{}: {}", word(212), word(161), word(811), SORT, word(self.sort.word()))),
+            None => wide(&format!("|x{}   |t{}   |s{}   |c{}", word(212), word(161), word(811), lang::fill("Sort: {}", &[&word(self.sort.word())]))),
         };
         self.window.text_box(vui, r, &legend, 30, 12, width - 60, 1, c0, 0);
         self.ticks -= 1;
@@ -766,8 +821,74 @@ pub(crate) fn step(flash: &mut KeyFlash, sel: &mut i32, n: i32, window: &mut Win
     }
 }
 
+/// What the who list's tests draw with and sort by, for the guild's too:
+/// a raster that records the strings it centres, and a patch's sort stood
+/// in for one read out of an S2.
+#[cfg(test)]
+pub mod testing {
+    use super::PatchSort;
+    use vi::ui::{Raster, wide};
+
+    /// What the patch's sort draws, by place: a recording raster.
+    #[derive(Default)]
+    pub struct Texts(pub Vec<([i32; 2], String)>);
+    impl crate::ui::Layout for Texts {}
+    impl Raster for Texts {
+        fn blit(&mut self, _: u32, _: u32, _: [i32; 2], _: [i32; 2], _: [i32; 2], _: i32, _: f32) {}
+        fn stretch_blit(&mut self, _: u32, _: u32, _: [i32; 2], _: [i32; 2], _: [i32; 2], _: [i32; 2], _: i32, _: f32) {}
+        fn fill_fan(&mut self, _: [f32; 4], _: [[i32; 2]; 4]) {}
+        fn blit_full(&mut self, _: u32, _: u32, _: [i32; 2], _: i32, _: f32) {}
+        fn draw_string(&mut self, _: [i32; 2], _: [f32; 4], _: &[u16]) {}
+        fn draw_centered_string(&mut self, at: [i32; 2], _: [f32; 4], s: &[u16], _: u32) {
+            self.0.push((at, String::from_utf16_lossy(s)));
+        }
+        fn string_width(&self, s: &[u16]) -> i32 {
+            s.len() as i32 * 8
+        }
+        fn point_size(&self) -> i32 {
+            20
+        }
+        fn viewport(&self) -> [i32; 4] {
+            [0, 0, 640, 448]
+        }
+        fn set_viewport(&mut self, _: [i32; 4]) {}
+    }
+
+    /// The short words of the races and the classes, as the window shows
+    /// them (the test's own spelling of the game's words).
+    pub const RACE_SHORT: [&str; 10] = ["HUM", "ELF", "DELF", "GNO", "DWF", "TRL", "BAR", "HLF", "ERU", "OGR"];
+    pub const CLASS_SHORT: [&str; 15] = ["WAR", "RAN", "PAL", "SK", "MNK", "BRD", "RGE", "DRD", "SHA", "CL", "MAG", "NEC", "ENC", "WIZ", "ALC"];
+
+    /// A patch's sort stood in for a test: ranks from A to Z by the short
+    /// words, its keys, marks, places and legend the test's own.
+    pub fn patch_sort() -> PatchSort {
+        let rank = |words: &[&str]| {
+            let mut order: Vec<usize> = (0..words.len()).collect();
+            order.sort_by_key(|&i| words[i]);
+            let mut r = [words.len() as u8; 16];
+            for (k, &i) in order.iter().enumerate() {
+                r[i] = k as u8;
+            }
+            r
+        };
+        PatchSort {
+            race_rank: rank(&RACE_SHORT),
+            class_rank: rank(&CLASS_SHORT),
+            name_bytes: 29,
+            back: [140, 136],
+            on: [142, 137],
+            marks: [wide("<"), wide(">")],
+            before: [35, 285, 385, 485],
+            after: [102, 352, 464, 564],
+            legend: b"|x%S |t%S |s%S |v|V%S".to_vec(),
+            sort_word: wide("Order"),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::testing::*;
     use super::*;
 
     fn reply(serial: i64, names: &[&str]) -> Vec<u8> {
@@ -1115,6 +1236,8 @@ mod tests {
         assert_eq!(art.heads[0][1], marked, "the search window's marks");
         assert_eq!(p.legend.windows(2).filter(|w| w == b"%S").count(), 4);
         assert!(!p.sort_word.is_empty());
+        let sort = p.sort_legend().expect("the guild's roster's legend: the sort alone");
+        assert!(sort.ends_with(&p.sort_word) && sort.len() > p.sort_word.len(), "its keys, then its word");
         assert!(PatchSort::read(&Image::default()).is_none(), "the control: no patch, no sort");
         let compare = img.call_target(img.call_target(img.call_target(CLIENT_BASE + at::GET_LIST).unwrap() + at::SORT).unwrap() + at::COMPARE).unwrap();
         let mut moved = patch.clone();
@@ -1203,6 +1326,51 @@ mod tests {
         // and the patch's keys are nothing to it
         c.key(&vui, &r, &who, 142, true, 0, &mut cues);
         assert_eq!(c.sort, Sort::Level);
+    }
+
+    /// The list opens sorted by name each time, whatever column it was left
+    /// sorted by, the cursor on the top row, the patch's sort's too; the
+    /// control: Update (Q) asks again and keeps the column.
+    #[test]
+    fn the_list_opens_sorted_by_name() {
+        use crate::pointer::testing::{NullRaster, vui};
+        let vui = vui();
+        let mut r = NullRaster;
+        // by level Bob is on top, by name Amy
+        let who = Who { list: vec![row("Zed", 0, 0, 30), row("Amy", 0, 0, 10), row("Bob", 0, 0, 50)], ..Default::default() };
+        let mut cues = Vec::new();
+        for patch in [None, Some(Arc::new(patch_sort()))] {
+            let mut l = WhoList::default();
+            l.open(&vui, &r);
+            l.patch = patch.clone();
+            l.draw(&vui, &mut r, &who, 0, true, &mut cues);
+            l.sel = 1;
+            for _ in 0..3 {
+                l.key(&vui, &r, &who, 135, true, 0, &mut cues);
+            }
+            assert_eq!(l.sort, Sort::Level);
+            // the control: Update keeps it
+            assert!(matches!(l.key(&vui, &r, &who, 113, true, 0, &mut cues), Some(WhoUp::Refresh)));
+            assert_eq!(l.sort, Sort::Level, "Update keeps the column");
+            // Escape, then the list opened again
+            assert!(matches!(l.key(&vui, &r, &who, 27, true, 0, &mut cues), Some(WhoUp::Close)));
+            l.open(&vui, &r);
+            l.patch = patch;
+            l.draw(&vui, &mut r, &who, 1000, true, &mut cues);
+            assert_eq!(l.sort, Sort::Name, "by name again");
+            assert_eq!((l.sel, who.list[l.view[0]].name.as_str()), (0, "Amy"), "Amy on top and selected");
+        }
+    }
+
+    /// The legend's sort alone (the guild's roster's): the format past its
+    /// third `%S`, the spaces before it dropped, with the patch's word. The
+    /// control: a format of another count of words has none.
+    #[test]
+    fn the_patchs_sort_legend_alone() {
+        let mut p = patch_sort();
+        assert_eq!(p.sort_legend(), Some(wide("|v|VOrder")));
+        p.legend = b"|x%S |t%S |v|V%S".to_vec();
+        assert_eq!(p.sort_legend(), None, "the control: three words");
     }
 
     /// With the patch's sort the heading sorted by is drawn between the

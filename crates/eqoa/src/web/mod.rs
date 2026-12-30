@@ -29,6 +29,7 @@ mod disc;
 // a server's own worlds, built off the disc into the origin's storage
 // (`crate::serverworlds`, web/worlds.js)
 mod worlds;
+pub(crate) use worlds::heap_bytes;
 // the GM panel's spell-visual preview (`crate::fxview`, web/fxview.html)
 mod fxview;
 pub mod pad;
@@ -394,12 +395,34 @@ pub fn field_cut() {
 }
 
 /// Paste: the browser's `paste` event's text into the edit box on the screen, as
-/// `editbox::paste_chars` lets it.
+/// `EditBox::paste` lets it.
 #[wasm_bindgen]
 pub fn field_paste(text: String) {
     if crate::editbox::field_up() {
         crate::editbox::ask_paste(text);
     }
+}
+
+/// The edit box on the screen takes letters past ASCII: the page's input has
+/// the keys for it on a computer too, where an accent or a word can be put
+/// together (main.js).
+#[wasm_bindgen]
+pub fn field_letters() -> bool {
+    crate::editbox::field_takes_letters()
+}
+
+/// Where the edit box's caret is on the canvas, in its pixels: left, top,
+/// width, height (`ime::caret_window` as last drawn); empty with none.
+#[wasm_bindgen]
+pub fn field_caret() -> Vec<i32> {
+    crate::ime::last_window().map_or_else(Vec::new, |v| v.to_vec())
+}
+
+/// What the page's input is putting together, for the edit box to show
+/// (`ime`); nothing, none is.
+#[wasm_bindgen]
+pub fn field_compose(text: String) {
+    crate::ime::compose(if crate::editbox::field_takes_letters() { &text } else { "" }, None);
 }
 
 /// What the Copy key takes with no edit box up: the chat lines selected, or the
@@ -439,6 +462,24 @@ pub fn has_touch_keyboard() -> bool {
 /// Escape.
 pub fn pointer_locked() -> bool {
     web_sys::window().and_then(|w| w.document()).and_then(|d| d.pointer_lock_element()).is_some()
+}
+
+/// Keep the art on the canvas rule, below the inline cursor: none that
+/// hides it during camera drags. Removing that override restores this image.
+pub fn set_pc_cursor(window: &winit::window::Window, frame: Option<(&[u8], [u16; 2])>) {
+    use winit::platform::web::WindowExtWebSys;
+    let Some(canvas) = window.canvas() else { return };
+    let style = canvas.style();
+    let url = frame.and_then(|(png, [x, y])| {
+        let binary: String = png.iter().copied().map(char::from).collect();
+        let data = web_sys::window()?.btoa(&binary).ok()?;
+        Some(format!("url(data:image/png;base64,{data}) {x} {y}, auto"))
+    });
+    if let Some(value) = url {
+        let _ = style.set_property("--eqoa-cursor", &value);
+    } else {
+        let _ = style.remove_property("--eqoa-cursor");
+    }
 }
 
 /// The cursor hidden over the window's canvas (`cursor: none`, as winit
@@ -567,12 +608,18 @@ pub fn disconnected(text: &str) {
 }
 
 /// What the disc image `file` is (`discs::describe`): `[ok, line]`, ok when
-/// it is the Frontiers disc the client is made for. The page's login card
-/// shows the line when the image is picked.
+/// it is the Frontiers disc the client is made for, all of it
+/// (`discs::cut_short`). The page's login card shows the line when the image
+/// is picked.
 #[wasm_bindgen]
 pub async fn disc_id(file: web_sys::File) -> Result<JsValue, JsValue> {
     let disc = WebDisc::open(file).await.map_err(|e| JsValue::from_str(&e))?;
-    let (ok, line) = crate::discs::describe(disc.boot().await.as_deref());
+    let (mut ok, mut line) = crate::discs::describe(disc.boot().await.as_deref());
+    // a copy cut short names itself right, so its bytes are judged apart
+    if let Some(warning) = disc.cut_short().await {
+        ok = false;
+        line = format!("{line} {warning}");
+    }
     Ok(js_sys::Array::of2(&ok.into(), &line.into()).into())
 }
 
@@ -732,15 +779,21 @@ pub fn page_port(var: &str) -> Option<u16> {
 fn rate(what: &'static str) {
     wasm_bindgen_futures::spawn_local(async move {
         let mut last = viewer::FRAMES.load(std::sync::atomic::Ordering::Relaxed);
+        let mut since = web_time::Instant::now();
         loop {
             sleep(1000).await;
             let n = viewer::FRAMES.load(std::sync::atomic::Ordering::Relaxed);
+            // over the time that really passed: a hidden tab's timers are slowed (once a
+            // minute after a while) while its frames go on (`hidden_tick`), so the first
+            // reading after it comes back covers all of that (petition 7125: "1000+ fps")
+            let secs = since.elapsed().as_secs_f64();
+            since = web_time::Instant::now();
             let mem = wasm_bindgen::memory().dyn_into::<js_sys::WebAssembly::Memory>().map_or(0.0, |m| m.buffer().dyn_into::<js_sys::ArrayBuffer>().map_or(0.0, |b| b.byte_length() as f64));
             let [lead, dry] = &crate::audio::PAGE_SOUND;
             let lead = lead.load(std::sync::atomic::Ordering::Relaxed);
             let sound = if lead > 0 { format!(" · sound +{lead} ms, dry {}", dry.load(std::sync::atomic::Ordering::Relaxed)) } else { String::new() };
             let fps = if crate::settings::client().show_fps {
-                format!(" · {} fps", n.wrapping_sub(last))
+                format!(" · {} fps", (f64::from(n.wrapping_sub(last)) / secs.max(0.001)).round())
             } else {
                 String::new()
             };
@@ -858,12 +911,15 @@ async fn gfx_on(canvas: web_sys::HtmlCanvasElement, again: Option<wgpu::Backend>
         .await
         .map_err(|e| format!("no graphics adapter: {e}"))?;
     let info = adapter.get_info();
+    // WebGPU frees nothing on a drop: what models and zones let go is
+    // destroyed (`render::dropped`, swept every frame)
+    render::dropped::enable(info.backend == wgpu::Backend::BrowserWebGpu);
     status(&format!("graphics: {} ({:?}){}", info.name, info.backend, if again.is_some() { ", a new device in place of the lost one" } else { "" }));
     BACKEND.with(|b| b.set(Some(info.backend)));
     // what the renderer asks the device (`render::device_info`): Edge and
     // Chrome 131's GPUDevice has no adapterInfo (Heirloom crash report 3125)
     render::set_adapter_info(info.clone());
-    crate::bugnote::set_graphics(&info.name, &format!("{:?}", info.backend));
+    crate::bugnote::set_graphics(&info);
     if let Some(ua) = web_sys::window().and_then(|w| w.navigator().user_agent().ok()) {
         crate::bugnote::set_browser(&ua);
     }
@@ -909,6 +965,11 @@ thread_local! {
     static WEBGL_BACK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// Whether the page draws with WebGL2 (`gpulost::again_soon`).
+pub fn on_webgl() -> bool {
+    BACKEND.with(std::cell::Cell::get) == Some(wgpu::Backend::Gl)
+}
+
 /// Whether the graphics device is lost (the spell-visual preview's, which
 /// is not made again: it stops, `fxview`).
 pub fn graphics_lost() -> bool {
@@ -951,6 +1012,29 @@ fn watch_webgl(canvas: &web_sys::HtmlCanvasElement) {
 /// How long a WebGL2 page waits for its context back.
 const WEBGL_BACK_MS: i32 = 10_000;
 
+/// Before WebGL2 is asked for again on `canvas`, the page's own: a context the
+/// browser took away is waited for (`webglcontextrestored`), up to
+/// `WEBGL_BACK_MS`; one it never took (a refused call on a WebGL2 page, or
+/// memory run out) is there already, and its "restored" never comes. Whether
+/// it can be asked for.
+async fn webgl_ready(canvas: &web_sys::HtmlCanvasElement) -> bool {
+    // the event of a loss that first raised an error comes as a task of its own
+    sleep(500).await;
+    let taken = || {
+        let gl = canvas.get_context("webgl2").ok().flatten().and_then(|c| c.dyn_into::<web_sys::WebGl2RenderingContext>().ok());
+        gl.is_some_and(|c| c.is_context_lost()) || (WEBGL_LOST.with(std::cell::Cell::get) && !WEBGL_BACK.with(std::cell::Cell::get))
+    };
+    let mut waited = 500;
+    while taken() {
+        if waited >= WEBGL_BACK_MS {
+            return false;
+        }
+        sleep(100).await;
+        waited += 100;
+    }
+    true
+}
+
 thread_local! {
     /// The page fell back from WebGPU to WebGL2 (`remake`), for
     /// `recovered`'s notice and `give_up`'s.
@@ -987,7 +1071,7 @@ fn fresh_canvas() -> Result<web_sys::HtmlCanvasElement, String> {
         let _ = new.focus();
     }
     call_page("eqoaCanvasNew", &new);
-    log("graphics: a fresh canvas in place of WebGPU's, for WebGL2");
+    log("graphics: a fresh canvas in place of the old one, for WebGL2");
     Ok(new)
 }
 
@@ -998,8 +1082,24 @@ fn fresh_canvas() -> Result<web_sys::HtmlCanvasElement, String> {
 /// (each try a new instance and a fresh adapter: `navigator.gpu.
 /// requestAdapter()` again, never the lost device's), then WebGL2 on a fresh
 /// canvas (`fresh_canvas`), kept for the rest of the page's life; on WebGL2,
-/// WebGL2 again once the browser gives its context back.
-pub fn remake() -> Option<Result<viewer::PendingGfx, String>> {
+/// WebGL2 again (once the browser gives its context back, if it took it),
+/// then on a fresh canvas.
+///
+/// `old`, the lost device, destroyed at the first ask: the game goes on
+/// writing to it while it waits for the new one, and what is written to a
+/// destroyed device is refused and dropped.
+///
+/// - On WebGL2 wgpu kept every write made to a lost context, for a
+///   submission that never finishes (its fence never signals): a page's
+///   memory grew by several MB a second until the new device came, to the
+///   end of it after a long wait (crash reports of 2026-12: hundreds of MB
+///   between "asking the browser for a new one" and the stop).
+/// - On WebGPU a page keeps a device dropped, and all made on it, until its
+///   garbage collector comes by (wgpu's WebGPU backend destroys nothing on a
+///   drop), and a new one made beside it ran out of graphics memory at once
+///   (Firefox's and Chrome's crash reports of 2026-12: "out of graphics
+///   memory", "E_OUTOFMEMORY" within seconds of a recovery).
+pub fn remake(old: Option<&wgpu::Device>) -> Option<Result<viewer::PendingGfx, String>> {
     let asked = REMAKE.with(|r| {
         let mut r = r.borrow_mut();
         match std::mem::replace(&mut *r, Remake::Asking) {
@@ -1017,6 +1117,11 @@ pub fn remake() -> Option<Result<viewer::PendingGfx, String>> {
         Ok(false) => {}
     }
     let backend = BACKEND.with(std::cell::Cell::get).unwrap_or(wgpu::Backend::BrowserWebGpu);
+    // a page on WebGPU that goes on to WebGL2 says so
+    let webgpu = backend != wgpu::Backend::Gl;
+    if let Some(d) = old {
+        d.destroy();
+    }
     status(&format!("graphics: the device was lost ({}): asking the browser for a new one", crate::gpulost::why()));
     wasm_bindgen_futures::spawn_local(async move {
         let r = async {
@@ -1029,17 +1134,22 @@ pub fn remake() -> Option<Result<viewer::PendingGfx, String>> {
                     match &fresh {
                         Some(c) => {
                             status(&format!(
-                                "graphics: the browser refuses both WebGPU and WebGL2 for now ({last}): trying WebGL2 for {} s more",
+                                "graphics: the browser refuses {} for now ({last}): trying WebGL2 for {} s more",
+                                if webgpu { "both WebGPU and WebGL2" } else { "WebGL2" },
                                 crate::gpulost::page::total_ms(leg.pauses_ms) / 1000
                             ));
                             c.clone()
                         }
                         None => {
-                            TRIED_FALLBACK.with(|t| t.set(true));
-                            status(&format!(
-                                "graphics: no new WebGPU device within {} s ({last}): trying WebGL2",
-                                crate::gpulost::page::total_ms(&crate::gpulost::page::WEBGPU_PAUSES_MS) / 1000
-                            ));
+                            if webgpu {
+                                TRIED_FALLBACK.with(|t| t.set(true));
+                                status(&format!(
+                                    "graphics: no new WebGPU device within {} s ({last}): trying WebGL2",
+                                    crate::gpulost::page::total_ms(&crate::gpulost::page::WEBGPU_PAUSES_MS) / 1000
+                                ));
+                            } else {
+                                status(&format!("graphics: no new WebGL2 device on the page's canvas ({last}): trying a fresh one"));
+                            }
                             // WebGL2's own losses on the old canvas are not this one's
                             WEBGL_LOST.with(|l| l.set(false));
                             let c = fresh_canvas()?;
@@ -1048,18 +1158,17 @@ pub fn remake() -> Option<Result<viewer::PendingGfx, String>> {
                         }
                     }
                 } else {
+                    let canvas = canvas()?;
                     if leg.backends == [wgpu::Backend::Gl] {
-                        let mut waited = 0;
-                        while !WEBGL_BACK.with(std::cell::Cell::get) {
-                            if waited >= WEBGL_BACK_MS {
-                                return Err(format!("the browser did not give the WebGL2 context back within {} s", WEBGL_BACK_MS / 1000));
-                            }
-                            sleep(100).await;
-                            waited += 100;
+                        if !webgl_ready(&canvas).await {
+                            // on to a fresh canvas's legs
+                            last = format!("the browser did not give the WebGL2 context back within {} s", WEBGL_BACK_MS / 1000);
+                            log(&format!("graphics: {last}"));
+                            continue;
                         }
                         WEBGL_LOST.with(|l| l.set(false));
                     }
-                    canvas()?
+                    canvas
                 };
                 for (k, pause) in leg.pauses_ms.iter().enumerate() {
                     sleep(*pause).await;
@@ -1069,7 +1178,7 @@ pub fn remake() -> Option<Result<viewer::PendingGfx, String>> {
                     for &b in leg.backends {
                         match gfx_on(canvas.clone(), Some(b), leg.fresh_canvas).await {
                             Ok(p) => {
-                                if leg.fresh_canvas && b == wgpu::Backend::Gl {
+                                if webgpu && leg.fresh_canvas && b == wgpu::Backend::Gl {
                                     FELL_BACK.with(|f| f.set(true));
                                 }
                                 WEBGL_REFUSED.with(|r| r.set(false));
@@ -1120,11 +1229,17 @@ fn short_why() -> String {
 pub fn give_up(why: &str) {
     let backend = BACKEND.with(std::cell::Cell::get);
     if WEBGL_REFUSED.with(std::cell::Cell::get) {
-        // the browser refused the page WebGL2 as well as WebGPU: nothing is
-        // kept for the next load, which may well have both again
+        // the browser refused the page WebGL2 (as well as WebGPU, where it
+        // had it): nothing is kept for the next load, which may well have
+        // them again
+        let refused = if backend != Some(wgpu::Backend::Gl) || TRIED_FALLBACK.with(std::cell::Cell::get) {
+            "both WebGPU and WebGL2 for over 3 minutes"
+        } else {
+            "WebGL2 for over 2 minutes"
+        };
         crash(
             "The graphics stopped",
-            &format!("{why}. The browser refused this page both WebGPU and WebGL2 for over 3 minutes after the graphics card stopped (browsers block a page from the graphics card for a while after it hangs). Reload the page to play again; if it happens again, restart the browser."),
+            &format!("{why}. The browser refused this page {refused} after the graphics card stopped (browsers block a page from the graphics card for a while after it hangs). Reload the page to play again; if it happens again, restart the browser."),
         );
         return;
     }
@@ -1423,6 +1538,7 @@ pub async fn boot(file: web_sys::File, opts: JsValue) -> Result<(), JsValue> {
             }
         }
         let bgm = crate::bgm::Bgm::new(&disc.entries);
+        crate::jukebox::set_disc(&disc.entries);
         let fetch = {
             let (bgm, file) = (bgm.clone(), disc.file());
             Box::new(move || bgm::fetch(&bgm, &file))

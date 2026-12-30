@@ -821,6 +821,11 @@ pub struct TouchPad {
     pinch_from: Option<(f32, f32, f32)>,
     save_requested: bool,
     save_failed: bool,
+    /// The map's buttons while it is up, in window pixels (`Map::button_rects`;
+    /// set each frame): the pad is drawn over the map (Heirloom 5010), and a
+    /// button whose centre one covers is left undrawn, since a tap there is
+    /// the map button's (`Map::touch_button`).
+    pub under_map: Vec<[f32; 4]>,
 }
 
 /// A finger in the editor. A drag keeps the offset where the player
@@ -908,6 +913,7 @@ impl Default for TouchPad {
             pinch_from: None,
             save_requested: false,
             save_failed: false,
+            under_map: Vec::new(),
         }
     }
 }
@@ -1241,7 +1247,8 @@ impl TouchPad {
                 out.push(quad(ring, centre, [radius * 1.06; 2], full, color));
             }
         }
-        for b in &l.buttons {
+        let covered = |p: [f32; 2]| self.under_map.iter().any(|r| p[0] >= r[0] && p[0] < r[2] && p[1] >= r[1] && p[1] < r[3]);
+        for b in l.buttons.iter().filter(|b| !covered(b.at)) {
             let on = held & b.bit != 0;
             out.push(quad(disc, b.at, [b.r, b.r], full, [0.05, 0.05, 0.08, if on { 0.55 } else { 0.3 * fade }]));
             if let Some((tex, uv, px)) = glyph(b.glyph) {
@@ -1280,6 +1287,15 @@ thread_local! {
     /// The window the pad was last drawn over (`draw_pad`), whose room the
     /// options' page names the sizes drawn by (`drawn_here`).
     static WINDOW: std::cell::Cell<(u32, u32)> = const { std::cell::Cell::new((0, 0)) };
+    /// The square of each control the pad last drew, none while it is hidden
+    /// (`covered`).
+    static COVERED: std::cell::RefCell<Vec<[f32; 4]>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// What the pad covers as last drawn (`draw_pad`): each button's and stick's
+/// square, in frame pixels. The HUD's mail icon keeps off them (`mailicon`).
+pub fn covered() -> Vec<[f32; 4]> {
+    COVERED.with(|c| c.borrow().clone())
 }
 
 /// The sizes, the sticks' and the buttons', the pad is drawn at as `o` asks
@@ -1296,6 +1312,17 @@ pub fn drawn_here(o: &Opts) -> Option<[f32; 2]> {
 /// put on the layer first (`TouchPad::textures`).
 pub fn draw_pad(ui: &mut Ui, device: &render::wgpu::Device, queue: &render::wgpu::Queue, touch: &mut TouchPad, size: (u32, u32), dim: bool, parts: Option<(&vi::ui::Vui, &crate::ui::UiAssets)>) {
     WINDOW.with(|w| w.set(size));
+    COVERED.with(|c| {
+        let mut c = c.borrow_mut();
+        c.clear();
+        if touch.shown {
+            for (_, at, r) in layout(size, &touch.drawn_opts()).controls() {
+                let a = render::ui::frame_from_window(size, [at[0] - r, at[1] - r]);
+                let z = render::ui::frame_from_window(size, [at[0] + r, at[1] + r]);
+                c.push([a[0], a[1], z[0], z[1]]);
+            }
+        }
+    });
     touch.textures(ui, device, queue);
     let mut glyphs: Vec<(i32, Glyph)> = Vec::new();
     if let Some((vui, assets)) = parts {
@@ -1395,6 +1422,10 @@ pub struct Taps {
 const TAP_FINGERS: usize = 10;
 
 impl Taps {
+    pub fn tracks(&self, id: u64) -> bool {
+        self.fingers.iter().any(|f| f.0 == id)
+    }
+
     /// A finger's event in a `size` window at window pixels `at`: where it
     /// came down, when this is a tap's lift.
     pub fn touch(&mut self, id: u64, phase: Phase, at: [f32; 2], size: (u32, u32)) -> Option<[f32; 2]> {
@@ -2158,6 +2189,25 @@ mod tests {
         let at = |bit: u16| l.buttons.iter().position(|b| b.bit == bit).unwrap();
         assert_eq!(q[at(bit::CROSS)].color[3], 1.0);
         assert!((q[at(bit::TRIANGLE)].color[3] - 0.42).abs() < 1e-6, "0.3 x 0.7 x 2");
+    }
+
+    /// Heirloom 5010: the pad is drawn over the map, less the buttons whose
+    /// centre a map button covers (a tap there is the map button's); the
+    /// rest, and the sticks, as before. The control: no map, every disc.
+    #[test]
+    fn over_the_map_a_button_under_a_map_button_is_left_undrawn() {
+        let mut p = held_pad(Opts::default(), SIZE);
+        let all = p.quads(SIZE, false, &|_| None, 7, 8);
+        let l = layout(SIZE, &p.opts);
+        let start = l.buttons.iter().find(|b| b.bit == bit::START).unwrap();
+        p.under_map = vec![[start.at[0] - 2.0, start.at[1] - 2.0, start.at[0] + 2.0, start.at[1] + 2.0]];
+        let q = p.quads(SIZE, false, &|_| None, 7, 8);
+        assert_eq!(q.len(), all.len() - 1, "only Start's disc (no glyphs given)");
+        let centre = |q: &Quad| render::ui::window_from_frame(SIZE, [(q.pos[0][0] + q.pos[2][0]) / 2.0, (q.pos[0][1] + q.pos[2][1]) / 2.0]);
+        assert!(q.iter().all(|q| { let c = centre(q); (c[0] - start.at[0]).hypot(c[1] - start.at[1]) > 1.0 }), "no quad at Start");
+        // a map button over no disc's centre takes none away
+        p.under_map = vec![[0.0, 0.0, 1.0, 1.0]];
+        assert_eq!(p.quads(SIZE, false, &|_| None, 7, 8).len(), all.len());
     }
 
     /// A layout's discs: the sixteen buttons, then both sticks' rings.

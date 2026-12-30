@@ -68,8 +68,8 @@ pub(crate) struct Part {
 
 impl Part {
     /// What it draws with: the pack's mask once bound, else its own.
-    pub(crate) fn bind_group(&self) -> &wgpu::BindGroup {
-        self.upgrade.as_deref().and_then(|u| u.get()).map_or(&self.bg, |b| &b.bg)
+    pub(crate) fn bind_group(&self) -> wgpu::BindGroup {
+        self.upgrade.as_ref().and_then(|u| u.get()).map_or_else(|| self.bg.clone(), |b| b.bg.clone())
     }
 
     /// The run drawn at `level`, as `shell::Part::run`.
@@ -82,6 +82,14 @@ impl Part {
 pub struct Trim {
     pub(crate) parts: Vec<Part>,
     pub(crate) normals: wgpu::Buffer,
+}
+
+/// Its buffers destroyed with it on a page's WebGPU (`dropped`).
+impl Drop for Trim {
+    fn drop(&mut self) {
+        let parts = self.parts.iter().flat_map(|p| std::iter::once(&p.uniform).chain(p.runs.iter().map(|r| &r.1)));
+        crate::dropped::keep(std::iter::once(&self.normals).chain(parts));
+    }
 }
 
 impl Trim {

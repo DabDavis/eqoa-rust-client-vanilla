@@ -271,6 +271,8 @@ pub struct Swatch<M: Model> {
     pub bbox: BBox<M>,
     pub loc: Loc,
     pub insts: Vec<Inst<M>>,
+    /// Which one it is of all the system has grown (the client's: `field`).
+    pub made: u32,
 }
 
 /// `VIRadialFloraSort`: a plant to draw, its distance, swatch and index.
@@ -339,11 +341,18 @@ pub struct System<M: Model> {
     /// in the outer quarter grown in from nothing (`grow_in`), so the field
     /// fills in as one runs instead of ending at a ring.
     pub distance: u16,
+    /// The most swatches past the middle nine that one `update` grows, the
+    /// nearest first, the rest at the next ones (the client's, with Foliage
+    /// Distance farther: seven at once were up to 10 ms on one frame as one
+    /// ran, for plants not yet grown in). All of them unless set.
+    pub at_once: usize,
+    /// How many swatches it has grown.
+    pub made: u32,
 }
 
 impl<M: Model> Default for System<M> {
     fn default() -> Self {
-        System { loc: Loc::default(), swatches: empty(9), sorted: Vec::new(), rebuild: true, rand: Rand(1), density: 1, distance: DISTANCE_RETAIL }
+        System { loc: Loc::default(), swatches: empty(9), sorted: Vec::new(), rebuild: true, rand: Rand(1), density: 1, distance: DISTANCE_RETAIL, at_once: usize::MAX, made: 0 }
     }
 }
 
@@ -442,22 +451,28 @@ impl<M: Model> System<M> {
             self.swatches = grid;
         }
         let mut i = 0usize;
+        let mut later = Vec::new();
         let mut l = Loc { zone: -1, cell: [loc.cell[0], 0], sub: [loc.sub[0] - n, 0] };
         if !single && l.sub[0] < -25 {
             l.cell[0] -= 1;
             l.sub[0] += 50;
         }
-        for _ in 0..side {
+        for row in 0..side {
             l.sub[1] = loc.sub[1] - n;
             l.cell[1] = loc.cell[1];
             if !single && l.sub[1] < -25 {
                 l.cell[1] -= 1;
                 l.sub[1] += 50;
             }
-            for _ in 0..side {
+            for col in 0..side {
                 if self.swatches[i].is_none() && l.cell[0] >= 0 && l.cell[0] < sc.grid_rows() && l.cell[1] >= 0 && l.cell[1] < sc.grid_cols() {
                     self.calc_zone_index(sc, &mut l);
-                    self.create_swatch(sc, i, l);
+                    let out = (row - n).abs().max((col - n).abs());
+                    if out <= 1 || self.at_once == usize::MAX {
+                        self.create_swatch(sc, i, l);
+                    } else {
+                        later.push((out, i, l));
+                    }
                 }
                 l.sub[1] += 1;
                 if !single && l.sub[1] >= 25 {
@@ -471,6 +486,10 @@ impl<M: Model> System<M> {
                 l.sub[0] = -25;
                 l.cell[0] += 1;
             }
+        }
+        later.sort_by_key(|&(out, ..)| out);
+        for (_, i, l) in later.into_iter().take(self.at_once) {
+            self.create_swatch(sc, i, l);
         }
         self.loc = loc;
     }
@@ -576,7 +595,8 @@ impl<M: Model> System<M> {
         b.max.y = wb.max.y;
         b.max.x += forty;
         b.max.z += forty;
-        self.swatches[i] = Some(Swatch { bbox: b, loc, insts: Vec::new() });
+        self.made = self.made.wrapping_add(1);
+        self.swatches[i] = Some(Swatch { bbox: b, loc, insts: Vec::new(), made: self.made });
         self.create_flora_insts(sc, i);
     }
 

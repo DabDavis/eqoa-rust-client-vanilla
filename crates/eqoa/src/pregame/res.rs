@@ -71,6 +71,10 @@ pub struct Res {
     /// 2002 art the 2002 disc's copies of them (`want_bodies_2002`): the files
     /// asked of it, and those being cut out of its CHAR.ESF.
     bodies_files: Vec<(usize, Vec<u32>)>,
+    /// The server's own art (`server_art`): the rules it was read by, and its
+    /// files in the library.
+    server_rules: Option<std::sync::Arc<crate::s2::Rules>>,
+    server_files: Vec<usize>,
     bodies_asked_2002: HashSet<usize>,
     bodies_reading_2002: Option<(Vec<usize>, files::PendingCut)>,
 }
@@ -277,6 +281,39 @@ impl Res {
             self.bodies_since = Some(web_time::Instant::now());
             let ask = files::CutAsk { era: Era::Frontiers, path: BODIES_FILE.into(), groups: vec![new.clone()] };
             self.bodies_reading = Some((new, files::cut(ask)));
+        }
+    }
+
+    /// The server's own art files (`s2::Rules::patch_art`), as the world reads
+    /// them, put in after CLIENT's: a character's weapon in one of them showed
+    /// as the game's "?" at character select (Heirloom petition 4744, the
+    /// Rimetalons of DUNGEON-ART.CSF). Read once for each server signed in to;
+    /// another server's art goes.
+    pub fn server_art(&mut self) {
+        let rules = crate::s2::get();
+        if self.server_rules.as_ref().is_some_and(|r| std::sync::Arc::ptr_eq(r, &rules)) {
+            return;
+        }
+        let art = rules.patch_art(|e| crate::say(&format!("pregame: {e}")));
+        self.put_server_art(art);
+        self.server_rules = Some(rules);
+    }
+
+    fn put_server_art(&mut self, art: Vec<(String, esf::Container)>) {
+        let mut slots = std::mem::take(&mut self.server_files).into_iter();
+        for (name, c) in art {
+            let f = match slots.next() {
+                Some(f) => {
+                    self.lib.replace(f, name, c);
+                    f
+                }
+                None => self.lib.add(name, c),
+            };
+            self.server_files.push(f);
+        }
+        for f in slots {
+            self.lib.replace(f, "", esf::Container::empty());
+            self.server_files.push(f);
         }
     }
 
@@ -522,6 +559,30 @@ impl Res {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Heirloom petition 4744: the Rimetalons' model is in the server's own
+    /// art, which character select never read. It is there for that server's
+    /// characters, read once, and gone for another server's.
+    #[test]
+    #[ignore = "requires the server's dungeon-art.csf (EQOA_TEST_DUNGEON_ART_DIR)"]
+    fn the_servers_weapons_are_there_at_character_select() {
+        let dir = std::path::PathBuf::from(std::env::var_os("EQOA_TEST_DUNGEON_ART_DIR").expect("encounter patch folder"));
+        let mut res = Res::new();
+        let claws = 0xE7FA34C1_u32 as i32;
+        assert!(res.lib.lookup(claws).is_none());
+        crate::s2::with_rules(crate::s2::Rules::from_dir(&dir), || {
+            res.server_art();
+            let r = res.lib.lookup(claws).expect("the claws' model");
+            assert!(res.lib.build_model(r).is_some());
+            let files = res.server_files.clone();
+            res.server_art();
+            assert_eq!(res.server_files, files);
+        });
+        let files = res.server_files.clone();
+        crate::s2::with_rules(crate::s2::Rules::retail(), || res.server_art());
+        assert!(res.lib.lookup(claws).is_none(), "another server's characters have none of it");
+        assert_eq!(res.server_files, files, "its place in the library is kept");
+    }
 
     #[test]
     fn files_go_where_they_belong() {

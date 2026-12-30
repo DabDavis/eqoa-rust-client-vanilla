@@ -36,8 +36,10 @@
 //! The manual camera (mode 38, `IsModal`: L1 or R1 held, `Play`'s
 //! `begin_manual_camera`), once its blend is all the way in (`ManualTerp`
 //! 1): the right stick looks, its heading and pitch the effect's
-//! (`SetManualHpr`), 0.05 a frame of the game's at full tilt (`Client::step`:
-//! a step counted in frames, `frames.rs`), the pitch the other way round
+//! (`SetManualHpr`), 0.05 a frame of the game's at full tilt (a step counted
+//! in frames, given here on every frame drawn by how long it was,
+//! `Client::frames`, so the view turns at the display's rate and as far in a
+//! second as the console's), the pitch the other way round
 //! under Camera Pitch Axis whatever the camera, held short of straight up or
 //! down; the body turns to the look once it is about 18 degrees off (every
 //! frame drawn, as `SetTargetHeading` is a turn's push for the frame), but in
@@ -116,6 +118,12 @@ pub struct Client {
     pub keys: [f32; 8],
     /// the client's own (the module's doc): the mouse steers the body
     pub steer: bool,
+    /// the client's own: first person and the follow camera are a headset's
+    /// eyes, so a fight does not turn the body to the target (an attack asks
+    /// for its range alone, as with the mouse steering): the view swinging
+    /// round by itself is what sickens. Nor does a wall swing the follow
+    /// orbit's camera to another angle: it comes in (`camreach`)
+    pub view_kept: bool,
     /// the client's own (the module's doc): the view the follow orbit's walk
     /// keeps while the mouse's left button looks round on the move
     pub walk_view: Option<WalkView>,
@@ -126,6 +134,11 @@ pub struct Client {
     pub lean: f32,
     /// `m_p00078`: following the group member `m_p0007C`
     pub follow: Follow,
+    /// where the follow stops: the game's 3, or Go To Target's
+    /// (`onehandplay`); it walks the last 3 before that
+    pub near: f32,
+    /// it is Go To Target's, which the attack going on does not end
+    pub go: bool,
     /// `UpdateGame`'s `m_walkCam.m_runSpeed`, which `Walker::frame_with`
     /// sets before `UpdateControls`: 1.05 times the speed while following
     pub run_speed: f32,
@@ -145,14 +158,18 @@ pub struct Client {
     /// move of the server's (`Play::stood_sent`); a jump begins only after one,
     /// as go-eqoa-server's movement check judges a jump from one
     pub stood_sent: bool,
-    /// One of the game's frames (`frames.rs`): what this counts in frames
-    /// (the manual look's step) moves only then. `Walker::frame_with` sets it.
-    pub step: bool,
+    /// How many of the game's frames this frame is long: what this counts in
+    /// frames (the manual look's step) moves by so much of a step, one whole
+    /// step, the console's to the bit, at 1. `Walker::frame_with` sets it by
+    /// the clock. Until 2026-12-29 the step came on the game's frames alone,
+    /// and the view with R1 held turned 30 times a second at any display rate
+    /// (Live petition 8105).
+    pub frames: f32,
 }
 
 impl Default for Client {
     fn default() -> Self {
-        Client { has_chat: false, inverted: false, auto_attack: false, swung: false, target: None, autorun: false, casting: false, move_ok: true, look_ok: true, rooted: false, timed_out: false, keys: [0.0; 8], steer: false, walk_view: None, lean: 0.0, follow: Follow::Off, run_speed: vi::walk::RUN_SPEED, walk_speed: 3.0, modal: false, flying: false, noclip: false, jumps: false, stood_sent: false, step: true }
+        Client { has_chat: false, inverted: false, auto_attack: false, swung: false, target: None, autorun: false, casting: false, move_ok: true, look_ok: true, rooted: false, timed_out: false, keys: [0.0; 8], steer: false, view_kept: false, walk_view: None, lean: 0.0, follow: Follow::Off, near: 3.0, go: false, run_speed: vi::walk::RUN_SPEED, walk_speed: 3.0, modal: false, flying: false, noclip: false, jumps: false, stood_sent: false, frames: 1.0 }
     }
 }
 
@@ -266,9 +283,11 @@ pub fn update_controls(w: &mut impl Walk, keys: [f32; 4], c: &Client) -> Changed
     // turns to the look (the module's doc)
     if c.modal && w.manual_terp() == Fe::ONE {
         let mut look = w.manual_hpr();
-        if c.step {
-            look.x = look.x + k[0] * f(-0.05);
-            let dp = k[1] * f(0.05);
+        if c.frames > 0.0 {
+            // (a whole frame's not multiplied: the console's own arithmetic)
+            let part = |step: Fe| if c.frames == 1.0 { step } else { step * f(c.frames) };
+            look.x = look.x + part(k[0] * f(-0.05));
+            let dp = part(k[1] * f(0.05));
             look.y = look.y + if c.inverted { -dp } else { dp };
             look.y = vi::fpu::clamp(look.y, f(-1.5607964), f(1.5607964));
             if look.x < Fe::ZERO {
@@ -298,7 +317,9 @@ pub fn update_controls(w: &mut impl Walk, keys: [f32; 4], c: &Client) -> Changed
     }
     let mut face = None;
     // (`!c.steer`: the client's own, the mouse's heading wins)
-    if !c.steer && ((orbit == Fe::ZERO && c.swung) || c.auto_attack) {
+    // (nor in a headset where the body's turn is the eyes', `view_kept`)
+    let kept = c.view_kept && matches!(mode, 0 | 2);
+    if !c.steer && !kept && ((orbit == Fe::ZERO && c.swung) || c.auto_attack) {
         if let Some((t, s)) = c.target {
             let mut d = Vect3::<Ee>::of(t[0], t[1], t[2]);
             d -= Vect3::of(s[0], s[1], s[2]);
@@ -320,7 +341,7 @@ pub fn update_controls(w: &mut impl Walk, keys: [f32; 4], c: &Client) -> Changed
     }
     // Follow: ended by the attack and by the stick, else steered to the
     // member while it is found (`Follow::At`).
-    let mut following = c.follow != Follow::Off && !c.auto_attack;
+    let mut following = c.follow != Follow::Off && (!c.auto_attack || c.go);
     let (mut dpitch, mut dh, mut height, mut dist) = (Fe::ZERO, Fe::ZERO, Fe::ZERO, Fe::ZERO);
     if following && c.move_ok && f(0.7) < fwd.abs() {
         following = false;
@@ -408,9 +429,9 @@ pub fn update_controls(w: &mut impl Walk, keys: [f32; 4], c: &Client) -> Changed
         }
         if f(1.0471976) < dh || dh < f(-1.0471976) {
             fwd = Fe::ZERO;
-        } else if f(6.0) < dist {
+        } else if f(c.near + 3.0) < dist {
             fwd = Fe::ONE;
-        } else if dist < f(3.0) {
+        } else if dist < f(c.near) {
             fwd = Fe::ZERO;
         } else {
             fwd = Fe::ONE;
@@ -708,6 +729,30 @@ mod tests {
         assert_eq!(facing(1.5708, Client::default())[0], "move 0 0");
     }
 
+    /// Go To Target's own stop (`Client::near`): inside it the player stands,
+    /// for the 3 before it walks, past those it runs. The control: the
+    /// follow's own 3 runs on at the same places.
+    #[test]
+    fn a_walk_to_a_target_stops_at_its_own_distance() {
+        let calls = |dx: f32, near: f32| {
+            let mut w = Log::new(2);
+            w.heading = 1.5708;
+            update_controls(&mut w, [0.0; 4], &Client { near, ..member(dx, 0.0) });
+            w.calls.join(";")
+        };
+        let (stands, walks, runs) = (calls(1.0, 3.0), calls(4.5, 3.0), calls(8.0, 3.0));
+        assert!(stands != walks && walks != runs && stands != runs, "the control: {stands} | {walks} | {runs}");
+        assert_eq!((calls(24.0, 25.0), calls(27.0, 25.0), calls(29.0, 25.0)), (stands, walks, runs.clone()));
+        assert_eq!(calls(24.0, 3.0), runs);
+        // the attack ends a follow, not this
+        for go in [false, true] {
+            let mut w = Log::new(2);
+            w.heading = 1.5708;
+            let changed = update_controls(&mut w, [0.0; 4], &Client { near: 25.0, go, auto_attack: true, ..member(29.0, 0.0) });
+            assert_eq!((changed.follow, w.calls.join(";") == runs), (!go, go));
+        }
+    }
+
     /// In the follow orbit the camera swings round to the member (a full
     /// orbit past 20 degrees, an eighth past 5, the option leaving it as it
     /// is) and the body heads for it; within 3 the camera is left alone.
@@ -728,6 +773,26 @@ mod tests {
         assert_eq!(orbit(1.0707964, member(2.5, 0.0)), ["vmove 0 0", "heading 1.571", "in -0", "right -0"]);
         // the control: not following, nothing turns
         assert_eq!(orbit(1.0707964, Client::default()), ["vmove 0 0", "in -0", "right -0"]);
+    }
+
+    /// In a headset a fight turns neither first person's body nor the follow
+    /// camera's, the eyes being its; the stick still turns it, a follow still
+    /// steers, and the orbits, whose camera is not the body's, turn as ever.
+    /// The control: on the screen the fight turns it.
+    #[test]
+    fn a_fight_turns_no_headsets_view() {
+        let me = [0.0; 3];
+        let fight = |view_kept| Client { auto_attack: true, target: Some(([10.0, 0.0, 0.0], me)), view_kept, ..Client::default() };
+        let turn = |mode: i32, keys: [f32; 4], c: Client| run(mode, keys, c).0.into_iter().find(|c| c.starts_with("turn")).unwrap();
+        for mode in [0, 2] {
+            assert_eq!(turn(mode, [0.0; 4], fight(false)), "turn 1", "the control, mode {mode}");
+            assert_ne!(turn(mode, [0.0; 4], fight(true)), "turn 1", "mode {mode}");
+            assert_eq!(turn(mode, [-1.0, 0.0, 0.0, 0.0], fight(true)), "turn 1", "the stick's, mode {mode}");
+        }
+        for mode in [1, 3] {
+            assert_eq!(run(mode, [0.0; 4], fight(true)), run(mode, [0.0; 4], fight(false)), "mode {mode}");
+        }
+        assert_eq!(run(0, [0.0; 4], Client { view_kept: true, ..member(10.0, 0.0) }), run(0, [0.0; 4], member(10.0, 0.0)));
     }
 
     /// The attack ends a follow, and the stick pushed past 0.7 (not with
@@ -927,9 +992,9 @@ mod tests {
         assert_eq!(look(0, [0.0, -1.0, 0.0, 0.0], modal, 1.0, [1.0, -1.55, 0.0], 1.0).0[1], -1.5607964);
         let wrapped = look(0, [1.0, 0.0, 0.0, 0.0], modal, 1.0, [0.01, 0.0, 0.0], 0.01).0[0];
         assert!(wrapped > 6.2 && wrapped < TWO_PI, "{wrapped}");
-        // 20 degrees off the body: turned to it, every frame (not a step's)
+        // 20 degrees off the body: turned to it, however short the frame
         let off = 1.0 + 20f32.to_radians();
-        let (_, calls) = look(0, [0.0; 4], Client { step: false, ..modal }, 1.0, [off, 0.0, 0.0], 1.0);
+        let (_, calls) = look(0, [0.0; 4], Client { frames: 0.0, ..modal }, 1.0, [off, 0.0, 0.0], 1.0);
         assert_eq!(calls[0], format!("heading {off:.3}"));
         let (_, calls) = look(2, [0.0; 4], modal, 1.0, [off, 0.0, 0.0], 1.0);
         assert_eq!(calls[0], format!("heading {off:.3}"));
@@ -937,40 +1002,47 @@ mod tests {
         assert!(!look(3, [0.0; 4], modal, 1.0, [off, 0.0, 0.0], 1.0).1.iter().any(|c| c.starts_with("heading")));
         // 15 degrees off: not yet
         assert!(!look(0, [0.0; 4], modal, 1.0, [1.0 + 15f32.to_radians(), 0.0, 0.0], 1.0).1.iter().any(|c| c.starts_with("heading")));
-        // the controls: no manual camera, its blend under way, no step
+        // the controls: no manual camera, its blend under way, no time gone by
         assert_eq!(look(0, [0.5, 0.25, 0.0, 0.0], Client::default(), 1.0, [1.0, 0.1, 0.0], 1.0).0, [1.0, 0.1, 0.0]);
         assert_eq!(look(0, [0.5, 0.25, 0.0, 0.0], modal, 0.5, [1.0, 0.1, 0.0], 1.0).0, [1.0, 0.1, 0.0]);
-        assert_eq!(look(0, [0.5, 0.25, 0.0, 0.0], Client { step: false, ..modal }, 1.0, [1.0, 0.1, 0.0], 1.0).0, [1.0, 0.1, 0.0]);
+        assert_eq!(look(0, [0.5, 0.25, 0.0, 0.0], Client { frames: 0.0, ..modal }, 1.0, [1.0, 0.1, 0.0], 1.0).0, [1.0, 0.1, 0.0]);
+        // half a frame of the game's: half the step, both ways
+        let (l, _) = look(0, [0.5, 0.25, 0.0, 0.0], Client { frames: 0.5, ..modal }, 1.0, [1.0, 0.1, 0.0], 1.0);
+        assert!((l[0] - (1.0 - 0.0125)).abs() < 1e-6 && (l[1] - (0.1 + 0.00625)).abs() < 1e-6, "{l:?}");
     }
 
-    /// The look steps a frame of the game's: a second of the right stick
-    /// held turns it the same 1.5 radians drawn at 30 and at 165 frames a
-    /// second (`frames.rs`'s clock gives `step`). The control: stepped every
-    /// frame drawn, 165 Hz turns it more than five times as far.
+    /// The look turns on every frame drawn, as far in a second at any rate: a
+    /// second of the right stick held turns it the same 1.5 radians drawn at
+    /// 30 and at 165 frames a second, and at 165 no frame stands still or
+    /// takes a jump (Live petition 8105: with R1 held the view turned 30 times
+    /// a second on a 156 Hz display). The control: a whole step every frame
+    /// drawn, 165 Hz turns it more than five times as far.
     #[test]
-    fn the_manual_look_turns_as_far_at_30_and_165_hz() {
-        let turned = |hz: f64, every_frame: bool| {
+    fn the_manual_look_turns_as_far_and_as_smoothly_at_any_rate() {
+        let turned = |hz: f64, whole: bool| {
             let mut w = Log::new(0);
             w.terp = 1.0;
             w.look = Vect3::of(3.0, 0.0, 0.0);
             w.heading = 3.0;
-            let mut clock = crate::frames::Frames::default();
-            let mut total = 0.0;
-            for i in 0..hz as usize {
-                let step = clock.due(i as f64 * 1000.0 / hz) || every_frame;
-                let c = Client { modal: true, move_ok: false, look_ok: false, step, ..Client::default() };
+            let mut steps = Vec::new();
+            for _ in 0..hz as usize {
+                let frames = if whole { 1.0 } else { (1000.0 / hz / crate::frames::FRAME_MS) as f32 };
+                let c = Client { modal: true, move_ok: false, look_ok: false, frames, ..Client::default() };
                 let before = w.look.x.0;
                 update_controls(&mut w, [1.0, 0.0, 0.0, 0.0], &c);
                 // through the wrap at 0
                 let d = before - w.look.x.0;
-                total += if d < -PI { d + TWO_PI } else { d };
+                steps.push(if d < -PI { d + TWO_PI } else { d });
             }
-            total
+            steps
         };
-        for hz in [30.0, 165.0] {
-            let t = turned(hz, false);
-            assert!((t - 1.5).abs() < 0.051, "{hz} Hz: turned {t}");
+        for hz in [30.0, 60.0, 165.0] {
+            let s = turned(hz, false);
+            let t: f32 = s.iter().sum();
+            assert!((t - 1.5).abs() < 0.001, "{hz} Hz: turned {t}");
+            let each = 1.5 / hz as f32;
+            assert!(s.iter().all(|d| (d - each).abs() < each * 0.01), "{hz} Hz: a frame out of step");
         }
-        assert!(turned(165.0, true) > 5.0 * 1.5, "the control: every frame drawn");
+        assert!(turned(165.0, true).iter().sum::<f32>() > 5.0 * 1.5, "the control: a whole step every frame drawn");
     }
 }

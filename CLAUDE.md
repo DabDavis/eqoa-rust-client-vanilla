@@ -95,6 +95,11 @@ README.md is the plan, the crate table and what "vanilla" keeps (README "Vanilla
   with a test at 30 and 165 Hz. What moves by the clock runs every frame drawn, but the walk: its integrator's
   speed grows as its step shrinks, so it keeps the console's own frames (33.37 ms) and is drawn on its way to the
   next (`walker.rs`, `Kept`); never step it a frame drawn.
+- The world's frame is drawn through one matrix, `View::from_eye` (positions taken from the eye), worked from the
+  projection and the view apart, in doubles: at Freeport `proj * view` in floats is off by tens of centimetres of
+  depth, and a pass that works it another way fights the rest (2026-12-23, a tree's ribbon). A new world pass uses
+  `from_eye`; a CPU projection that is depth-tested uses `View::world_to_clip`; `view_proj` is for culling and
+  placing on the screen.
 
 ## Game data read at run time
 
@@ -161,8 +166,8 @@ README.md is the plan, the crate table and what "vanilla" keeps (README "Vanilla
   page; per window by its place, `multibox.rs`: lock files in the config directory's `windows/`, Web Locks in a
   page; one place a program, never a thread's: a settings read on another thread took a second; let go at the
   loop's end). Windows' Xbox pads are read through XInput (`xinput.rs`) and its DualShock 4s and DualSenses over HID
-  (`hidpad.rs`, which also sets their motors; gilrs's force feedback is off on Windows, and a Mac's PlayStation pads
-  by USB get their motors through IOKit), both of which answer a window behind another; gilrs's
+  (`hidpad.rs`, which also sets their motors; a Mac's the same over IOKit, `hidpad/mac.rs`; gilrs's force feedback
+  is off on Windows), both of which answer a window behind another; gilrs's
   Windows.Gaming.Input answers only the one in front. Test several windows natively with uinput pads
   (python-evdev, `/dev/uinput`) and a shared `EQOA_CONFIG`; Windows on GitHub's runners with ViGEmBus pads.
 - A pointer on the windows (`pointer.rs`, `Play::point`): every button glyph is its button (the HUD's raster notes

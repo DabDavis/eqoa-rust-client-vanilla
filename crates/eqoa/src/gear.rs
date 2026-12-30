@@ -122,6 +122,14 @@ impl Gear {
         icon_id(name) as i32
     }
 
+    /// The ammunition in the pack for set `i`'s main hand (`barcounts`): a
+    /// bow's arrows or a crossbow's bolts; None for any other set, bare hands
+    /// or a main hand not in the inventory.
+    pub fn ammo(&self, i: i64, inv: &ItemList) -> Option<i64> {
+        let s = usize::try_from(i).ok().and_then(|i| self.sets.get(i)).filter(|s| s.main != -1)?;
+        crate::barcounts::ammo(inv, find(inv, s.main)?.item.attack_type)
+    }
+
     /// `GetGearSetBadge` (0x012C4C78): "defence_active" under a set whose off
     /// hand is a shield (wear slot 13), else -1; bare hands has none.
     pub fn badge(&self, i: i64, inv: &ItemList) -> i32 {

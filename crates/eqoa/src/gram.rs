@@ -754,9 +754,9 @@ impl Tell {
         self.window.draw(vui, r);
         let w = self.window.size[0];
         self.window.text(vui, r, &wide(&format!("{}:", word(vui, 881))), 40, 1, c(self.sel == 0), 0);
-        self.window.text_box(vui, r, &self.name, 140, 1, w - 180, 1, c(false), 6);
+        lang::plain(|| self.window.text_box(vui, r, &self.name, 140, 1, w - 180, 1, c(false), 6));
         self.window.text(vui, r, &wide(&format!("{}:", word(vui, 522))), 40, 3, c(self.sel == 1), 0);
-        self.window.text_box(vui, r, &self.text, 140, 3, w - 180, 1, c(false), 6);
+        lang::plain(|| self.window.text_box(vui, r, &self.text, 140, 3, w - 180, 1, c(false), 6));
         self.window.text(vui, r, &wide(&word(vui, 885)), 40, 5, c(self.sel == 2), 0);
         let legend = wide(&format!("|x{}   |t{}", word(vui, 212), word(vui, 161)));
         self.window.text(vui, r, &legend, 40, 7, c(false), 0);
@@ -1213,11 +1213,11 @@ impl Compose {
         self.window.draw(vui, r);
         let w = self.window.size[0];
         self.window.text(vui, r, &wide(&format!("{}:", word(vui, 881))), 40, 1, c(self.sel == 0), 0);
-        self.window.text_box(vui, r, &self.to, 140, 1, w - 180, 1, c(false), 6);
+        lang::plain(|| self.window.text_box(vui, r, &self.to, 140, 1, w - 180, 1, c(false), 6));
         self.window.text(vui, r, &wide(&format!("{}:", word(vui, 883))), 40, 3, c(self.sel == 1), 0);
-        self.window.text_box(vui, r, &self.subject, 140, 3, w - 180, 1, c(false), 6);
+        lang::plain(|| self.window.text_box(vui, r, &self.subject, 140, 3, w - 180, 1, c(false), 6));
         self.window.text(vui, r, &wide(&format!("{}:", word(vui, 522))), 40, 5, c(self.sel == 2), 0);
-        self.window.text_box(vui, r, &self.body, 140, 5, w - 180, 5, c(false), 6);
+        lang::plain(|| self.window.text_box(vui, r, &self.body, 140, 5, w - 180, 5, c(false), 6));
         // the rows: To, Subject, the body, (Attach, Tunar,) Send, the legend
         let rows: &[(i32, i32, i32)] = if self.attaching { &[(0, 1, 1), (1, 3, 1), (2, 5, 5), (3, 11, 1), (4, 13, 1), (5, 15, 1)] } else { &[(0, 1, 1), (1, 3, 1), (2, 5, 5), (3, 11, 1)] };
         let send = self.send_row();
@@ -1422,8 +1422,9 @@ impl Read {
     fn start_reply(&mut self, vui: &Vui, r: &mut dyn Raster, to: &[u16]) {
         self.compose.live = self.live;
         self.compose.visible = true;
+        // (the "Re" is sent: English, whatever this player reads)
         self.compose.focus(vui, r);
-        let s: Vec<u16> = wide(&format!("{}: {}", word(vui, 936), String::from_utf16_lossy(&self.subject)));
+        let s: Vec<u16> = wide(&format!("{}: {}", vui.words.english(936, vui.language), String::from_utf16_lossy(&self.subject)));
         self.compose.refresh();
         self.compose.set_to(to);
         self.compose.set_subject(&s);
@@ -1624,7 +1625,7 @@ impl Read {
                 String::from_utf16_lossy(&self.text) + &self.carried
             );
             self.full = wide(&s).into_iter().take(size / 2 - 1).collect();
-            self.rows = self.window.count_lines(vui, r, &self.full, 360);
+            self.rows = lang::plain(|| self.window.count_lines(vui, r, &self.full, 360));
             self.top = 0;
             self.dirty = false;
         }
@@ -1838,10 +1839,10 @@ impl Inbox {
             let row = i - self.top + 1;
             self.hits.push(rows_rect(&self.window, vui, r, x[0], row, w - 44 - x[0], 1), i);
             let from: Vec<u16> = h.from.iter().map(|&b| b as u16).collect();
-            self.window.text_box(vui, r, &from, x[0], row, x[1] - x[0] - 10, 1, c, 2);
+            lang::plain(|| self.window.text_box(vui, r, &from, x[0], row, x[1] - x[0] - 10, 1, c, 2));
             // "+": the gram carries something (`mailattach`)
             let subject = if grams.attach.marked(h.id) { [wide("+ "), h.subject.clone()].concat() } else { h.subject.clone() };
-            self.window.text_box(vui, r, &subject, x[1], row, x[2] - x[1] - 10, 1, c, 2);
+            lang::plain(|| self.window.text_box(vui, r, &subject, x[1], row, x[2] - x[1] - 10, 1, c, 2));
             let date: Vec<u16> = wide(&h.date.format()).into_iter().take(10).collect();
             self.window.text_box(vui, r, &date, x[2], row, w - 44 - x[2], 1, c, 2);
             if self.sel == i {
@@ -2425,6 +2426,27 @@ mod tests {
             c.draw(&vui, &mut r, &g, 16, &mut cues);
         }
         assert!(c.picker.visible, "the pick is up");
+        // a pack longer than the screen (Live petition 6112): the window
+        // stays on it, its last records past the rows until scrolled to
+        let frame = at(&c.picker.hits, 1);
+        assert!(c.picker.hits.middle_of(91).is_none(), "the sandals are below the rows shown");
+        for _ in 0..91 {
+            c.key(&vui, &mut r, &mut g, crate::pointer::key::DOWN, true, 0, &mut cues);
+        }
+        c.draw(&vui, &mut r, &g, 16, &mut cues);
+        assert!(c.picker.hits.middle_of(1).is_none());
+        let p = at(&c.picker.hits, 91);
+        assert!(p[1] > frame[1] && p[1] < 360.0, "the last row is on the screen: {p:?}");
+        // and back up by pages, to the top
+        for _ in 0..10 {
+            c.key(&vui, &mut r, &mut g, crate::pointer::key::LEFT, true, 0, &mut cues);
+        }
+        c.draw(&vui, &mut r, &g, 16, &mut cues);
+        assert_eq!((c.picker.sel, at(&c.picker.hits, 1)), (0, frame));
+        for _ in 0..10 {
+            c.key(&vui, &mut r, &mut g, crate::pointer::key::RIGHT, true, 0, &mut cues);
+        }
+        c.draw(&vui, &mut r, &g, 16, &mut cues);
         let p = at(&c.picker.hits, 91);
         for k in c.point(p) {
             c.key(&vui, &mut r, &mut g, k, true, 0, &mut cues);
@@ -2550,6 +2572,21 @@ mod tests {
         assert!(c.said.is_empty());
         assert_eq!(d.shown, [839], "RecvSend said it");
         assert_eq!(compose(&mut d, &long).to.len(), 23, "the disc's To is 24 long");
+    }
+
+    /// A reply's "Re" goes to another player: English in any language, the
+    /// words drawn round it (the control) the player's.
+    #[test]
+    fn a_reply_is_addressed_in_english() {
+        let (mut vui, r) = (mail_vui(), &mut NullRaster);
+        vui.words.show(936, 0, "AW");
+        vui.words.show(882, 0, "Von");
+        let mut rd = Read::default();
+        rd.set_from(&wide("Ann"));
+        rd.set_subject(&wide("Plans"));
+        rd.start_reply(&vui, r, &wide("Ann"));
+        assert_eq!(String::from_utf16_lossy(&rd.compose.subject), "Re: Plans");
+        assert_eq!(word(&vui, 882), "Von");
     }
 
     /// The live reader: its text has the To line under From, its options

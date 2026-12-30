@@ -275,7 +275,7 @@ impl ServerSelect {
                 let s = &shards[self.order[i as usize]];
                 let row = i - self.top + 2;
                 let c = UI_COLORS[(self.sel == i) as usize];
-                self.window.text_box(vui, r, &s.name, cols[0], row, cols[1] - cols[0] - 16, 1, c, 2);
+                lang::plain(|| self.window.text_box(vui, r, &s.name, cols[0], row, cols[1] - cols[0] - 16, 1, c, 2));
                 let state = if !s.valid {
                     words(1605)
                 } else if !self.home.is_empty() && self.home == s.name {

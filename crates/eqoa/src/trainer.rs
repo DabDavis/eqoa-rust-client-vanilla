@@ -131,17 +131,25 @@ pub(crate) fn value_of_cap(value: i32, cap: i32) -> String {
     format!("{value}/{cap}")
 }
 
+/// Summary shows the stats' caps: the server has not turned them off
+/// (`settings::qol::STAT_CAPS`) and the player has not (Stat Maximums,
+/// `settings::stat_maxes`).
+fn caps_shown() -> bool {
+    !crate::settings::qol::off(crate::settings::qol::STAT_CAPS) && crate::settings::stat_maxes()
+}
+
 /// The left column's caption and value widths: `LEFT_CAPTION` and
 /// `LEFT_VALUE` for a stat's cap after it, the game's 200 and 75 where the
-/// server turns the caps off (`settings::qol::STAT_CAPS`).
+/// caps are not shown (`caps_shown`).
 fn left_widths() -> (i32, i32) {
-    if crate::settings::qol::off(crate::settings::qol::STAT_CAPS) { (200, 75) } else { (LEFT_CAPTION, LEFT_VALUE) }
+    if caps_shown() { (LEFT_CAPTION, LEFT_VALUE) } else { (200, 75) }
 }
 
 /// A stat's value as Summary shows it: with its cap after it
-/// (`value_of_cap`), or alone, the game's, where the server turns the caps off.
+/// (`value_of_cap`), or alone, the game's, where the caps are not shown
+/// (`caps_shown`).
 pub(crate) fn stat_text(value: i32, cap: i32) -> String {
-    if crate::settings::qol::off(crate::settings::qol::STAT_CAPS) { value.to_string() } else { value_of_cap(value, cap) }
+    if caps_shown() { value_of_cap(value, cap) } else { value.to_string() }
 }
 
 /// What the trainer asks of the game.

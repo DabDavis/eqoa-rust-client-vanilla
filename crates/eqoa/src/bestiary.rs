@@ -159,6 +159,8 @@ impl BestiaryWnd {
     /// in the selection's colour or a kind and what is known of it, the page line and
     /// the legend.
     pub fn draw(&mut self, vui: &Vui, r: &mut dyn Raster, page: Option<&Page>) {
+        // (text the server sent: `lang::sent`)
+        let _sent = lang::sent();
         let c0 = UI_COLORS[0];
         self.hits.clear();
         crate::ui::window_backdrop(vui, r, 642);

@@ -361,8 +361,8 @@ pub struct ItemMenu {
     bag_order: Vec<usize>,
     bag_cells: i32,
     /// the pointer over the window (frame points), for the hovered item's
-    /// description and comparison (`hover`)
-    pointer: Option<[f32; 2]>,
+    /// description and comparison (`hover`), until a key is pressed
+    pointer: crate::pointer::Over,
     /// the player's class, race and level (`set_player`), for Compare Gear
     player: (i64, i64, i64),
 }
@@ -405,7 +405,7 @@ impl Default for ItemMenu {
             bag_hits: Hits::default(),
             bag_order: Vec::new(),
             bag_cells: 0,
-            pointer: None,
+            pointer: Default::default(),
             player: (0, 0, 0),
         }
     }
@@ -495,7 +495,7 @@ impl ItemMenu {
     /// The pointer over the window (frame points), or gone: the item under
     /// it described and compared in place of the selection's.
     pub fn hover(&mut self, p: Option<[f32; 2]>) {
-        self.pointer = p;
+        self.pointer.moved(p);
     }
 
     /// The player's class, race and level this frame (Compare Gear's).
@@ -643,7 +643,7 @@ impl ItemMenu {
         // (its description stays the selection's, as the game's)
         let m = &self.menus[self.menu as usize];
         let popup = m.sub.as_ref().is_some_and(|s| s.visible);
-        let row = self.pointer.filter(|_| !popup && crate::settings::compare_gear(false)).and_then(|p| m.list.row_at(p)).unwrap_or(m.list.sel);
+        let row = self.pointer.at().filter(|_| !popup && crate::settings::compare_gear(false)).and_then(|p| m.list.row_at(p)).unwrap_or(m.list.sel);
         m.id(&self.built.0, row)
     }
 
@@ -655,7 +655,7 @@ impl ItemMenu {
             return crate::bags::cell_rect(cell, self.bag.top);
         }
         let l = &self.menus[self.menu.max(0) as usize].list;
-        let row = self.pointer.filter(|_| crate::settings::compare_gear(false)).and_then(|p| l.row_at(p)).unwrap_or(l.sel);
+        let row = self.pointer.at().filter(|_| crate::settings::compare_gear(false)).and_then(|p| l.row_at(p)).unwrap_or(l.sel);
         let k = row - l.top;
         (0..6).contains(&k).then(|| [l.pos[0], l.pos[1] + 44 * k, l.pos[0] + 114, l.pos[1] + 44 * k + 44])
     }
@@ -698,7 +698,7 @@ impl ItemMenu {
         self.menus[0].reset();
         self.menus[0].focus(true, now);
         self.focus = Focus::Menu;
-        self.window.init(vui, r, [535, 180], 200, 15, 1);
+        self.window.init(vui, r, [535, 180], 200, DESC_ROWS, 1);
         self.window.open(true);
         self.time = now;
         self.bag.carry = None;
@@ -799,7 +799,7 @@ impl ItemMenu {
         } else {
             self.second_item_slots.as_ref().and_then(|assigned| assigned.get(self.slot as usize - slots).copied().flatten())
         };
-        self.slot_name = index.and_then(|i| inv.items.get(i)).map_or_else(String::new, |item| item.item.name.clone());
+        self.slot_name = index.and_then(|i| inv.items.get(i)).map_or_else(String::new, |item| lang::server(&item.item.name).into_owned());
     }
 
     /// The live client's `ChangeGearSlot` (0x013746F8): the set chosen, 0-3.
@@ -890,7 +890,7 @@ impl ItemMenu {
             return;
         };
         let w = |id: i32| crate::livewords::word(&vui.words, id, vui.language);
-        let name = &it.item.name;
+        let name = &*lang::server(&it.item.name);
         let text = if it.equip_slot != -1 {
             w(916).replacen("%s", name, 1).replacen("%S", name, 1)
         } else if it.quick_slot >= 0 {
@@ -929,6 +929,9 @@ impl ItemMenu {
     /// what the client must do comes back in `out`.
     pub fn key(&mut self, vui: &Vui, r: &mut dyn Raster, key: i32, down: bool, inv: &ItemList, info: &Info, waiting: bool, cues: &mut Vec<i32>, out: &mut Vec<ItemOut>) {
         let now = vui.time;
+        if down {
+            self.pointer.key();
+        }
         match self.focus {
             Focus::Inspect => {
                 if !down {
@@ -1189,7 +1192,7 @@ impl ItemMenu {
             self.bag_cells = crate::bags::cells(info.inv.items.len());
             self.bag.show(self.bag_cells);
             let popup = self.menus[self.menu.max(0) as usize].sub.as_ref().is_some_and(|s| s.visible);
-            self.bag.hover = self.pointer.filter(|_| !popup && self.focus == Focus::Menu).and_then(|p| self.bag.cell_at(p, self.bag_cells));
+            self.bag.hover = self.pointer.at().filter(|_| !popup && self.focus == Focus::Menu).and_then(|p| self.bag.cell_at(p, self.bag_cells));
         }
         let shown = self.shown_item();
         // UpdateDesc: the selected entry's short description
@@ -1263,12 +1266,34 @@ impl ItemMenu {
             vui.blit_ex(r, e.x00, lift, 0, 1.0, 0);
         }
         let width = self.window.size[0];
+        // Compare Gear (`compare`): the item shown beside what it replaces,
+        // a tooltip at its cell or row, while the menu has the focus (the
+        // player's own items: not a merc's window's). Beside the grid it is
+        // in the text's own column, and a long one covered the item's name
+        // (Heirloom petition 4716): it is trimmed to leave the text
+        // MIN_TEXT_ROWS, and the text keeps the rows over it.
+        let popup = self.menu >= 0 && self.menus[self.menu as usize].sub.as_ref().is_some_and(|s| s.visible);
+        let mut compared = None;
+        if self.focus == Focus::Menu && self.menu >= 0 && !popup && self.tabs.is_none() && crate::settings::compare_gear(bags) {
+            let (class, race, level) = self.player;
+            compared = crate::compare::compare(info.inv, shown.max(0) as usize, class, race, level).filter(|_| shown >= 0);
+        }
+        let mut rows = DESC_ROWS;
+        if bags && self.shown_rect().is_some()
+            && let Some(c) = compared.take()
+        {
+            let first = self.window.row_center(vui, r, 0)[1];
+            let pitch = self.window.row_center(vui, r, 1)[1] - first;
+            let (c, left) = share_column(c, first - pitch / 2, pitch);
+            rows = left;
+            compared = Some(c);
+        }
         match self.menu {
             -1 => self.draw_slots(vui, r),
             -2 => self.draw_gear_slots(vui, r),
             _ => {
                 let desc = wide(&self.desc);
-                self.window.text_box(vui, r, &desc, 20, 0, width - 40, 15, white, 3);
+                self.window.text_box(vui, r, &desc, 20, 0, width - 40, rows, white, 3);
             }
         }
         if self.menu == -1 || self.menu == -2 {
@@ -1293,18 +1318,11 @@ impl ItemMenu {
                 m.draw(vui, r, &self.built.0, now, cues);
             }
         }
-        // Compare Gear (`compare`): the item shown beside what it replaces,
-        // a tooltip at its cell or row, while the menu has the focus (the
-        // player's own items: not a merc's window's)
-        let popup = self.menu >= 0 && self.menus[self.menu as usize].sub.as_ref().is_some_and(|s| s.visible);
-        if self.focus == Focus::Menu && self.menu >= 0 && !popup && self.tabs.is_none() && crate::settings::compare_gear(bags) {
-            let (class, race, level) = self.player;
-            if let Some(c) = crate::compare::compare(info.inv, shown.max(0) as usize, class, race, level).filter(|_| shown >= 0)
-                && let Some(anchor) = self.shown_rect()
-            {
-                let (at, w) = compare_at(crate::compare::height(&c), anchor, bags);
-                crate::compare::draw_w(vui, r, &c, info.inv, at, w, 1.0);
-            }
+        if let Some(c) = compared
+            && let Some(anchor) = self.shown_rect()
+        {
+            let (at, w) = compare_at(crate::compare::height(&c), anchor, bags);
+            crate::compare::draw_w(vui, r, &c, info.inv, at, w, 1.0);
         }
         if self.inspect.visible {
             self.inspect.draw(vui, r, cues);
@@ -1430,6 +1448,22 @@ impl ItemMenu {
     }
 }
 
+/// The description window's rows.
+const DESC_ROWS: i32 = 15;
+/// The comparison's lowest foot: above the start menu's bottom rail.
+const COMPARE_BOTTOM: i32 = 334;
+
+/// The grid's right column shared by the item's text, its first row's top at
+/// `top` and its rows `pitch` apart, and the comparison at the column's foot:
+/// the comparison trimmed to leave `compare::MIN_TEXT_ROWS`, and the rows the
+/// text has over it.
+fn share_column(c: crate::compare::Compare, top: i32, pitch: i32) -> (crate::compare::Compare, i32) {
+    let least = crate::compare::MIN_TEXT_ROWS;
+    let c = crate::compare::fit(c, COMPARE_BOTTOM - top - least * pitch);
+    let rows = ((COMPARE_BOTTOM - crate::compare::height(&c) - top) / pitch.max(1)).clamp(least, DESC_ROWS);
+    (c, rows)
+}
+
 /// Where Compare Gear's panel (`h` high) goes, and how wide, for the item
 /// shown at `anchor` (its cell or its row): beside the grid, never over it
 /// (Heirloom petition 3267: under the cell it hid most of the grid round
@@ -1437,7 +1471,7 @@ impl ItemMenu {
 /// `compare::WIDTH_BESIDE` wide; beside the list, in the middle of the
 /// picture, level with the row. Kept above the start menu's bottom rail.
 fn compare_at(h: i32, anchor: [i32; 4], bags: bool) -> ([i32; 2], i32) {
-    const BOTTOM: i32 = 334;
+    const BOTTOM: i32 = COMPARE_BOTTOM;
     if bags {
         let g = crate::bags::grid_rect();
         // right of the grid's frame (8 out from its cells), to the picture's edge
@@ -1471,6 +1505,25 @@ mod tests {
         }
         let row = [32, 92, 146, 136];
         assert_eq!(compare_at(100, row, false), ([180, 92], crate::compare::WIDTH), "the control: the list's");
+    }
+
+    /// Heirloom petition 4716: a comparison of many stats covered the item's
+    /// name at Bags. The text keeps its first rows, clear of the panel, the
+    /// stats that change kept first; the control: a short one is left whole
+    /// and the text has the more rows.
+    #[test]
+    fn a_long_comparison_leaves_the_items_name() {
+        use crate::compare::{height, Compare, Line, MIN_TEXT_ROWS};
+        let of = |n: i64| Compare { index: 0, replaced: vec![1], lines: (0..n).map(|i| Line { stat: i, new: if i % 2 == 0 { 5 } else { 2 }, worn: 2 }).collect(), usable: true, more: 0 };
+        let (top, pitch) = (41, 18);
+        let (long, rows) = share_column(of(18), top, pitch);
+        assert!(COMPARE_BOTTOM - height(&of(18)) < top + pitch, "the case: it covered the name");
+        assert!(rows >= MIN_TEXT_ROWS && top + rows * pitch <= COMPARE_BOTTOM - height(&long), "{rows} rows over {} high", height(&long));
+        assert!(long.lines.iter().take(9).all(|l| l.diff() != 0), "the changes first: {:?}", long.lines);
+        assert!(long.more > 0 && long.lines.len() + long.more == 18, "what is left out is said: {} and {}", long.lines.len(), long.more);
+        let (short, more) = share_column(of(3), top, pitch);
+        assert_eq!(short, of(3), "the control: whole, in order");
+        assert!(more > rows && top + more * pitch <= COMPARE_BOTTOM - height(&short), "{more} rows");
     }
 
     fn it(wear: i64, p4c: i64, p54: i64, qty: i64) -> NetItem {
@@ -2090,6 +2143,21 @@ mod tests {
         out.clear();
         press(&mut m, key::SQUARE, &mut out);
         assert_eq!(crate::settings::bag_sort(), crate::bags::Sort::Slot, "Bag Sort turned and kept");
+        // the mouse left over a cell, the pad on another: the pad's item is
+        // the one described, till the mouse moves (Live petition 7988)
+        let mut m = fresh();
+        let draw = |m: &mut ItemMenu| m.draw(&vui, &mut crate::pointer::testing::NullRaster, &info, &mut Vec::new());
+        m.hover(Some(mid));
+        draw(&mut m);
+        assert_eq!((m.bag.sel, m.bag.hover, m.shown_item()), (0, Some(1), m.bag_order[1] as i32), "the control: the mouse's");
+        press(&mut m, 18, &mut out);
+        press(&mut m, 18, &mut out);
+        m.hover(Some(mid));
+        draw(&mut m);
+        assert_eq!((m.bag.sel, m.bag.hover, m.shown_item()), (2, None, m.bag_order[2] as i32), "the pad's");
+        m.hover(Some([mid[0] + 4.0, mid[1]]));
+        draw(&mut m);
+        assert_eq!((m.bag.hover, m.shown_item()), (Some(1), m.bag_order[1] as i32), "the mouse moved");
         // an [OG] account's: the game's list whatever is kept
         crate::settings::qol::set_off(crate::settings::qol::LOCKED);
         assert!(!m.bags_on());

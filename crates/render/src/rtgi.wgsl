@@ -241,7 +241,7 @@ fn blocked(o: vec3<f32>, d: vec3<f32>, tmin: f32, tmax: f32) -> bool {
     return blocked_in(o, d, tmin, tmax, 0xFFu);
 }
 
-const POSED: u32 = 4u; // rt::POSED
+const POSED: u32 = 128u; // rt::POSED
 
 fn blocked_in(o: vec3<f32>, d: vec3<f32>, tmin: f32, tmax: f32, mask: u32) -> bool {
     var rq: ray_query<vertex_return>;
@@ -569,31 +569,26 @@ fn sun_at(x: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
     return u.sun.rgb * c;
 }
 
+// A lamp ray only needs to know whether it is blocked. The old two-pass
+// query retried a near hit from RT_NEAR, ignoring the near hit unless the
+// ray itself ended within RT_NEAR. Start directly at that same threshold.
+// This avoids a nested ray-query loop in the Vulkan Traced Light shader.
 // 0 for clear, 1 for blocked, 2 for blocked by a posed model.
-// As in `sunrt.wgsl`'s `rt_lamp`, a hit
-// within `RT_NEAR` (a thin thing's underside) counting only if something
-// past it stops the ray too.
 fn lamp_hit(o: vec3<f32>, d: vec3<f32>, tmax: f32, mask: u32) -> f32 {
-    var start = 0.01;
-    for (var k = 0; k < 2; k++) {
-        var rq: ray_query<vertex_return>;
-        rayQueryInitialize(&rq, tlas, RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT, mask, start, tmax, o, d));
-        while (rayQueryProceed(&rq)) {
-            let c = rayQueryGetCandidateIntersection(&rq);
-            if (solid(c)) {
-                rayQueryConfirmIntersection(&rq);
-            }
+    let start = select(0.01, RT_NEAR, tmax > RT_NEAR);
+    var rq: ray_query<vertex_return>;
+    rayQueryInitialize(&rq, tlas, RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT, mask, start, tmax, o, d));
+    while (rayQueryProceed(&rq)) {
+        let c = rayQueryGetCandidateIntersection(&rq);
+        if (solid(c)) {
+            rayQueryConfirmIntersection(&rq);
         }
-        let c = rayQueryGetCommittedIntersection(&rq);
-        if (c.kind == RAY_QUERY_INTERSECTION_NONE) {
-            return 0.0;
-        }
-        if (k == 1 || c.t >= RT_NEAR || tmax <= RT_NEAR) {
-            return select(1.0, 2.0, posed_hit(c));
-        }
-        start = RT_NEAR;
     }
-    return 0.0;
+    let c = rayQueryGetCommittedIntersection(&rq);
+    if (c.kind == RAY_QUERY_INTERSECTION_NONE) {
+        return 0.0;
+    }
+    return select(1.0, 2.0, posed_hit(c));
 }
 
 // The fixed lamps' shadows at `x` (the structure's space) facing `n`, two
@@ -669,7 +664,8 @@ fn soft_lamps(x: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
         let phi = 2.0 * PI * rand();
         let v = to + b[0] * (r * cos(phi)) + b[1] * (r * sin(phi));
         let dist = length(v);
-        let mask = select(0xFFu, 1u, ((u32(u.lamps.y) >> pick) & 1u) != 0u);
+        // (a fixed lamp in a model's box: all but such models, `rt::ROUND`)
+        let mask = select(0xFFu, 0x0Fu, ((u32(u.lamps.y) >> pick) & 1u) != 0u);
         var seen = 1.0;
         let reach = dist - LAMP_NEAR;
         if (reach > 0.02) {

@@ -38,7 +38,7 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
-use crate::androidmap::{Axes, key_bit, key_of};
+use crate::androidmap::{Axes, key_of, pad_bit};
 use crate::input::{Latch, Report};
 use jni::JNIEnv;
 use jni::objects::{JClass, JObject, JString, JValue};
@@ -54,6 +54,10 @@ static WAKER: OnceLock<winit::event_loop::EventLoopProxy<()>> = OnceLock::new();
 static EVENTS: Mutex<VecDeque<Event>> = Mutex::new(VecDeque::new());
 /// The controllers, by Android's device id.
 static PADS: Mutex<Vec<Pad>> = Mutex::new(Vec::new());
+
+/// What the activity last said of the connected controllers, and the last
+/// things they sent: a bug report's (`input_note`).
+static INPUT: Mutex<(String, VecDeque<String>)> = Mutex::new((String::new(), VecDeque::new()));
 /// The activity is paused (in the back, or behind another): no frame is
 /// drawn, and winit asks for none.
 static PAUSED: AtomicBool = AtomicBool::new(false);
@@ -292,7 +296,7 @@ impl std::io::Write for Logcat {
 struct Pad {
     device: i32,
     label: String,
-    /// the buttons its key events hold (`key_bit`)
+    /// the buttons its key events hold (`pad_bit`)
     keys: u16,
     axes: Axes,
     /// every state since the last read (`input::Latch`)
@@ -401,11 +405,42 @@ pub extern "system" fn Java_io_github_dabdavis_eqoa_EqoaActivity_nativeText(mut 
     wake();
 }
 
-/// A controller's key (`key_bit`'s), down or up.
+/// The connected controllers as the activity sees them.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_io_github_dabdavis_eqoa_EqoaActivity_nativePadKey(mut env: JNIEnv, _class: JClass, device: jint, label: JString, code: jint, down: jboolean) {
+pub extern "system" fn Java_io_github_dabdavis_eqoa_EqoaActivity_nativeInputDevices(mut env: JNIEnv, _class: JClass, devices: JString) {
+    lock(&INPUT).0 = env.get_string(&devices).map(Into::into).unwrap_or_default();
+}
+
+/// A thing a controller sent: the last dozen are kept.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_dabdavis_eqoa_EqoaActivity_nativeInputSeen(mut env: JNIEnv, _class: JClass, what: JString) {
+    let what: String = env.get_string(&what).map(Into::into).unwrap_or_default();
+    let seen = &mut lock(&INPUT).1;
+    seen.push_back(what);
+    while seen.len() > 12 {
+        seen.pop_front();
+    }
+}
+
+/// A bug report's lines on the controllers: what is connected, and what was
+/// last sent (oldest first).
+pub fn input_note() -> Vec<String> {
+    let input = lock(&INPUT);
+    let mut lines = Vec::new();
+    if !input.0.is_empty() {
+        lines.push(format!("input devices: {}", input.0));
+    }
+    if !input.1.is_empty() {
+        lines.push(format!("input seen: {}", input.1.iter().cloned().collect::<Vec<_>>().join("; ")));
+    }
+    lines
+}
+
+/// A controller's key (`pad_bit`'s), down or up.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_dabdavis_eqoa_EqoaActivity_nativePadKey(mut env: JNIEnv, _class: JClass, device: jint, label: JString, code: jint, scan: jint, down: jboolean) {
     let label: String = env.get_string(&label).map(Into::into).unwrap_or_default();
-    let b = key_bit(code);
+    let b = pad_bit(code, scan);
     with_pad(device, label, |p| {
         if down != 0 {
             p.keys |= b;

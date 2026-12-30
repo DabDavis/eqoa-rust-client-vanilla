@@ -115,6 +115,7 @@ struct Announcement {
 
 #[derive(Default)]
 pub struct Player {
+    pub finale: crate::finale::Screen,
     request: Option<Request>,
     playing: Option<Playing>,
     /// the arena's music (kind 6, `arenamusic`): the world it plays in and
@@ -150,7 +151,7 @@ impl Player {
     }
 
     pub fn active(&self) -> bool {
-        self.playing.is_some()
+        self.finale.active() || self.playing.is_some()
     }
     pub fn loading(&self) -> bool {
         self.request.as_ref().is_some_and(|r| !r.ready)
@@ -264,6 +265,7 @@ impl Player {
     }
 
     pub fn clear_dungeon_hud(&mut self) {
+        self.finale.stop();
         self.announcement = None;
         self.sacrifice = None;
     }
@@ -288,12 +290,14 @@ impl Player {
     }
 
     pub fn finish(&mut self) -> Option<Vec<u8>> {
+        self.finale.stop();
         self.playing = None;
         self.music_preload = None;
         self.request.take().map(|r| reply(4, r.ticket))
     }
 
     pub fn frame(&mut self, ms: i64) -> (Option<Eye<Ee>>, Option<Vec<u8>>) {
+        self.finale.tick(ms);
         let Some(p) = &self.playing else { return (None, None) };
         let elapsed = ms.saturating_sub(p.since);
         if elapsed >= p.scene.duration() {
@@ -304,6 +308,7 @@ impl Player {
 
     pub fn draw(&self, r: &mut UiRaster, ms: i64, show_skip: bool) {
         use render::ui::{Anchor, SCREEN_H, SCREEN_W, Vertical};
+        if self.finale.active() { return self.finale.draw(r); }
         let Some(p) = &self.playing else { return };
         let elapsed = (ms - p.since).max(0);
         let (anchor, vertical) = (r.ui.anchor, r.ui.vertical);

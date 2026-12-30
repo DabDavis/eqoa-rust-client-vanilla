@@ -35,13 +35,23 @@ pub const TOWN_RADIUS: f32 = 600.0;
 /// The town of world `world` the player at `p` (x, z) is in: the nearest
 /// within `TOWN_RADIUS`, none outside every town.
 pub fn town_at(world: i32, p: [f32; 2]) -> Option<usize> {
+    town_within(world, p, TOWN_RADIUS)
+}
+
+/// The nearest town of world `world` with its middle within `r` of `p`.
+pub fn town_within(world: i32, p: [f32; 2], r: f32) -> Option<usize> {
     let d2 = |t: &markers::Town| (t.at[0] - p[0]).powi(2) + (t.at[1] - p[1]).powi(2);
     super::markers_data::TOWNS
         .iter()
         .enumerate()
-        .filter(|(_, t)| t.world == world && d2(t) <= TOWN_RADIUS * TOWN_RADIUS)
+        .filter(|(_, t)| t.world == world && d2(t) <= r * r)
         .min_by(|a, b| d2(a.1).total_cmp(&d2(b.1)))
         .map(|(i, _)| i)
+}
+
+/// Whether the player at `p` of world `world` is within `r` of town `t`'s middle.
+pub fn in_town(t: usize, world: i32, p: [f32; 2], r: f32) -> bool {
+    super::markers_data::TOWNS.get(t).is_some_and(|t| t.world == world && (t.at[0] - p[0]).hypot(t.at[1] - p[1]) <= r)
 }
 
 /// A row of the list.

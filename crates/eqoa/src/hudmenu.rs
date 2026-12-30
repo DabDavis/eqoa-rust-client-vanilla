@@ -74,6 +74,7 @@
 //! each slot can be given a key on the Controls page (`ITEMS_BAR`,
 //! `SETS_BAR`, `key_menu`), stacked or not.
 
+use crate::macroicon::Plate;
 use crate::gear::Gear;
 use crate::ui::Vui;
 use net::dump::{Ability, ItemList};
@@ -95,17 +96,21 @@ pub struct Entry {
     /// place with Extended's Item Slot Icons at Item (petitions 2926, 2928);
     /// -1 for none.
     pub art: i32,
+    /// The count drawn in the slot's corner with Extended's Bar Counts
+    /// (`barcounts`, Heirloom petition 4928): an item quick slot's item in
+    /// the pack, a ranged weapon set's ammunition; -1 none.
+    pub count: i64,
 }
 
 impl Default for Entry {
     fn default() -> Self {
-        Entry { icon2: -1, icon_back: -1, x08: -1, msg: 0, id: 0, art: -1 }
+        Entry { icon2: -1, icon_back: -1, x08: -1, msg: 0, id: 0, art: -1, count: -1 }
     }
 }
 
 impl Entry {
     fn spell(a: &Ability) -> Self {
-        Self { icon2: a.icon_front as i32, icon_back: a.icon_back, x08: if a.lockout > 0 { 61 } else { -1 }, msg: 0x8060000, id: a.id, art: -1 }
+        Self { icon2: a.icon_front as i32, icon_back: a.icon_back, x08: if a.lockout > 0 { 61 } else { -1 }, msg: 0x8060000, id: a.id, art: -1, count: -1 }
     }
 }
 
@@ -230,7 +235,7 @@ fn draw_stacked_icon(vui: &Vui, r: &mut dyn Raster, e: Entry, [x, y]: [i32; 2], 
     let mut icon = [x + s(7), y + s(2)];
     let mut icon_size = [s(22), s(22)];
     // Fit the spell book's gem background and pictogram into a PC cell.
-    if pc && e.msg == 0x8060000 && e.icon2 != -1 && e.icon_back != -1 && e.icon_back != 0 && r.has(e.icon_back as u32) {
+    if pc && matches!(e.msg, 0x8060000 | crate::macrogems::MSG) && e.icon2 != -1 && e.icon_back != -1 && e.icon_back != 0 && r.has(e.icon_back as u32) {
         let at = [x + 1, y + 2];
         let size = [s(CELL[0]) - 2, s(CELL[1]) - 4];
         r.stretch_blit(e.icon_back as u32, 0, at, size, [0, 0], [46, 34], 3, 1.0);
@@ -259,14 +264,22 @@ pub(crate) fn draw_cursor_gem(vui: &Vui, r: &mut dyn Raster, a: &Ability, p: [f3
 
 /// A macro gem held on a computer (`macrogems`): drawn by the pointer as a
 /// carried spell gem is (`draw_cursor_gem`).
-pub(crate) fn draw_cursor_macro(r: &mut dyn Raster, name: &[u16], p: [f32; 2], screen: [f32; 4]) {
+pub(crate) fn draw_cursor_macro(vui: &Vui, r: &mut dyn Raster, plate: &Plate, p: [f32; 2], screen: [f32; 4]) {
     let size = [stacked_px(CELL[0]), stacked_px(CELL[1])];
     let origin = |axis: usize| {
         let length = size[axis] as f32;
         let after = p[axis] + 8.0;
         (if after + length <= screen[axis + 2] { after } else { p[axis] - 8.0 - length }) as i32
     };
-    draw_macro_gem(r, [origin(0) + 2, origin(1) + 2, size[0] - 4, size[1] - 4], name, 1.0, false);
+    draw_stacked_icon(vui, r, macro_entry(0, plate.icon), [origin(0), origin(1)], true);
+    draw_macro_gem(r, [origin(0) + 2, origin(1) + 2, size[0] - 4, size[1] - 4], plate, 1.0, false);
+}
+
+/// A macro gem's entry on `slot`: its picture's, if it has one, drawn as an
+/// ability's is.
+fn macro_entry(slot: i64, icon: usize) -> Entry {
+    let (icon2, icon_back) = crate::macroicon::picture(icon).unwrap_or((-1, -1));
+    Entry { msg: crate::macrogems::MSG, id: slot, icon2, icon_back: icon_back.into(), ..Entry::default() }
 }
 
 /// A slot's cell in the carousel's list, frame pixels (`row_at`'s: 36 across
@@ -502,7 +515,7 @@ impl HudMenu {
     /// the stack (2, its slot icons the live client's with `live`) or the
     /// sets (3).
     #[allow(clippy::too_many_arguments)]
-    fn draw(&mut self, vui: &Vui, r: &mut dyn Raster, menu: &MenuDef, now: i64, name: &dyn Fn(u32, i64) -> Vec<u16>, live: bool, auto: &[i64], cd: &Cooldowns, macros: &BTreeMap<i64, Vec<u16>>) {
+    fn draw(&mut self, vui: &Vui, r: &mut dyn Raster, menu: &MenuDef, now: i64, name: &dyn Fn(u32, i64) -> Vec<u16>, live: bool, auto: &[i64], cd: &Cooldowns, macros: &BTreeMap<i64, Plate>) {
         if self.time < now {
             self.lit = -1;
         }
@@ -512,7 +525,7 @@ impl HudMenu {
         self.text.window.open(true);
         self.text.on = (self.alpha > 0.35) as i32;
         match self.index as usize {
-            ITEMS => self.draw_stack(vui, r, menu, name, live),
+            ITEMS | SECOND_ITEMS => self.draw_stack(vui, r, menu, name, live),
             GEAR => self.draw_gear(vui, r, menu, name),
             _ => self.draw_list(vui, r, menu, name, auto, cd, macros),
         }
@@ -524,7 +537,7 @@ impl HudMenu {
     /// with a gold "A" in its icon's corner; a macro gem (`macrogems`, the
     /// client's own) its plate and name in the icon's place.
     #[allow(clippy::too_many_arguments)]
-    fn draw_list(&mut self, vui: &Vui, r: &mut dyn Raster, menu: &MenuDef, name: &dyn Fn(u32, i64) -> Vec<u16>, auto: &[i64], cd: &Cooldowns, macros: &BTreeMap<i64, Vec<u16>>) {
+    fn draw_list(&mut self, vui: &Vui, r: &mut dyn Raster, menu: &MenuDef, name: &dyn Fn(u32, i64) -> Vec<u16>, auto: &[i64], cd: &Cooldowns, macros: &BTreeMap<i64, Plate>) {
         let a = self.alpha;
         let at = self.pos;
         let sel = menu.entries.get(self.sel.max(0) as usize).copied().unwrap_or_default();
@@ -603,6 +616,7 @@ impl HudMenu {
             if !(art && e.msg != 0 && draw_art(r, e.art, mid, ART_SIZE, a)) {
                 vui.blit_ex(r, id, list, 3, a, 0);
             }
+            draw_count(r, &e, [list[0], list[1], list[0] + size[0], list[1] + size[1]], a);
             list[1] += 32;
             n += 1;
         }
@@ -642,6 +656,7 @@ impl HudMenu {
                     r.blit(id as u32, 0, list, [0, 0], [22, 22], 3, a);
                 }
             }
+            draw_count(r, &e, [list[0], list[1], list[0] + 22, list[1] + 22], a);
             list[1] += 32;
             n += 1;
         }
@@ -656,13 +671,48 @@ fn draw_auto_mark(r: &mut dyn Raster, icon: [i32; 2], a: f32) {
     r.draw_centered_string([at[0] + 6, at[1] + 6], [1.0, 0.82, 0.25, a], &[b'A' as u16], 0);
 }
 
+/// Bar Counts (`barcounts`, Heirloom petition 4928): entry `e`'s count in
+/// the bottom right corner of `cell` (x0, y0, x1, y1), as the pack draws a
+/// stack (`bags`): white with a shadow, as big as fits the cell's lower half
+/// (at most the font's own size), at alpha `a`; nothing without a count or
+/// with the option off.
+fn draw_count(r: &mut dyn Raster, e: &Entry, cell: [i32; 4], a: f32) {
+    if e.count < 0 || e.msg == 0 || !crate::settings::bar_counts() {
+        return;
+    }
+    let s = crate::ui::wide(&crate::barcounts::text(e.count));
+    let (w, font) = (r.string_width(&s) as f32, r.point_size() as f32);
+    if w <= 0.0 || font <= 0.0 {
+        return;
+    }
+    let room = [(cell[2] - cell[0] - 3) as f32, (cell[3] - cell[1]) as f32 * 0.5];
+    let scale = 1.0f32.min(room[0] / w).min(room[1] / font);
+    let at = [cell[2] as f32 - 2.0 - w * scale, cell[3] as f32 - 1.0 - font * scale];
+    let shadow = shortcut_shadow(scale);
+    r.draw_string_scaled([at[0] + shadow, at[1] + shadow], [0.0, 0.0, 0.0, a], &s, scale);
+    r.draw_string_scaled(at, [1.0, 1.0, 1.0, a], &s, scale);
+}
+
 /// A macro gem (`macrogems`, the client's own) in rectangle `rect` (x, y, w,
 /// h) at alpha `a`: a blue plate, outlined, with its name as big as fits
 /// across it (at most `most` of the font; one too long even at the least is
 /// cut), shadowed, at its foot (`low`: a computer's cell keeps its top half
 /// for the key's label) or its middle.
-pub(crate) fn draw_macro_gem(r: &mut dyn Raster, rect: [i32; 4], name: &[u16], a: f32, low: bool) {
+/// One with a picture is drawn already, as an ability is (`macro_entry`; the
+/// plate where the disc's art lacks it); a square is its colour alone.
+pub(crate) fn draw_macro_gem(r: &mut dyn Raster, rect: [i32; 4], plate: &Plate, a: f32, low: bool) {
+    // its name is the player's own (`lang`)
+    let _keep = lang::keep();
+    let name = &plate.name;
+    if crate::macroicon::picture(plate.icon).is_some_and(|(front, _)| r.has(front as u32)) {
+        return;
+    }
     let [x, y, w, h] = rect;
+    if let Some([red, green, blue]) = crate::macroicon::square(plate.icon) {
+        r.fill_fan([red, green, blue, a], [[x, y], [x + w, y], [x + w, y + h], [x, y + h]]);
+        outline(r, [x, y, x + w, y + h], [1.0, 1.0, 1.0, 0.6 * a]);
+        return;
+    }
     r.fill_fan([0.08, 0.20, 0.42, 0.92 * a], [[x, y], [x + w, y], [x + w, y + h], [x, y + h]]);
     outline(r, [x, y, x + w, y + h], [0.55, 0.78, 1.0, 0.9 * a]);
     let font = r.point_size() as f32;
@@ -700,12 +750,30 @@ pub(crate) fn draw_macro_gem(r: &mut dyn Raster, rect: [i32; 4], name: &[u16], a
     r.draw_string_scaled(at, [1.0, 1.0, 1.0, a], &s, scale);
 }
 
+/// The Smart Button's next ability: two outlines, dark and bright, so it
+/// stands out by its weight and not by a colour alone.
+fn draw_next_mark(r: &mut dyn Raster, c: [i32; 4]) {
+    outline(r, [c[0] - 1, c[1] - 1, c[2] + 1, c[3] + 1], [0.0, 0.0, 0.0, 1.0]);
+    outline(r, c, [0.35, 1.0, 0.95, 1.0]);
+    outline(r, [c[0] + 1, c[1] + 1, c[2] - 1, c[3] - 1], [0.35, 1.0, 0.95, 1.0]);
+}
+
 /// A one-pixel outline of rectangle `c` (x0, y0, x1, y1) in `color`.
 fn outline(r: &mut dyn Raster, c: [i32; 4], color: [f32; 4]) {
     let [x0, y0, x1, y1] = c;
     for [a, b] in [[[x0, y0], [x1, y0 + 1]], [[x0, y1 - 1], [x1, y1]], [[x0, y0], [x0 + 1, y1]], [[x1 - 1, y0], [x1, y1]]] {
         r.fill_fan(color, [a, [b[0], a[1]], b, [a[0], b[1]]]);
     }
+}
+
+/// The chosen slot's outline on the Stacked Spell Bars and the Utility Bars
+/// until Slot Highlight picks another colour.
+const SLOT_GOLD: [f32; 4] = [1.0, 0.85, 0.3, 1.0];
+
+/// The outline's colour: Slot Highlight's (petition 7366), the gold at
+/// Default.
+fn slot_highlight() -> [f32; 4] {
+    crate::numcolor::swatch(crate::settings::client().slot_highlight).unwrap_or(SLOT_GOLD)
 }
 
 /// The menus and which is up (`m_hudSel`), and whether the items' stack
@@ -719,6 +787,8 @@ pub struct HudMenus {
     pub pc_defs: [MenuDef; 2],
     live: bool,
     pub auto: Vec<i64>,
+    /// the ability the Smart Button uses next (`onehand`), marked
+    pub next: Option<i64>,
     /// Stacked Spell Bars are drawn (the module's doc): the pointer reads
     /// the stacked rows' cells (`stacked`), not the carousel's.
     pub stacked: bool,
@@ -743,7 +813,7 @@ pub struct HudMenus {
     /// on their icons with Spell Cooldowns on (petition 2946, `Cooldowns`).
     pub cooldowns: Cooldowns,
     /// The macro gems on the bars (`place_macros`): their names by slot.
-    macro_names: BTreeMap<i64, Vec<u16>>,
+    macro_names: BTreeMap<i64, Plate>,
 }
 
 /// Spell Cooldowns (Heirloom petition 2946: "a raw number on each spell icon
@@ -910,6 +980,7 @@ impl Default for HudMenus {
             pc_defs: std::array::from_fn(|_| MenuDef { count: 10, entries: vec![Entry::default(); 10] }),
             live: false,
             auto: Vec::new(),
+            next: None,
             stacked: false,
             stacked_hits: Vec::new(),
             utility_hits: Vec::new(),
@@ -959,8 +1030,9 @@ impl HudMenus {
             if let Some(e) = e
                 && e.msg == 0
             {
-                *e = Entry { msg: crate::macrogems::MSG, id: slot, ..Entry::default() };
-                self.macro_names.insert(slot, g.name.clone());
+                let plate = Plate::of(g);
+                *e = macro_entry(slot, plate.icon);
+                self.macro_names.insert(slot, plate);
             }
         }
     }
@@ -1068,7 +1140,9 @@ impl HudMenus {
             let q = it.quick_slot;
             if (0..4).contains(&q) && (!bars.gear || matches!(it.item.p4c, 2 | 7)) {
                 // (the count, `m_number`, is not drawn by the stack)
-                m2.entries[q as usize] = Entry { icon2: -1, x08: -1, msg: 0x2030000, id: k as i64, ..Entry::default() };
+                // (the count, `m_number`, is not drawn by the stack; the
+                // client's own Bar Counts draws the pack's, `barcounts`)
+                m2.entries[q as usize] = Entry { icon2: -1, x08: -1, msg: 0x2030000, id: k as i64, count: crate::barcounts::item(inventory, k).unwrap_or(-1), ..Entry::default() };
             }
         }
         // the live client's BuildGearMenu (0x01359FD0) and SetGearMenuItem
@@ -1080,7 +1154,7 @@ impl HudMenus {
         }
         for k in 0..crate::gear::ENTRIES as i64 {
             if k == crate::gear::BARE_HANDS || !gear.empty(k) {
-                m3.entries[k as usize] = Entry { icon2: gear.icon(k, inventory), x08: gear.badge(k, inventory), msg: crate::gear::MSG, id: k, ..Entry::default() };
+                m3.entries[k as usize] = Entry { icon2: gear.icon(k, inventory), x08: gear.badge(k, inventory), msg: crate::gear::MSG, id: k, count: gear.ammo(k, inventory).unwrap_or(-1), ..Entry::default() };
             }
         }
         if !shown(self.up(), bars) {
@@ -1165,6 +1239,7 @@ impl HudMenus {
                 r.stretch_blit(vui.entry_id(&frame), 0, at, [cw, ch], frame.uv0, frame.uv1, 3, if unavailable { opacity * 0.35 } else { opacity });
                 let e = if unavailable { Entry::default() } else { def.entries.get(n as usize).copied().unwrap_or_default() };
                 let icon = draw_stacked_icon(vui, r, e, at, pc);
+                draw_count(r, &e, [x, y, x + cw, y + ch], 1.0);
                 // a macro gem (`macrogems`): over the cell's inside on a
                 // computer's bars (its key's label over it), else the icon's
                 if e.msg == crate::macrogems::MSG && let Some(m) = self.macro_names.get(&e.id) {
@@ -1180,9 +1255,13 @@ impl HudMenus {
                     let rect = if pc { [x + 2, y + 2, cw - 4, ch - 4] } else { [icon[0], icon[1], s(22), s(22)] };
                     draw_cooldown(vui, r, rect, left);
                 }
+                if e.msg == 0x8060000 && self.next == Some(e.id) {
+                    let rect = if pc { [x + 1, y + 1, x + cw - 2, y + ch - 2] } else { [icon[0] - 2, icon[1] - 2, icon[0] + s(22) + 1, icon[1] + s(22) + 1] };
+                    draw_next_mark(r, rect);
+                }
                 if menu < MENUS && menu == up && n == self.menus[menu].sel {
                     let rect = if pc { [x + 1, y + 1, x + cw - 2, y + ch - 2] } else { [icon[0] - 2, icon[1] - 2, icon[0] + s(22) + 1, icon[1] + s(22) + 1] };
-                    outline(r, rect, [1.0, 0.85, 0.3, 1.0]);
+                    outline(r, rect, slot_highlight());
                 }
                 if pc && self.hover == Some((menu, n)) {
                     outline(r, [x, y, x + cw - 1, y + ch - 1], [1.0, 1.0, 1.0, 1.0]);
@@ -1374,8 +1453,9 @@ impl HudMenus {
                     }
                 }
             }
+            draw_count(r, &e, c, 1.0);
             if menu == up && n == self.menus[menu].sel {
-                outline(r, [icon[0] - 2, icon[1] - 2, icon[0] + s(22) + 1, icon[1] + s(22) + 1], [1.0, 0.85, 0.3, 1.0]);
+                outline(r, [icon[0] - 2, icon[1] - 2, icon[0] + s(22) + 1, icon[1] + s(22) + 1], slot_highlight());
             }
         }
         if equipment { self.equipment_hits = cells; } else { self.utility_hits = cells; }
@@ -1465,6 +1545,7 @@ impl HudMenus {
                 msg: crate::itemquickbar::USE,
                 id: slot as i64,
                 art: crate::inventory::item_icon(item, flags) as i32,
+                count: index.and_then(|i| crate::barcounts::item(inventory, i)).unwrap_or(-1),
                 ..Entry::default()
             });
         }
@@ -1548,7 +1629,7 @@ impl HudMenus {
         // the carousel from the selection down: a list's (a bar's) rows 31
         // apart from (+163, -4), the stack's slots and the sets 32 apart from
         // (+169, +3)
-        let (x0, y0, w, step) = if matches!(k, ITEMS | GEAR) { (at[0] + 169, at[1] + 3, 28, 32) } else { (at[0] + 163, at[1] - 4, 36, 31) };
+        let (x0, y0, w, step) = if matches!(k, ITEMS | SECOND_ITEMS | GEAR) { (at[0] + 169, at[1] + 3, 28, 32) } else { (at[0] + 163, at[1] - 4, 36, 31) };
         let row = (y - y0).div_euclid(step);
         if count <= 0 || !(x0..x0 + w).contains(&x) || !(0..count).contains(&row) {
             return None;
@@ -1616,6 +1697,12 @@ impl HudMenus {
             _ => {}
         }
         used
+    }
+
+    /// Whether `key` walks the bar up, not the round of the bars (`key`): the
+    /// directions Hold to Scroll keeps going.
+    pub fn walks(&self, key: Key) -> bool {
+        matches!(if self.stacked { across(key) } else { key }, Key::Up | Key::Down)
     }
 
     /// The menu `d` (1, -1) round the carousel from the one up, past those
@@ -2237,6 +2324,56 @@ mod tests {
         crate::settings::testing::reset(false);
     }
 
+    /// Slot Highlight (petition 7366): the chosen slot of the stacked bars and
+    /// of the Utility Bars is outlined in the colour picked, one outline of
+    /// four strips each; the gold until one is.
+    #[test]
+    fn the_chosen_slot_is_outlined_in_the_colour_picked() {
+        struct Rec(Vec<[f32; 4]>);
+        impl Raster for Rec {
+            fn blit(&mut self, _: u32, _: u32, _: [i32; 2], _: [i32; 2], _: [i32; 2], _: i32, _: f32) {}
+            fn stretch_blit(&mut self, _: u32, _: u32, _: [i32; 2], _: [i32; 2], _: [i32; 2], _: [i32; 2], _: i32, _: f32) {}
+            fn fill_fan(&mut self, c: [f32; 4], _: [[i32; 2]; 4]) {
+                self.0.push(c);
+            }
+            fn blit_full(&mut self, _: u32, _: u32, _: [i32; 2], _: i32, _: f32) {}
+            fn draw_string(&mut self, _: [i32; 2], _: [f32; 4], _: &[u16]) {}
+            fn draw_centered_string(&mut self, _: [i32; 2], _: [f32; 4], _: &[u16], _: u32) {}
+            fn string_width(&self, s: &[u16]) -> i32 {
+                s.len() as i32 * 8
+            }
+            fn point_size(&self) -> i32 {
+                16
+            }
+            fn viewport(&self) -> [i32; 4] {
+                [0, 0, 640, 448]
+            }
+            fn set_viewport(&mut self, _: [i32; 4]) {}
+        }
+        crate::settings::testing::reset(false);
+        let vui = crate::pointer::testing::vui();
+        let bars = Bars { abilities: 1, gear: false, second_item_bar: false };
+        let mut h = HudMenus::default();
+        h.defs[0] = MenuDef { count: 5, entries: Vec::new() };
+        h.defs[ITEMS] = MenuDef { count: 4, entries: Vec::new() };
+        let drawn = |h: &mut HudMenus, menu: usize| {
+            h.sel = menu as i32;
+            let mut r = Rec(Vec::new());
+            if menu == ITEMS {
+                h.draw_utility(&vui, &mut r, bars, UtilityLayout::Below, [216, 320]);
+            } else {
+                h.draw_stacked(&vui, &mut r, 320, 216, bars, Layout::Stacked);
+            }
+            r.0
+        };
+        assert_eq!((drawn(&mut h, 0), drawn(&mut h, ITEMS)), (vec![SLOT_GOLD; 4], vec![SLOT_GOLD; 4]), "the gold");
+        let cyan = crate::numcolor::from_key("cyan").unwrap();
+        crate::settings::set_client(crate::settings::ClientOptions { slot_highlight: cyan, ..crate::settings::client() });
+        let c = crate::numcolor::swatch(cyan).unwrap();
+        assert_eq!((drawn(&mut h, 0), drawn(&mut h, ITEMS)), (vec![c; 4], vec![c; 4]), "the colour picked");
+        crate::settings::testing::reset(false);
+    }
+
     /// The Utility Bars (the server owner's "upper left, side by side
     /// vertical, or down below", 2026-11-18): with a server's weapon sets,
     /// Upper Left is the items' column of four and the sets' of five beside
@@ -2385,6 +2522,78 @@ mod tests {
         assert_eq!(h.point_utility(hudlayout::local_point(piece, second_before, b)), None);
         let click = h.point_utility(hudlayout::local_point(piece, move_by(second_before), b)).unwrap();
         assert_eq!(h.key(click, 0, bars, false, &mut Vec::new()), Some((crate::itemquickbar::USE, 0)));
+    }
+
+    /// Without Stacked Spell Bars the second item bar (petition 7313) is a
+    /// page of the carousel after the items, drawn as the stack of the items
+    /// is and its slots used by a key, the pad or a pointer. Without it the
+    /// carousel is the disc's.
+    #[test]
+    fn the_second_item_bar_is_a_page_of_the_carousel() {
+        use crate::pointer::testing::vui;
+
+        #[derive(Default)]
+        struct Counting(u32);
+        impl crate::ui::Layout for Counting {}
+        impl Raster for Counting {
+            fn blit(&mut self, _: u32, _: u32, _: [i32; 2], _: [i32; 2], _: [i32; 2], _: i32, _: f32) {
+                self.0 += 1;
+            }
+            fn stretch_blit(&mut self, _: u32, _: u32, _: [i32; 2], _: [i32; 2], _: [i32; 2], _: [i32; 2], _: i32, _: f32) {
+                self.0 += 1;
+            }
+            fn fill_fan(&mut self, _: [f32; 4], _: [[i32; 2]; 4]) {}
+            fn blit_full(&mut self, _: u32, _: u32, _: [i32; 2], _: i32, _: f32) {
+                self.0 += 1;
+            }
+            fn draw_string(&mut self, _: [i32; 2], _: [f32; 4], _: &[u16]) {}
+            fn draw_centered_string(&mut self, _: [i32; 2], _: [f32; 4], _: &[u16], _: u32) {}
+            fn string_width(&self, s: &[u16]) -> i32 {
+                s.len() as i32 * 8
+            }
+            fn point_size(&self) -> i32 {
+                16
+            }
+            fn viewport(&self) -> [i32; 4] {
+                [0, 0, 640, 448]
+            }
+            fn set_viewport(&mut self, _: [i32; 4]) {}
+        }
+
+        crate::settings::testing::reset(false);
+        let two = Bars { second_item_bar: true, ..DISC };
+        let walk = |bars: Bars| {
+            let mut h = HudMenus::default();
+            (0..5)
+                .map(|_| {
+                    h.key(Key::Right, 0, bars, true, &mut Vec::new());
+                    h.sel as usize
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(walk(two), [1, ITEMS, SECOND_ITEMS, 0, 1]);
+        assert_eq!(walk(DISC), [1, ITEMS, 0, 1, ITEMS], "the control: without it, the disc's");
+
+        let mut h = HudMenus::default();
+        let inv = ItemList { items: vec![net::dump::NetItem::default()], ..Default::default() };
+        h.set_second_item_entries(&inv, [None, Some(0), None, None], 0);
+        h.sel = SECOND_ITEMS as i32;
+        let vui = vui();
+        let drawn = |h: &mut HudMenus, k: usize| {
+            h.sel = k as i32;
+            let mut r = Counting::default();
+            h.draw(&vui, &mut r, 0, &|_, _| Vec::new());
+            r.0
+        };
+        let (items, second) = (drawn(&mut h, ITEMS), drawn(&mut h, SECOND_ITEMS));
+        assert_eq!(second, items, "drawn as the items' stack is");
+        assert_ne!(drawn(&mut h, 0), items, "the control: a bar's list draws otherwise");
+        h.sel = SECOND_ITEMS as i32;
+        let at = h.menus[SECOND_ITEMS].pos;
+        // the stack's second row
+        assert_eq!(h.point([(at[0] + 180) as f32, (at[1] + 3 + 32 + 4) as f32]), Some(Key::Use));
+        assert_eq!(h.menus[SECOND_ITEMS].sel, 1);
+        assert_eq!(h.key(Key::Use, 0, two, false, &mut Vec::new()), Some((crate::itemquickbar::USE, 1)));
     }
 
     /// An item's art on a slot (petition 2956): taller than a spell icon's 22

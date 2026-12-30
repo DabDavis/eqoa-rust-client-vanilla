@@ -310,7 +310,10 @@ pub const HEAD_SEATS: &[HeadSeat] = &[
     HeadSeat { bodies: &[0x3151_DF13, 0x262C_572A, 0xDC64_1055, 0x41EF_F500, 0x3C3D_E6CA, 0xC04C_EC07, 0xB1EE_B204, 0x8B33_2785, 0x246B_5FED, 0x5585_143C], anchor: Anchor::Head, scale: [1.6; 3], offset: [0.0, 0.24, 0.08] },
     HeadSeat { bodies: &[0x8EFD_12EA, 0xF83B_D167], anchor: Anchor::Head, scale: [1.4; 3], offset: [0.0, 0.20, 0.04] },
     HeadSeat { bodies: &[0x31A1_5F17, 0xC3EC_4F58, 0xF674_7024, 0xF0FA_B933], anchor: Anchor::Head, scale: [1.0; 3], offset: [0.0, 0.19, 0.04] },
-    HeadSeat { bodies: &[0x94BA_77CD, 0x7A85_646C], anchor: Anchor::Head, scale: [0.3; 3], offset: [0.0, 0.10, 0.007] },
+    // the pixie's and the fairy's: the brim at the brow and the crown inside (Heirloom ticket 4784: at
+    // x0.3 and 10 cm up every helm and hat sat on top of the hair)
+    HeadSeat { bodies: &[0x94BA_77CD], anchor: Anchor::Head, scale: [0.32, 0.345, 0.32], offset: [0.0, 0.080, 0.005] },
+    HeadSeat { bodies: &[0x7A85_646C], anchor: Anchor::Head, scale: [0.32, 0.345, 0.32], offset: [0.0, 0.087, 0.005] },
     HeadSeat { bodies: &[0xBE10_226F, 0x097A_DB18], anchor: Anchor::Head, scale: [1.1; 3], offset: [0.0, 0.28, 0.03] },
     // the Jal'Raeth (race 30; `HEAD_HELMS`: on their node of the human's helm
     // node's name), whose heads rise higher above it than a human's (the owner,
@@ -640,6 +643,14 @@ pub fn dress(lib: &Library, id: i32, model: &mut esf::Model, cs: &CSprite<Ee>, l
         if let Some(legs) = legs {
             added |= apply(model, &legs, &changes);
         }
+        if CROSSED_LEGS.contains(&(id as u32)) {
+            if art[0].is_some() && added {
+                shed_plate(model, id as u32);
+            }
+            if let (Some(_), Some(c)) = worn(&changes)[3] {
+                dye_skirt(model, c, &|i| lib.lookup(i).is_some());
+            }
+        }
         return added;
     }
     let Some(fit) = fit else { return false };
@@ -665,6 +676,67 @@ const CROSSED_LEGS: &[u32] = &[0xF51B_AB09, 0x4B24_FF7E, 0x491F_6347];
 
 /// The slots a named shell carries: chest, bracer, gloves.
 const NAMED_SLOTS: usize = 3;
+
+/// The Jal'Raeth knight's body, the one of the three with plate of its own.
+const JAL_KNIGHT: u32 = 0x491F_6347;
+
+/// The knight's own breastplate and pauldrons: the triangles of this palette
+/// entry all on these nodes (its spine's 2 and 3, its shoulders' 7 and 18).
+const JAL_PLATE: (i32, [usize; 4]) = (1, [2, 3, 7, 18]);
+
+/// The Jal'Raeth's hanging cloth: the triangles with a corner on its root (0) or
+/// the cloth's own nodes (29 to 34), whose texture is the sheet's right half (their
+/// hips, on the root too, have theirs in its left third).
+const JAL_SKIRT: [usize; 7] = [0, 29, 30, 31, 32, 33, 34];
+const JAL_CLOTH_U: f32 = 0.49;
+
+/// Takes the knight's own plate off it under a robe or chest armour (Heirloom
+/// petition 4740: "the shoulders dont come thro robe"): its pauldrons stand wider
+/// than a human's and came out over them, undyed.
+fn shed_plate(model: &mut esf::Model, id: u32) {
+    if id != JAL_KNIGHT {
+        return;
+    }
+    let plate: Vec<bool> = (0..model.pos.len()).map(|v| bone_of(model, v).is_some_and(|b| JAL_PLATE.1.contains(&b))).collect();
+    for b in model.batches.iter_mut().filter(|b| b.material == JAL_PLATE.0) {
+        let before = b.indices.len();
+        b.indices = b.indices.chunks_exact(3).filter(|t| !t.iter().all(|&v| plate[v as usize])).flatten().copied().collect();
+        model.triangles -= ((before - b.indices.len()) / 3) as u32;
+    }
+}
+
+/// Draws the Jal'Raeth's own hanging cloth in colour `c`, that of what it wears on
+/// its legs (the robe's, else the leggings': petition 4740: "have the dye effect
+/// the robe/armor thats hanging down"), in its hue at each texel's own
+/// brightness times the colour's (`render::recolor::DYE`: the cloth is green, and
+/// a multiply only muddied it), so a black robe's cloth is black. An undyed
+/// piece's white or light grey leaves the cloth its own.
+fn dye_skirt(model: &mut esf::Model, c: [u8; 4], taken: &dyn Fn(i32) -> bool) {
+    let rgb = [c[0], c[1], c[2]];
+    let hi = rgb[0].max(rgb[1]).max(rgb[2]);
+    if rgb == [hi; 3] && hi >= 0x80 {
+        return;
+    }
+    let (h, sat, _) = render::recolor::hsl_of(rgb.map(|v| v as f32 / 255.0));
+    let byte = |v: f32| v.round().clamp(0.0, 255.0) as u32;
+    let r = render::recolor::DYE << 24 | (byte(h * 256.0) & 0xFF) << 16 | byte(sat * 255.0) << 8 | byte(hi as f32 * 128.0 / 255.0);
+    let cloth: Vec<bool> = (0..model.pos.len()).map(|v| bone_of(model, v).is_some_and(|b| JAL_SKIRT.contains(&b))).collect();
+    let sheet: Vec<bool> = model.uv.iter().map(|u| u[0].rem_euclid(1.0) >= JAL_CLOTH_U).collect();
+    let mut made = Vec::new();
+    for b in model.batches.iter_mut().filter(|b| b.material < ENTRY) {
+        let (on, off): (Vec<[u32; 3]>, Vec<[u32; 3]>) = b.indices.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).partition(|t| t.iter().any(|&v| cloth[v as usize]) && t.iter().all(|&v| sheet[v as usize]));
+        if on.is_empty() {
+            continue;
+        }
+        let mut layers = b.layers.clone();
+        for l in layers.iter_mut() {
+            l.texture = render::recolor::recolored(l.texture, r, taken);
+        }
+        b.indices = off.into_flattened();
+        made.push(esf::Batch { material: b.material, layers, indices: on.into_flattened(), lod: b.lod });
+    }
+    model.batches.extend(made);
+}
 
 /// Where a Jal'Raeth's ankle is along its lower leg, from the knee to the toe: as
 /// the human's (its shin 0.46 long, its foot 0.17).
@@ -1280,6 +1352,32 @@ pub fn helm_node(lib: &Library, id: u32, cs: &CSprite<Ee>, player: bool) -> i32 
     Human::shell_sources(lib, cs.sex != 0).find(|h| same_skeleton(&h.cs, cs, std::iter::empty())).map_or(own, |h| h.cs.node_ids[8])
 }
 
+/// A player's skeleton (`SHELLED`) keeps the bones its clothes hang on moving as
+/// far from the camera as the body the clothes are from does: each node's level
+/// (`VIHSprite`'s, past which `ProcessPlayList` gives it its rest frame) raised
+/// to the human's, or the troll's under a great skeleton. The disc rests a
+/// skeleton's three skirt bones from 5, for its bare bones wear no skirt; in a
+/// human's robe the skirt then stood still there while the legs walked through it
+/// (petition 4734). Nothing on an NPC, another body, or with the dressing off.
+pub fn keep_shell_moving(lib: &Library, id: u32, cs: &mut CSprite<Ee>, player: bool) {
+    if !player || !enabled() || !SHELLED.contains(&id) {
+        return;
+    }
+    let key = (id, lib.view());
+    let lods = SHELL_LODS.with(|s| s.borrow().get(&key).cloned()).unwrap_or_else(|| {
+        let made: Rc<Vec<i32>> = Rc::new(
+            Human::shell_sources(lib, cs.sex != 0)
+                .find(|h| same_skeleton(&h.cs, cs, std::iter::empty()))
+                .map_or_else(Vec::new, |h| h.cs.h.nodes.iter().map(|n| n.lod).collect()),
+        );
+        SHELL_LODS.with(|s| s.borrow_mut().insert(key, made.clone()));
+        made
+    });
+    for (n, &lod) in cs.h.nodes.iter_mut().zip(lods.iter()) {
+        n.lod = n.lod.max(lod);
+    }
+}
+
 /// The helm body `id` (`cs` its sprite, `player` a player's character) wears
 /// in armour set `set` and where (`SetHelm`): the set's helm sprite (`GetHelm`
 /// by the tables `t`) built in the library's view now, every layer of it in
@@ -1535,6 +1633,9 @@ thread_local! {
     /// Fits made, by body, art, what each slot wears and whether the legs
     /// are in a robe.
     static FITS: Cache<(i32, Era, Art, bool), Fit> = std::cell::RefCell::new(HashMap::new());
+    /// The levels of the body a `SHELLED` body's clothes are from, by body and
+    /// art (`keep_shell_moving`).
+    static SHELL_LODS: std::cell::RefCell<HashMap<(u32, Era), Rc<Vec<i32>>>> = std::cell::RefCell::new(HashMap::new());
     /// Textures' see-through texels, by DictID and art.
     static ALPHAS: Cache<(i32, Era), Alpha> = std::cell::RefCell::new(HashMap::new());
     /// Shells made, by body, art and what each slot wears.
@@ -2770,8 +2871,10 @@ mod tests {
                 own.bones.truncate(before.bones.len());
                 own.weights.truncate(before.weights.len());
                 own.triangles = before.triangles;
-                if SHELLED.contains(&(id as u32)) {
-                    // only triangles taken out, each batch's rest in order
+                let jal = CROSSED_LEGS.contains(&(id as u32));
+                if SHELLED.contains(&(id as u32)) || jal {
+                    // only triangles taken out, each batch's rest in order (the
+                    // Jal'Raeth's plate, and its cloth put in a batch of its own)
                     for (b, o) in before.batches.iter().zip(own.batches.iter_mut()) {
                         let mut left = o.indices.chunks_exact(3).peekable();
                         for t in b.indices.chunks_exact(3) {
@@ -2784,7 +2887,7 @@ mod tests {
                     }
                 }
                 assert!(same(&before, &own), "{id:#010x}: its own batches and vertices as they were");
-                assert!(after.batches[n..].iter().all(|b| (0..SLOTS).any(|i| lacks[i] && b.material == ENTRY + i as i32)), "{id:#010x}: made-up batches of the slots it lacks ({lacks:?}) alone");
+                assert!(after.batches[n..].iter().filter(|b| !(jal && b.layers.iter().all(|l| render::recolor::source_of(l.texture).is_some()))).all(|b| (0..SLOTS).any(|i| lacks[i] && b.material == ENTRY + i as i32)), "{id:#010x}: made-up batches of the slots it lacks ({lacks:?}) alone");
                 if look.armor[..5].iter().all(|&s| s == 0) && look.robe < 0 {
                     assert!(same(&before, &after), "{id:#010x}: no art, no change");
                 }
@@ -3497,6 +3600,38 @@ mod tests {
     /// (`era::install`): `$EQOA_2002_ISO`, else the USA disc among
     /// the other disc builds. None (skipped, loudly) without
     /// either disc.
+    /// A skeleton's robe keeps swinging as far off as a human's (petition 4734,
+    /// a player: "skeleton legs clip heavily through robe at farther zoom
+    /// levels"): every bone a robed human's clothes are skinned to rests no
+    /// nearer on the skeleton than on the body the clothes are from. The control:
+    /// as the disc has them the three skirt bones (37 to 39) rest from the first
+    /// level, 5, while the legs' go on.
+    #[test]
+    fn a_skeletons_robe_swings_as_far_as_a_humans() {
+        let Some(lib) = disc() else { return };
+        let load = |id: i32| vi::character::load_csprite(&lib, lib.lookup(id).unwrap(), &mut vi::hsprite::AnimScene::default(), &mut vi::character::AnimCache::new(), &mut Rand(1)).unwrap();
+        let human = load(vi::hash::hash_resource_id("HumanMale") as i32);
+        for &id in SHELLED {
+            let mut cs = load(id as i32);
+            let was: Vec<i32> = cs.h.nodes.iter().map(|n| n.lod).collect();
+            keep_shell_moving(&lib, id, &mut cs, false);
+            assert_eq!(was, cs.h.nodes.iter().map(|n| n.lod).collect::<Vec<_>>(), "{id:08X}: an NPC as the PS2 has it");
+            keep_shell_moving(&lib, id, &mut cs, true);
+            let now: Vec<i32> = cs.h.nodes.iter().map(|n| n.lod).collect();
+            assert!(now.iter().zip(&was).all(|(n, w)| n >= w), "{id:08X}: none rests sooner");
+            if now.len() == human.h.nodes.len() {
+                assert_eq!(was[37..40], [0, 0, 0], "{id:08X}: the control");
+                assert!(now.iter().zip(&human.h.nodes).all(|(n, h)| *n >= h.lod), "{id:08X}: {now:?}");
+            } else {
+                assert_ne!(now, was, "{id:08X}: a great skeleton's, the troll's");
+            }
+        }
+        let mut other = load(NINE[0] as i32);
+        let was: Vec<i32> = other.h.nodes.iter().map(|n| n.lod).collect();
+        keep_shell_moving(&lib, NINE[0], &mut other, true);
+        assert_eq!(was, other.h.nodes.iter().map(|n| n.lod).collect::<Vec<_>>(), "another body's as they were");
+    }
+
     fn disc_2002() -> Option<Library> {
         let mut lib = disc()?;
         let y2002 = std::env::var_os("EQOA_2002_ISO").map(std::path::PathBuf::from).or_else(|| {
@@ -3594,11 +3729,11 @@ mod tests {
         let mut skeletons = SHELLED.to_vec();
         skeletons.sort();
         assert!(skeletons.contains(&skeleton), "the Skeleton race's own body among them");
-        // and the Jal'Raeth's three (`HEAD_HELMS`), a player's in either art, which
-        // name none: onto their node of the human helm node's name, 6
+        // and those of `HEAD_HELMS` with no seat of their own (the Jal'Raeth's three
+        // have one, counted above), which name none: onto their node 6
         let want: Vec<_> = [Era::Frontiers, Era::Y2002]
             .into_iter()
-            .flat_map(|era| ids.iter().filter(move |&&id| HEAD_HELMS.contains(&id) || (era == Era::Y2002 && SHELLED.contains(&id))).map(move |&id| (era, id, true, -1, 6)))
+            .flat_map(|era| ids.iter().filter(move |&&id| (HEAD_HELMS.contains(&id) && head_seat(id).is_none()) || (era == Era::Y2002 && SHELLED.contains(&id))).map(move |&id| (era, id, true, -1, 6)))
             .collect();
         assert_eq!(moved, want);
     }
@@ -4389,6 +4524,32 @@ mod tests {
         }
     }
 
+    /// Heirloom ticket 4784: a pixie's and a fairy's helm is on the head, not on top of
+    /// the hair: the lowest quarter of the head (the jaw: no antennae or crown in it) is
+    /// well up inside the helm, where the seat before left it near the helm's lower edge.
+    #[test]
+    fn a_pixies_helm_is_on_its_head() {
+        let Some(lib) = disc() else { return };
+        let before = HelmFit { scale: Vec3::splat(0.3), offset: Vec3::new(0.0, 0.10, 0.007) };
+        for id in [0x94BA_77CDu32, 0x7A85_646C] {
+            let model = lib.build_model(lib.lookup(id as i32).unwrap()).unwrap();
+            let cs = sprite_of(&lib, id);
+            let now = head_fit(id, &cs, true).expect("a seat");
+            let w = glam::Mat4::from_cols_array_2d(&cs.h.nodes[cs.node_ids[7] as usize].inv_bind_world.to_cols()).inverse();
+            let mut ys: Vec<f32> = near_triangles(&model).flat_map(|(_, t)| t).filter(|&v| bone_of(&model, v) == Some(cs.node_ids[7] as usize)).map(|v| pos(&model, v).y).collect();
+            ys.sort_by(f32::total_cmp);
+            let jaw = ys[ys.len() / 4];
+            let at = |fit: &HelmFit| {
+                let m = vi::cust::helm_with(4, &Tables::retail()).and_then(|h| lib.lookup(h as i32)).and_then(|r| lib.build_model(r)).unwrap();
+                let (lo, hi) = m.pos.iter().map(|p| w.transform_point3(fit.point(Vec3::from(*p))).y).fold((f32::MAX, f32::MIN), |(a, b), y| (a.min(y), b.max(y)));
+                (jaw - lo) / (hi - lo)
+            };
+            let (then, now) = (at(&before), at(&now));
+            eprintln!("{id:08X}: the jaw {:.0}% of the way up its helm, {:.0}% before", now * 100.0, then * 100.0);
+            assert!(now > then + 0.1, "{id:08X}: {now} up, {then} before");
+        }
+    }
+
     /// A NodeIDList that names one foot for both footstep slots (the ratman
     /// trickster's, 0x46BA26A9: its left foot twice) is read with the other
     /// foot the node mirrored across the root; one with no node there finds no
@@ -4679,6 +4840,40 @@ mod tests {
     thread_local! {
         /// A merfolk's shell carried as before 2026-11-13 (`merfolk_fit`).
         pub static MERFOLK_AS_BEFORE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// The Jal'Raeth in a dyed robe (Heirloom petition 4740): the knight's own
+    /// breastplate and pauldrons are gone, and the cloth hanging under each of the
+    /// three is drawn in a recoloured texture, its skin in its own. The controls: in
+    /// an undyed robe the cloth keeps its texture, and with nothing worn the knight
+    /// keeps its plate. Needs `run/eqoa.iso`.
+    #[test]
+    fn a_jalraeths_robe_covers_its_plate_and_dyes_its_cloth() {
+        let Some(lib) = disc() else { return };
+        let t = Tables::retail();
+        let has = |i: u32| lib.surface(i as i32).is_some();
+        let own = 0x8CF0_8650u32 as i32;
+        for &id in CROSSED_LEGS {
+            let cs = sprite_of(&lib, id);
+            let build = |look: &Look| {
+                let mut m = lib.build_model(lib.lookup(id as i32).unwrap()).unwrap();
+                dress(&lib, id as i32, &mut m, &cs, look, false, has, &t);
+                m
+            };
+            let plate = |m: &esf::Model| m.batches.iter().filter(|b| b.material == JAL_PLATE.0).flat_map(|b| b.indices.chunks_exact(3)).filter(|t| t.iter().all(|&v| bone_of(m, v as usize).is_some_and(|b| JAL_PLATE.1.contains(&b)))).count();
+            let recoloured = |m: &esf::Model| m.batches.iter().filter(|b| b.material < ENTRY && b.layers.iter().any(|l| render::recolor::source_of(l.texture).is_some_and(|(s, _)| s == own))).map(|b| b.indices.len() / 3).sum::<usize>();
+            let robe = Look { robe: 2, ..Default::default() };
+            let blue = Look { robe_color: Some([0x20, 0x40, 0xC0, 0xFF]), ..robe };
+            let black = Look { robe_color: Some([0, 0, 0, 0xFF]), ..robe };
+            let (bare, undyed, dyed, dark) = (build(&Look { robe: -1, ..Default::default() }), build(&robe), build(&blue), build(&black));
+            eprintln!("{id:08X}: plate {} -> {}, cloth {} undyed {} blue {} black", plate(&bare), plate(&dyed), recoloured(&undyed), recoloured(&dyed), recoloured(&dark));
+            if id == JAL_KNIGHT {
+                assert!(plate(&bare) > 200 && plate(&dyed) == 0);
+            }
+            assert_eq!(recoloured(&undyed), 0);
+            assert!(recoloured(&dyed) > 100 && recoloured(&dark) == recoloured(&dyed));
+            assert!(dyed.batches.iter().any(|b| b.material < ENTRY && b.layers.iter().any(|l| l.texture == own) && !b.indices.is_empty()), "its skin keeps its own");
+        }
     }
 
     /// The merfolk's chest armour and robe (the owner, 2026-11-13: "mermaids wear

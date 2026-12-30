@@ -39,7 +39,15 @@ use vi::ui::{Raster, UI_COLORS, Vui, Window, wide};
 const RACES: [i32; 12] = [-1, -2, 6, 2, 4, 1, 8, 3, 7, 0, 9, 5];
 const CLASSES: [i32; 16] = [-1, 14, 5, 9, 7, 12, 10, 4, 11, 2, 1, 6, 3, 8, 0, 13];
 const WEARS: [i32; 27] = [-2, -1, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 24, 25, 27];
+/// The wear slot picker's CRAFTING row, this client's own (not the game's): no
+/// slot, the tradeskill gems. go-eqoa-server's search knows the value; it is
+/// listed only on a server that says so (`live::auction_crafting`).
+const WEAR_CRAFTING: i32 = 100;
 const ATTACKS: [i32; 11] = [-1, 0, 1, 2, 3, 4, 5, 6, 7, 9, 10];
+
+/// `WEAR_CRAFTING`'s name, in capitals as the disc's slots are (WORDS.TXT has
+/// no such word).
+const CRAFTING: &str = "CRAFTING";
 
 /// `gRaces[r].m_nameStrID` (`virace.cpp`), the ten races.
 const RACE_WORDS: [i32; 10] = [183, 185, 186, 187, 188, 189, 191, 192, 193, 190];
@@ -71,13 +79,21 @@ struct Picker {
 /// (`DrawClasses`), 7 the wear slots (`DrawTypes`), 8 the attack types
 /// (`DrawSlots`). On a server that sends the live client's feature word
 /// without its bit 0x02 (`live`), race 9 and class 14 are left out of their
-/// lists, as the live client builds them (0x01314D98).
+/// lists, as the live client builds them (0x01314D98). The wear slots have
+/// CRAFTING (`WEAR_CRAFTING`) on a server whose search knows it.
 fn picker(s: i32) -> Option<Picker> {
     let f = crate::live::features();
     match s {
         5 => Some(Picker { rows: RACES.iter().copied().filter(|&r| f.shows_race(r)).collect(), title: 1703 }),
         6 => Some(Picker { rows: CLASSES.iter().copied().filter(|&c| f.shows_class(c)).collect(), title: 1702 }),
-        7 => Some(Picker { rows: WEARS.to_vec(), title: 1704 }),
+        7 => {
+            let mut rows = WEARS.to_vec();
+            if crate::live::auction_crafting() {
+                // after "any" and "none", before the slots
+                rows.insert(2, WEAR_CRAFTING);
+            }
+            Some(Picker { rows, title: 1704 })
+        }
         8 => Some(Picker { rows: ATTACKS.to_vec(), title: 1705 }),
         _ => None,
     }
@@ -821,9 +837,9 @@ impl SearchWnd {
                                     out.push(SearchOut::Red(1775));
                                 } else if let Some(l) = auction.results.get(self.menu.list.sel.max(0) as usize) {
                                     let text = if self.cursor == 1 {
-                                        format!("{}: {}\n{}: {} {}\n{}", w(1723), l.item.name, w(1728), self.bid, w(479), w(1791))
+                                        format!("{}: {}\n{}: {} {}\n{}", w(1723), lang::server(&l.item.name), w(1728), self.bid, w(479), w(1791))
                                     } else {
-                                        format!("{}: {}\n{}: {} {}\n{}", w(1723), l.item.name, w(1697), l.p2f8, w(479), w(1791))
+                                        format!("{}: {}\n{}: {} {}\n{}", w(1723), lang::server(&l.item.name), w(1697), l.p2f8, w(479), w(1791))
                                     };
                                     self.show_message(&text, self.cursor - 1, now);
                                 }
@@ -906,7 +922,7 @@ impl SearchWnd {
                 }
                 let qty = if crate::live::features().has(crate::live::Features::STACKS) { format!("{}: {}\n", w(1853), self.bid_qty) } else { String::new() };
                 let (word, price) = if c == 2 { (1728, self.bid as i64) } else { (1697, l.p2f8) };
-                let text = format!("{}: {}\n{qty}{}: {} {}\n{}", w(1723), l.item.name, w(word), price, w(479), w(1791));
+                let text = format!("{}: {}\n{qty}{}: {} {}\n{}", w(1723), lang::server(&l.item.name), w(word), price, w(479), w(1791));
                 self.show_message(&text, c - 2, now);
             }
             _ => {}
@@ -965,7 +981,7 @@ impl SearchWnd {
         let (high, floor) = (col(1), col(2));
         let left = l.p2fc - auction.get_minutes(v.now);
         let w = |id: i32| vui.words.get(id, vui.language).to_string();
-        let mut t = format!("{}\n{}:\n", l.item.name, w(1856));
+        let mut t = format!("{}\n{}:\n", lang::server(&l.item.name), w(1856));
         if high == -1 {
             t += &format!("{}\n", w(1708));
         } else {
@@ -1025,7 +1041,7 @@ impl SearchWnd {
         while i < n && row < 8 {
             let b = &auction.bidders[i as usize];
             let qty = if stacks { wide(&b.x28.to_string()) } else { Vec::new() };
-            Self::draw_row3(&self.list, vui, r, row, [&wide(&b.name), &qty, &wide(&b.x24.to_string())], x, i == self.cursor);
+            lang::plain(|| Self::draw_row3(&self.list, vui, r, row, [&wide(&b.name), &qty, &wide(&b.x24.to_string())], x, i == self.cursor));
             self.list_hits.push(rows_rect(&self.list, vui, r, 22, row, lw - 55, 1), i);
             i += 1;
             row += 1;
@@ -1101,7 +1117,7 @@ impl SearchWnd {
             let own = self.state == 0;
             let ww = w.size[0];
             Self::draw_row(w, vui, r, 0, Some(&wd(1679)), None, cols[0], ww - 20, false, false, true);
-            Self::draw_row(w, vui, r, 1, Some(&wd(1680)), Some(&wide(&self.name)), cols[0], cols[1], f == 0, own, true);
+            lang::plain(|| Self::draw_row(w, vui, r, 1, Some(&wd(1680)), Some(&wide(&self.name)), cols[0], cols[1], f == 0, own, true));
             // the pickers' values: "any" (471), the race's "none" (302), else
             // the name (413 for a wear slot or attack type with none)
             self.class = self.class.clamp(-1, 15);
@@ -1119,7 +1135,8 @@ impl SearchWnd {
             self.max_level = self.min_level.max(self.max_level).min(60);
             Self::draw_row(w, vui, r, 5, Some(&wd(1682)), Some(&wide(&self.max_level.to_string())), cols[0], cols[1], f == 4, own, true);
             let word = if self.wear == -2 { 471 } else { crate::infotext::wear_slot_word(self.wear as i64).unwrap_or(413) };
-            Self::draw_row(w, vui, r, 6, Some(&wd(1683)), Some(&wd(word)), cols[0], cols[1], f == 5, own, true);
+            let word = if self.wear == WEAR_CRAFTING { wide(CRAFTING) } else { wd(word) };
+            Self::draw_row(w, vui, r, 6, Some(&wd(1683)), Some(&word), cols[0], cols[1], f == 5, own, true);
             let word = if self.attack == -1 { 471 } else { crate::infotext::attack_word(v.attack_words, self.attack as i64).unwrap_or(413) };
             Self::draw_row(w, vui, r, 7, Some(&wd(1684)), Some(&wd(word)), cols[0], cols[1], f == 6, own, true);
             self.min_price = self.min_price.clamp(0, 999_999_999);
@@ -1127,7 +1144,7 @@ impl SearchWnd {
             self.max_price = self.min_price.max(self.max_price).min(999_999_999);
             Self::draw_row(w, vui, r, 9, Some(&wd(1686)), Some(&wide(&self.max_price.to_string())), cols[0], cols[1], f == 8, own, true);
             Self::draw_row(w, vui, r, 10, Some(&wd(803)), Some(&wd(if self.x4f4 != 0 { 1688 } else { 1689 })), cols[0], cols[1], f == 9, own, true);
-            Self::draw_row(w, vui, r, 11, Some(&wd(1690)), Some(&wide(&self.seller)), cols[0], cols[1], f == 10, own, true);
+            lang::plain(|| Self::draw_row(w, vui, r, 11, Some(&wd(1690)), Some(&wide(&self.seller)), cols[0], cols[1], f == 10, own, true));
             Self::draw_row(w, vui, r, 12, Some(&wd(509)), None, cols[0], cols[1], f == 10, false, true);
             Self::draw_row(w, vui, r, 13, Some(&wd(1673)), None, cols[0], cols[1], f == 11, own, true);
             // the fields' rows: field k on row k + 1, the seller's two, Search on 13
@@ -1210,7 +1227,7 @@ impl SearchWnd {
         let (owner, bid, bids) = (col(0), col(1), col(2));
         let left = l.p2fc - auction.get_minutes(v.now);
         let w = |id: i32| vui.words.get(id, vui.language).to_string();
-        let mut t = format!("{}\n", l.item.name);
+        let mut t = format!("{}\n", lang::server(&l.item.name));
         t += &format!("{}:\n", w(if left <= 0 { 1706 } else { 1707 }));
         if bid == -1 {
             t += &format!("{}\n", w(1708));
@@ -1243,7 +1260,7 @@ impl SearchWnd {
             self.list.draw(vui, r);
         }
         let w = |id: i32| vui.words.get(id, vui.language).to_string();
-        let mut t = format!("{}\n", l.item.name);
+        let mut t = format!("{}\n", lang::server(&l.item.name));
         t += &format!("{}: {}\n", w(1777), l.seller);
         t += &format!("{}: {}/{}\n", w(233), l.cur_hp, l.item.max_hp);
         t += &format!("{}: {}\n", w(1685), l.p2f4);
@@ -1374,7 +1391,8 @@ impl SearchWnd {
                 _ if i == 0 => 471,
                 _ => crate::infotext::attack_word(v.attack_words, value as i64).unwrap_or(413),
             };
-            self.list.text_box(vui, r, &wd(word), 40, row, lw - 75, 1, UI_COLORS[sel as usize], 2);
+            let word = if self.state == 7 && value == WEAR_CRAFTING { wide(CRAFTING) } else { wd(word) };
+            self.list.text_box(vui, r, &word, 40, row, lw - 75, 1, UI_COLORS[sel as usize], 2);
             self.list_hits.push(rows_rect(&self.list, vui, r, 40, row, lw - 75, 1), i);
             i += 1;
             row += 1;
@@ -1904,6 +1922,39 @@ mod tests {
         g.w.field = 11;
         g.key(134);
         assert_eq!((g.a.query.pb4, g.a.query.kind & 2), (-1, 2));
+    }
+
+    /// CRAFTING, on a server that says its search knows it: the third row of
+    /// the wear slots, named in the list and on the form, searched for as a
+    /// wear slot of 100. The control: without the server's word the list is
+    /// the disc's.
+    #[test]
+    fn crafting_is_a_wear_slot_where_the_server_has_it() {
+        assert_eq!(picker(7).unwrap().rows, WEARS.to_vec());
+        crate::live::with_features(Some(0x1B), || {
+            crate::live::set_auction_crafting(true);
+            let rows = picker(7).unwrap().rows;
+            assert_eq!((rows.len(), &rows[..4]), (WEARS.len() + 1, &[-2, -1, WEAR_CRAFTING, 1][..]));
+            let mut g = Rig::new();
+            g.vui = Vui::new(numbered_words(), Default::default(), Vec::new());
+            g.w.field = 5;
+            g.key(134);
+            let d = drawn(&mut g);
+            let at = d.iter().position(|s| s == "w1704").unwrap();
+            assert_eq!(d[at + 1..at + 8], ["w471", "w302", "CRAFTING", "w327", "w403", "w329", "w330"]);
+            g.key(132);
+            choose(&mut g, 5, 2);
+            assert_eq!(g.w.wear, WEAR_CRAFTING);
+            let d = drawn(&mut g);
+            assert_eq!(d[d.iter().position(|s| s == "w1683").unwrap() + 1], "CRAFTING");
+            g.w.field = 11;
+            g.key(134);
+            assert_eq!((g.a.query.pb4, g.a.query.kind), (100, 2));
+            // the slots after it keep their values: the last row is still 27
+            choose(&mut g, 5, WEARS.len());
+            assert_eq!(g.w.wear, 27);
+            crate::live::set_auction_crafting(false);
+        });
     }
 
     /// Words as `wN` for WORDS.TXT line N, so a drawing says which it drew.

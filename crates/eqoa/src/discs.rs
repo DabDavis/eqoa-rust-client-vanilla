@@ -9,10 +9,8 @@
 //! kept from the last pick (`settings::disc`: `disc.opt` in the config
 //! directory), else the checkout's `run/eqoa.iso` (`start`). With none of
 //! them the player picks it in the desktop's own file dialog, and it is kept
-//! (`settle`). The dialogs run inside the window's event loop, before the
-//! window is made (`viewer`'s `resumed`), where every platform's toolkit
-//! expects a modal dialog; before the loop, a Mac would show it with no
-//! application running.
+//! (`settle`). On desktop the main thread completes startup disc selection
+//! before the game enters its window event loop.
 //!
 //! On Android the activity keeps the pick (`android`): it opens it again at
 //! the next start and hands it over as `$EQOA_ISO`; with none the player
@@ -61,6 +59,80 @@ pub fn describe(boot: Option<&str>) -> (bool, String) {
         },
         None => (false, format!("This image has no SYSTEM.CNF, so it is not a PlayStation 2 disc. {WANT}.")),
     }
+}
+
+/// A page's read of the disc image refused (`why`, the browser's words), in
+/// a player's words where the browser can no longer read the file it was
+/// given: moved or changed since it was picked, or on a drive or a synced
+/// folder that went away (NotReadableError, NotFoundError).
+#[cfg(any(target_arch = "wasm32", test))]
+pub fn read_error(why: String) -> String {
+    if why.contains("NotReadableError") || why.contains("NotFoundError") {
+        return format!("The browser can no longer read your disc image: it was moved, renamed or changed, or is on a drive or cloud folder that went away. Reload the page and choose it again, best from a folder on this computer. ({why})");
+    }
+    why
+}
+
+/// Why a page could not open a picked file as a disc image, in a player's
+/// words. A file with no ISO 9660 descriptor is most often an archive still
+/// packed, or no disc image at all (a report of 2026-12-25: four tries of
+/// one file, each answered "no ISO 9660 primary volume descriptor"). A read
+/// the browser refused is in a player's words already (`read_error`).
+#[cfg(any(target_arch = "wasm32", test))]
+pub fn open_error(e: &iso::Error) -> String {
+    match e {
+        iso::Error::NotIso => "This file is not a disc image the game can read. Choose your EverQuest Online Adventures: Frontiers .iso; a .zip, .7z or .rar has to be unpacked first.".into(),
+        iso::Error::Io(x) if x.kind() == std::io::ErrorKind::Other => x.to_string(),
+        e => format!("not an EQOA disc image: {e}"),
+    }
+}
+
+/// `why` a file would not read, said as the image (`len` bytes) cut short
+/// where the image ends before the file does, as a copy that stopped early
+/// leaves it: a player who started past `cut_short`'s warning saw only "the
+/// world could not be read: ... unexpected end of file" (crash reports of
+/// 2026-12). A file that reads anyway is never failed for it.
+#[cfg(any(target_arch = "wasm32", test))]
+pub fn cut_why(len: u64, e: &iso::Entry, why: String) -> String {
+    if e.lba as u64 * iso::SECTOR + e.size as u64 <= len {
+        return why;
+    }
+    format!("{why}: your disc image is cut short (a dump or a copy that stopped early) and this file is incomplete in it. Dump or copy the disc again.")
+}
+
+/// What to tell a player whose image is cut short, by a dump or a copy that
+/// stopped early: `len` its bytes, `entries` the disc's files, `volume` the
+/// size its descriptor gives. A read past the end gets nothing, so the game
+/// fails only later ("the world could not be read", no music). None while
+/// every file is all there: an image short only of padding plays.
+#[cfg(any(target_arch = "wasm32", test))]
+pub fn cut_short(len: u64, entries: &[iso::Entry], volume: u64) -> Option<String> {
+    let ends = || entries.iter().map(|e| e.lba as u64 * iso::SECTOR + e.size as u64);
+    let short = ends().filter(|&end| end > len).count();
+    if short == 0 {
+        return None;
+    }
+    let full = ends().fold(volume, u64::max);
+    let files = if short == 1 { "files is" } else { "files are" };
+    Some(format!(
+        "This image is cut short (a dump or a copy that stopped early): it has {} of its {} bytes, and {short} of the disc's {files} incomplete, so parts of the game will not load. Dump or copy it again.",
+        grouped(len),
+        grouped(full)
+    ))
+}
+
+/// 3056369664 as "3,056,369,664".
+#[cfg(any(target_arch = "wasm32", test))]
+fn grouped(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// The image a boot took (`boot_disc`, `settle`): `disc_path` answers it
@@ -139,12 +211,14 @@ pub fn judge(path: &str, cnf: Result<Option<Vec<u8>>, String>) -> Verdict {
     }
 }
 
+#[cfg(target_os = "android")]
+pub use native::shown;
 #[cfg(not(target_arch = "wasm32"))]
-pub use native::{boot_disc, pick_2002, unsettled};
+pub use native::{boot_disc, pick_2002};
 #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
 pub use native::settle;
 #[cfg(target_os = "android")]
-pub use native::{judge_file, note, take};
+pub use native::{judge_file, note, take, unsettled};
 
 /// A page's disc is the image the page hands over (`web`): none to find.
 #[cfg(target_arch = "wasm32")]
@@ -338,6 +412,14 @@ mod native {
         Ok((!path.is_empty()).then(|| PathBuf::from(path)))
     }
 
+    /// `line` as a dialog of the desktop's shows it, in the player's language
+    /// (`lang`); the log keeps the English. Before the window opens, so the
+    /// language may not be started yet.
+    pub fn shown(line: &str) -> String {
+        crate::language::start();
+        lang::text(line).into_owned()
+    }
+
     /// A file dialog for a disc image: zenity's in Steam's game mode
     /// (`game_mode`) while it is there, else the desktop's (rfd's: on Linux
     /// the portal's), its filters the disc images' and all files', opening
@@ -350,11 +432,12 @@ mod native {
                 Err(e) => crate::say(&format!("disc: no zenity in Steam's game mode ({e}): the desktop's dialog, which it may not show")),
             }
         }
+        let filters = [shown("PlayStation 2 disc image"), shown("All files")];
         let mut d = rfd::FileDialog::new().set_title(title);
         // a Mac's open panel takes every filter's types as one list, with no
         // "All files" to switch to: there the check after the pick does it
         if !cfg!(target_os = "macos") {
-            d = d.add_filter("PlayStation 2 disc image", &["iso", "ISO", "bin", "BIN", "img", "IMG"]).add_filter("All files", &["*"]);
+            d = d.add_filter(&filters[0], &["iso", "ISO", "bin", "BIN", "img", "IMG"]).add_filter(&filters[1], &["*"]);
         }
         if let Some(dir) = dir {
             d = d.set_directory(dir);
@@ -362,7 +445,8 @@ mod native {
         d.pick_file()
     }
 
-    /// Whether a boot still has to ask for its disc (`settle`).
+    /// Whether the Android activity still has to supply the boot disc.
+    #[cfg(target_os = "android")]
     pub fn unsettled() -> bool {
         ASK.lock().unwrap().is_some()
     }
@@ -453,8 +537,8 @@ mod native {
     #[cfg(not(target_os = "android"))]
     fn pick(note: Option<&str>) -> Option<PathBuf> {
         let title = match note {
-            Some(n) => format!("{n} {CHOOSE}"),
-            None => CHOOSE.to_string(),
+            Some(n) => format!("{} {}", shown(n), shown(CHOOSE)),
+            None => shown(CHOOSE),
         };
         // where the kept one was, when its folder is still there
         let dir = crate::settings::disc().and_then(|k| Path::new(&k).parent().map(Path::to_path_buf)).filter(|d| d.is_dir());
@@ -479,8 +563,8 @@ mod native {
         let mut note: Option<String> = None;
         loop {
             let title = match &note {
-                Some(n) => format!("{n} {CHOOSE_2002}"),
-                None => CHOOSE_2002.to_string(),
+                Some(n) => format!("{} {}", shown(n), shown(CHOOSE_2002)),
+                None => shown(CHOOSE_2002),
             };
             let dir = crate::settings::disc_2002().or_else(crate::settings::disc).and_then(|k| Path::new(&k).parent().map(Path::to_path_buf)).filter(|d| d.is_dir());
             let path = file_dialog(&title, dir).ok_or("no 2002 disc image was chosen")?;
@@ -507,7 +591,7 @@ mod native {
     #[cfg(not(target_os = "android"))]
     fn tell(line: &str) {
         crate::say(line);
-        let _ = rfd::MessageDialog::new().set_level(rfd::MessageLevel::Error).set_title(TITLE).set_description(line).set_buttons(rfd::MessageButtons::Ok).show();
+        let _ = rfd::MessageDialog::new().set_level(rfd::MessageLevel::Error).set_title(TITLE).set_description(shown(line)).set_buttons(rfd::MessageButtons::Ok).show();
     }
 
     /// A question with Yes and No: true for Yes. No box (Linux without
@@ -516,7 +600,7 @@ mod native {
     fn confirm(text: &str) -> bool {
         crate::say(text);
         matches!(
-            rfd::MessageDialog::new().set_level(rfd::MessageLevel::Warning).set_title(TITLE).set_description(text).set_buttons(rfd::MessageButtons::YesNo).show(),
+            rfd::MessageDialog::new().set_level(rfd::MessageLevel::Warning).set_title(TITLE).set_description(shown(text)).set_buttons(rfd::MessageButtons::YesNo).show(),
             rfd::MessageDialogResult::Yes
         )
     }
@@ -524,6 +608,57 @@ mod native {
 
 #[cfg(test)]
 mod tests {
+    /// Why a file past the image's end would not read says the image is cut
+    /// short; one ending on its last byte says only its own error.
+    #[test]
+    fn a_file_past_the_images_end_says_so() {
+        let e = iso::Entry { path: "DATA/TUNARIA.ESF".into(), lba: 10, size: 4096 };
+        let end = 10 * iso::SECTOR + 4096;
+        let why = "DATA/TUNARIA.ESF: reading the container: unexpected end of file".to_string();
+        assert_eq!(super::cut_why(end, &e, why.clone()), why, "the control: all there");
+        let said = super::cut_why(end - 1, &e, why.clone());
+        assert!(said.starts_with(&why) && said.contains("your disc image is cut short"), "{said}");
+    }
+
+    /// A file the browser lost says so; any other failure is left as it was.
+    #[test]
+    fn a_disc_the_browser_lost_says_to_choose_it_again() {
+        let lost = "JsValue(NotReadableError: The requested file could not be read, typically due to permission problems that have occurred after a reference to a file was acquired.)";
+        let said = super::read_error(lost.to_string());
+        assert!(said.starts_with("The browser can no longer read your disc image") && said.ends_with(&format!("({lost})")), "{said}");
+        assert_eq!(super::read_error("JsValue(RangeError: Array buffer allocation failed)".into()), "JsValue(RangeError: Array buffer allocation failed)", "the control");
+    }
+
+    /// A picked file that is no disc image says what to choose; a read the
+    /// browser refused keeps its own words.
+    #[test]
+    fn a_file_that_is_no_image_says_what_to_choose() {
+        let mut zip = vec![0u8; 40 * 2048];
+        zip[..4].copy_from_slice(b"PK\x03\x04");
+        let e = iso::list(&mut Bytes(zip)).unwrap_err();
+        let said = super::open_error(&e);
+        assert!(said.contains(".iso") && said.contains("unpacked first") && !said.contains("volume descriptor"), "{said}");
+        let lost = iso::Error::Io(std::io::Error::other("The browser can no longer read your disc image"));
+        assert_eq!(super::open_error(&lost), "The browser can no longer read your disc image");
+        assert_eq!(super::open_error(&iso::Error::BlockSize(2352)), "not an EQOA disc image: unsupported logical block size 2352", "the control");
+    }
+
+    /// An image's bytes in memory.
+    struct Bytes(Vec<u8>);
+
+    impl iso::Source for Bytes {
+        fn size(&mut self) -> std::io::Result<u64> {
+            Ok(self.0.len() as u64)
+        }
+
+        fn read_at(&mut self, off: u64, buf: &mut [u8]) -> std::io::Result<()> {
+            let at = off as usize;
+            let part = self.0.get(at..at + buf.len()).ok_or(std::io::ErrorKind::UnexpectedEof)?;
+            buf.copy_from_slice(part);
+            Ok(())
+        }
+    }
+
     use super::*;
 
     const CNF: &[u8] = b"BOOT2 = cdrom0:\\SLUS_207.44;1\r\nVER = 1.00\r\nVMODE = NTSC\r\n";
@@ -537,6 +672,24 @@ mod tests {
         assert_eq!(boot_program(b"  BOOT2 = cdrom0:\\DATA\\SLUS_204.70;1").as_deref(), Some("SLUS_204.70"));
         assert_eq!(boot_program(b"VMODE = NTSC\n"), None, "no BOOT2 line");
         assert_eq!(boot_program(b"BOOT2 = cdrom0:\\;1\n"), None, "a BOOT2 naming nothing");
+    }
+
+    #[test]
+    fn an_image_cut_short_is_warned_of() {
+        let file = |lba, size| iso::Entry { path: "A".into(), lba, size };
+        // Frontiers' volume, its last file ending 4,096 bytes before it
+        let files = [file(100, 4096), file(1_492_365, 2048)];
+        let (volume, end) = (3_056_369_664, 1_492_366 * 2048);
+        assert_eq!(cut_short(volume, &files, volume), None);
+        // short of the padding alone: every file is all there
+        assert_eq!(cut_short(end, &files, volume), None);
+        let l = cut_short(end - 1, &files, volume).unwrap();
+        assert!(l.contains("3,056,365,567 of its 3,056,369,664 bytes") && l.contains("1 of the disc's files is incomplete"), "{l}");
+        let l = cut_short(2_000_000, &files, 0).unwrap();
+        assert!(l.contains("2,000,000 of its 3,056,365,568 bytes") && l.contains("1 of the disc's files is incomplete"), "{l}");
+        let l = cut_short(200_000, &files, volume).unwrap();
+        assert!(l.contains("200,000 of its") && l.contains("2 of the disc's files are incomplete"), "{l}");
+        assert_eq!((grouped(7), grouped(1000), grouped(123_456)), ("7".into(), "1,000".into(), "123,456".into()));
     }
 
     /// Frontiers is taken, another PlayStation 2 disc asked about (as the

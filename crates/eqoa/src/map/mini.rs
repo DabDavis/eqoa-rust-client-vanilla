@@ -136,6 +136,49 @@ pub fn draw_scroll(vui: &vi::ui::Vui, r: &mut dyn vi::ui::Raster, f: [i32; 4]) {
     }
 }
 
+/// The corner piece's border, thinner than the minimap's own.
+pub const CORNER_EDGE: i32 = 3;
+
+/// A corner piece on the minimap's frame at its bottom left, `w` by `h`
+/// inside, in the HUD frame: flush with the outer edge of all the minimap
+/// draws (`drawn`), so most of it is on the border and little on the map.
+pub fn corner(w: i32, h: i32, scroll: bool) -> [i32; 4] {
+    let [x, _, _, y] = drawn(scroll);
+    [x, y - h - 2 * CORNER_EDGE, x + w + 2 * CORNER_EDGE, y]
+}
+
+/// Inside a corner piece's border.
+pub fn corner_inner(p: [i32; 4]) -> [i32; 4] {
+    let e = CORNER_EDGE;
+    [p[0] + e, p[1] + e, p[2] - e, p[3] - e]
+}
+
+/// A corner piece's border, in the parchment (or, `scroll` off, the window
+/// frame's edges) the minimap wears.
+pub fn draw_corner(vui: &vi::ui::Vui, r: &mut dyn vi::ui::Raster, p: [i32; 4], scroll: bool) {
+    let i = corner_inner(p);
+    let d = CORNER_EDGE;
+    let xs = [(p[0], d), (i[0], i[2] - i[0]), (i[2], d)];
+    let ys = [(p[1], d), (i[1], i[3] - i[1]), (i[3], d)];
+    let mut put = |entry: i32, flags: u32, (col, row): (usize, usize), from: [i32; 2], of: [i32; 2]| {
+        let e = vui.entry(entry);
+        r.stretch_blit(vui.entry_id(&e), flags, [xs[col].0, ys[row].0], [xs[col].1, ys[row].1], [e.uv0[0] + from[0], e.uv0[1] + from[1]], of, 3, 1.0);
+    };
+    if scroll {
+        let [cw, ch] = vui.entry(SCROLL_CELL).uv1;
+        let e = CELL_EDGE.min(cw / 2).min(ch / 2);
+        let (us, vs) = ([(0, e), (e, cw - 2 * e), (cw - e, e)], [(0, e), (e, ch - 2 * e), (ch - e, e)]);
+        for at in (0..9).filter(|&k| k != 4).map(|k| (k % 3, k / 3)) {
+            put(SCROLL_CELL, 0, at, [us[at.0].0, vs[at.1].0], [us[at.0].1, vs[at.1].1]);
+        }
+    } else {
+        let f = &vi::ui::frame_sets()[0];
+        for (part, at) in [(f.tl, (0, 0)), (f.top, (1, 0)), (f.tr, (2, 0)), (f.left, (0, 1)), (f.right, (2, 1)), (f.bl, (0, 2)), (f.bottom, (1, 2)), (f.br, (2, 2))] {
+            put(part.0, part.1, at, [0, 0], vui.entry(part.0).uv1);
+        }
+    }
+}
+
 /// World units a frame pixel at first: the pictures' 100 frame pixels across
 /// show 600 units, a couple of camps' worth round the player. The wheel's
 /// limits (`Map::mini_wheel`): 200 to 2,500 units across.
@@ -200,6 +243,7 @@ pub fn map_marks(world: i32) -> Vec<Mark> {
             let kind = match m {
                 super::markers::Marker::Camp(_) => MarkKind::Camp,
                 super::markers::Marker::Coach(_) => MarkKind::Coach,
+                super::markers::Marker::Port(i) => MarkKind::Port(i),
             };
             Mark { kind, world: m.world(), at: m.at(), tip: m.card(), ability: false, later: false }
         })
@@ -214,6 +258,9 @@ pub enum MarkKind {
     Camp,
     /// a coach: the stable's horseshoe, as the map marks it
     Coach,
+    /// where wizards' and druids' ports land (`ports`, its index): the
+    /// map's badge
+    Port(usize),
     /// a quest to take there: "!" in gold, over the other marks, where it
     /// lies on the pictures alone (a level 60 may take dozens of quests
     /// across the world: on the rim they would ring it)
@@ -271,7 +318,7 @@ pub const TIP_TEXT: [f32; 4] = [0.95, 0.93, 0.86, 1.0];
 #[derive(Clone, Debug, Default)]
 pub struct MiniView {
     /// the creatures and players in view: (x, z) and their names' colour
-    pub dots: Vec<([f32; 2], [f32; 4])>,
+    pub dots: Vec<([f32; 2], [f32; 4], Option<crate::minimapcolor::Role>)>,
     /// the target's place (x, z), when it is in view
     pub target: Option<[f32; 2]>,
     /// marks of every kind (`Mark`): the XP camps and coach stops, the
@@ -413,17 +460,44 @@ fn square_dot(ui: &mut Ui, white: usize, cut: Option<[i32; 4]>, p: [f32; 2], r: 
     plain(ui, white, square(p, r), color, cut);
 }
 
-/// A camp's badge at frame point `p`: "XP" in gold on red, outlined, as the
-/// map's (`markers::draw_badges`), its letters `BADGE_TEXT` of the font's.
-fn badge(ui: &mut Ui, white: usize, font: Option<usize>, p: [f32; 2]) {
-    let label = vi::ui::wide("XP");
+/// The same role the tooltip names. Keep the outline, shape and initial
+/// together under the minimap clip, including the outermost dots.
+fn role_dot(ui: &mut Ui, white: usize, font: Option<usize>, p: [f32;2], role: crate::minimapcolor::Role, color: [f32;4]) {
+    use crate::minimapcolor::Role::*;
+    let mark = match role {
+        Spells => "S", Smiths => "F", Merchants => "M", Bankers => "B",
+        Trainers => "T", Coachmen => "C", QuestGivers => "!",
+    };
+    let [x,y] = p;
+    let fill = [0.015,0.02,0.03,1.0];
+    for (r,c) in [(7.0,color),(5.8,fill)] {
+        let shape = match role {
+            Bankers => [[x,y-1.35*r],[x+1.35*r,y],[x,y+1.35*r],[x-1.35*r,y]],
+            QuestGivers => [[x,y-1.45*r],[x+1.25*r,y+r],[x-1.25*r,y+r],[x,y-1.45*r]],
+            _ => square(p,r),
+        };
+        plain(ui,white,shape,c,None);
+    }
+    if let Some(f) = font {
+        let label = vi::ui::wide(mark);
+        let scale = 10.0 / ui.fonts[f].height.max(1) as f32;
+        let w = ui.fonts[f].string_width(&label) as f32 * scale;
+        ui.text_scaled(f,x-w*0.5,y-5.0,scale,[1.0;4],&label);
+    }
+}
+
+/// A badge at frame point `p`, a camp's ("XP" in gold on red) or a port's:
+/// `label` in `text` on `fill`, outlined, as the map's (`markers::draw_badges`,
+/// `draw_ports`), its letters `BADGE_TEXT` of the font's.
+fn badge(ui: &mut Ui, white: usize, font: Option<usize>, p: [f32; 2], label: &str, fill: [f32; 4], text: [f32; 4]) {
+    let label = vi::ui::wide(label);
     let (h, tw) = font.map_or((14.0, 20.0), |fo| (ui.fonts[fo].height as f32, ui.fonts[fo].string_width(&label) as f32));
     let (h, tw) = (h * BADGE_TEXT, tw * BADGE_TEXT);
     let (hw, hh) = (tw / 2.0 + 2.0, h / 2.0);
     plain(ui, white, corners([p[0] - hw - 1.0, p[1] - hh - 1.0, p[0] + hw + 1.0, p[1] + hh + 1.0]), OUTLINE, None);
-    plain(ui, white, corners([p[0] - hw, p[1] - hh, p[0] + hw, p[1] + hh]), super::markers::BADGE, None);
+    plain(ui, white, corners([p[0] - hw, p[1] - hh, p[0] + hw, p[1] + hh]), fill, None);
     if let Some(fo) = font {
-        ui.text_scaled(fo, p[0] - tw / 2.0, p[1] - h / 2.0, BADGE_TEXT, super::markers::BADGE_TEXT, &label);
+        ui.text_scaled(fo, p[0] - tw / 2.0, p[1] - h / 2.0, BADGE_TEXT, text, &label);
     }
 }
 
@@ -435,6 +509,9 @@ const TIP_WIDTH: i32 = 260;
 /// `line` cut at its spaces into lines no wider than `most` (by `width`): a
 /// word wider than that alone on its line.
 fn wrap(line: &str, most: i32, width: impl Fn(&[u16]) -> i32) -> Vec<Vec<u16>> {
+    if let Some(rows) = crate::language::wrap(line, most, |s| width(&vi::ui::wide(s))) {
+        return rows.iter().map(|r| vi::ui::wide(r)).collect();
+    }
     let mut lines = Vec::new();
     let mut cur = String::new();
     for word in line.split_whitespace() {
@@ -603,13 +680,17 @@ impl Map {
         {
             quads.push(MapQuad::rect(tex, r, uv, [1.0; 4]));
         }
-        // the cells it shows that hold a zone: (zone, its rectangle)
+        // the cells it shows that hold a zone: (zone, its rectangle), of the
+        // plane the player is on alone (`planes`)
+        let plane = cx.player.and_then(|(p, _)| super::planes::at(cx.world, [p[0], p[2]]));
+        let shows = |at: [f32; 2]| super::planes::shows(plane, at);
         let cells = &w.builder.cells;
         let extent = cells.extent();
         let showing: Vec<(usize, [f32; 4])> = (0..cells.len())
             .filter_map(|cell| {
                 let r = cells.rect(cell);
-                let on = !hide && picture.is_none() && r[0] < shown[2] && r[2] > shown[0] && r[1] < shown[3] && r[3] > shown[1];
+                let on = !hide && picture.is_none() && r[0] < shown[2] && r[2] > shown[0] && r[1] < shown[3] && r[3] > shown[1]
+                    && shows([(r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0]);
                 Some((cells.zone_at[cell].filter(|_| on)?, r))
             })
             .collect();
@@ -618,7 +699,13 @@ impl Map {
                 quads.push(MapQuad::rect(l.white, r, full, NOT_DRAWN));
             }
         }
-        if let Some((r, uv)) = w.overview.filter(|_| picture.is_none() && !hide).and_then(|_| clip(extent, shown, to_px)) {
+        // the overview, cut to the plane: the part of it over `held`
+        let held = plane.unwrap_or(extent);
+        if let Some((r, uv)) = w.overview.filter(|_| picture.is_none() && !hide).and_then(|_| clip(held, shown, to_px)) {
+            let (ew, eh) = (extent[2] - extent[0], extent[3] - extent[1]);
+            let (u0, v0) = ((held[0] - extent[0]) / ew, (held[1] - extent[1]) / eh);
+            let (du, dv) = ((held[2] - held[0]) / ew, (held[3] - held[1]) / eh);
+            let uv = [u0 + uv[0] * du, v0 + uv[1] * dv, u0 + uv[2] * du, v0 + uv[3] * dv];
             quads.push(MapQuad::rect(w.overview.unwrap_or_default(), r, uv, [1.0; 4]));
         }
         let mut wanted = Vec::new();
@@ -661,7 +748,7 @@ impl Map {
         let half = font.map_or(8.0, |fo| ui.fonts[fo].height as f32 / 2.0) * px_line;
         let edge = [inside[0] + half * 0.6, inside[1] + half, inside[2] - half * 0.6, inside[3] - half];
         let own = own_marks(&self.mini.map_marks, cx.world, crate::settings::map_markers());
-        let all: Vec<&Mark> = if hide { Vec::new() } else { own.iter().chain(&mv.marks).collect() };
+        let all: Vec<&Mark> = if hide { Vec::new() } else { own.iter().chain(&mv.marks).filter(|m| shows(m.at)).collect() };
         let placed = place_marks(&all, cx.world, &to_px, inside, MARK_REACH * px_line, mid, edge);
         let on = |q: [f32; 2], m: f32| q[0] >= inside[0] - m && q[0] <= inside[2] + m && q[1] >= inside[1] - m && q[1] <= inside[3] + m;
         // the coaches (the stable's horseshoe, the map's: off the disc), then
@@ -675,20 +762,30 @@ impl Map {
         }
         for &(q, m) in &placed {
             if m.kind == MarkKind::Camp {
-                badge(ui, white, font, f(q));
+                badge(ui, white, font, f(q), "XP", super::markers::BADGE, super::markers::BADGE_TEXT);
+            }
+            if let MarkKind::Port(i) = m.kind {
+                let port = &super::ports::PORTS[i];
+                badge(ui, white, font, f(q), port.letters(), port.fill(), super::ports::LETTERS);
             }
         }
         for q in &mut ui.quads[from..] {
             q.clip = cut;
         }
-        for &(at, color) in mv.dots.iter().filter(|_| !hide) {
+        for &(at, color, role) in mv.dots.iter().filter(|_| !hide) {
             let q = to_px(at);
             if on(q, dot + dot_o) {
-                square_dot(ui, white, cut, f(q), dot / px_line, dot_o / px_line, color);
+                if let Some(role) = role {
+                    let start = ui.quads.len();
+                    role_dot(ui, white, font, f(q), role, color);
+                    for quad in &mut ui.quads[start..] { quad.clip = cut; }
+                } else {
+                    square_dot(ui, white, cut, f(q), dot / px_line, dot_o / px_line, color);
+                }
             }
         }
         // the target: a white ring round its dot
-        if let Some(t) = mv.target.filter(|_| !hide) {
+        if let Some(t) = mv.target.filter(|&t| !hide && shows(t)) {
             let q = to_px(t);
             let (r, o) = (dot * 2.4, dot_o.max(0.75));
             if on(q, r + o) {
@@ -701,7 +798,7 @@ impl Map {
             }
         }
         // the group's members, their compass colours, as the map has them
-        for (pos, index) in cx.group.iter().filter(|_| !hide) {
+        for (pos, index) in cx.group.iter().filter(|(p, _)| !hide && shows([p[0], p[2]])) {
             let q = to_px([pos[0], pos[2]]);
             let (r, o) = view::member_radius(size);
             if on(q, r + o) {
@@ -711,7 +808,7 @@ impl Map {
         // the waypoints, on the rim while farther than the minimap shows: the
         // group's (`group_waypoint`) under the player's own
         for (at, color) in [(group_waypoint, super::group_waypoint::COLOR), (waypoint, WAYPOINT)] {
-            let Some(at) = at.filter(|_| !hide) else { continue };
+            let Some(at) = at.filter(|&at| !hide && shows(at)) else { continue };
             let (r, o) = view::waypoint_radius(size);
             let (r, o) = (r * 0.8, o);
             let edge = [inside[0] + r + o, inside[1] + r + o, inside[2] - r - o, inside[3] - r - o];
@@ -738,6 +835,7 @@ impl Map {
             // in an area the map does not show, its words in the middle
             if hide {
                 let lines = wrap(hidden::WORDS, i[2] - i[0] - 8, |s| vui.string_width(&r, s));
+                let _keep = lang::keep();
                 let line = h - 1;
                 let top = (i[1] + i[3]) / 2 - line * lines.len() as i32 / 2 + line / 2;
                 for (k, words) in lines.iter().enumerate() {
@@ -806,6 +904,7 @@ impl Map {
                 .flat_map(|(l, c)| wrap(l, TIP_WIDTH, |s| vui.string_width(&r, s)).into_iter().map(move |l| (l, *c)))
                 .take(TIP_LINES)
                 .collect();
+            let _keep = lang::keep();
             if !lines.is_empty() {
                 // the map's card, closer set: it is over the game
                 let line = vui.font_height(&r) - 1;

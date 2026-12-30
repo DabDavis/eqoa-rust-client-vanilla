@@ -152,7 +152,7 @@ impl Host {
             if assets.font.is_none() {
                 let id = vi::ui::font_id() as i32;
                 if let Some(f) = (0..c.nodes.len()).filter(|&n| c.nodes[n].ty == 0x7000).find_map(|n| esf::font::read(c, n).filter(|f| f.id == id)) {
-                    assets.font = Some(ui.add_font(device, queue, &f));
+                    assets.font = Some(crate::language::add_font(ui, device, queue, &f));
                 }
             }
         }
@@ -329,6 +329,10 @@ impl Host {
                 ui.again();
             }
             self.pre.update(now);
+            // the 3D behind the windows moves on at the display's rate
+            if self.world.is_none() {
+                self.pre.between(now, &crate::play::Gpu { renderer: &mut *renderer, device, queue });
+            }
         }
         // CLIENT's loading screen's gears, turning by the clock
         if self.loading_screen() {

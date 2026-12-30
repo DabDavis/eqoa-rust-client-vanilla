@@ -27,7 +27,8 @@ const LIVE_GROUP: [(i32, u32); 3] = [(1673, 0x0209_0000), (1851, 0x020A_0000), (
 /// of 1 is one item), else 0 (a count of 1 is the whole bank record, as from
 /// a disc client); again whenever a later 0x07F5 turns the bit on or off. An
 /// offer of 0 is answered by nothing; a server that offers nothing (the reference server)
-/// is sent nothing.
+/// is sent nothing. The offer's bit 2 says the server's search has the CRAFTING
+/// equip type (`live::auction_crafting`); it changes no answer.
 pub const OP_AUCTION_FORM: u16 = 0x7E0B;
 
 /// `VIClientPart2EFC8`'s group search and `VIWndGroupSearch` (`Play::live`).
@@ -97,6 +98,7 @@ impl Play {
             OP_AUCTION_FORM => {
                 if let Some(v) = data.first_chunk::<4>().map(|b| u32::from_le_bytes(*b)) {
                     self.live.form_offered = v != 0;
+                    crate::live::set_auction_crafting(v & 2 != 0);
                     self.live.form_answered = None;
                     self.answer_auction_form();
                 }
@@ -217,7 +219,7 @@ impl Play {
 
     /// The levels `LevelRange` takes: each group member's, as its creature
     /// shows it, else one's own; out of a group, one's own.
-    fn lfg_range(&self) -> (i32, i32) {
+    pub(super) fn lfg_range(&self) -> (i32, i32) {
         let own = self.dump.player.level as i32;
         let levels: Vec<i32> = if self.group.in_group {
             self.group.members[..self.group.count()]
@@ -360,6 +362,24 @@ pub(super) mod tests {
         assert!(sent(&mut p).is_empty(), "no offer, nothing sent");
     }
 
+    /// The offer's bit 2 (3: the forms and CRAFTING) lists CRAFTING and is
+    /// answered as 1 is; an offer of 1 has none, and a new session none until
+    /// its own server's offer.
+    #[test]
+    fn the_auction_forms_offer_says_whether_crafting_is_searched() {
+        let mut p = play();
+        p.live_opcode(0x07F5, &0x1Bu32.to_le_bytes());
+        assert!(!crate::live::auction_crafting());
+        p.live_opcode(OP_AUCTION_FORM, &3u32.to_le_bytes());
+        assert!(crate::live::auction_crafting());
+        assert_eq!(sent(&mut p), vec![vec![0x0B, 0x7E, 1, 0, 0, 0]]);
+        p.live_opcode(OP_AUCTION_FORM, &1u32.to_le_bytes());
+        assert!(!crate::live::auction_crafting());
+        p.live_opcode(OP_AUCTION_FORM, &3u32.to_le_bytes());
+        let _next = play();
+        assert!(!crate::live::auction_crafting(), "a new session");
+    }
+
     /// What the session was handed, in order (the guaranteed channel's).
     fn sent(p: &mut Play) -> Vec<Vec<u8>> {
         p.session.record.as_mut().map(std::mem::take).unwrap_or_default().into_iter().map(|(_, d)| d).collect()
@@ -483,6 +503,43 @@ pub(super) mod tests {
                     assert_eq!(words, [86, 643, 644, 158, 529, 87, -1, 737, 68, 1673, 1851, 1852], "TEST {test}, opened first {opened_first}");
                     assert_eq!(click_bar(s, 6), raid_menu_of(s), "a click on the seventh bar opens the raid's menu");
                 }
+            }
+            // a group's leader: Loot Rules on the seventh bar and Raid just under it,
+            // kept through the menu's rebuild; it opens the rules, which go to the
+            // server; no longer the leader, Raid is back on the seventh
+            let mut p = play();
+            p.start = Some(crate::startmenu::StartData::from_image(&img));
+            p.live_opcode(0x07F5, &0x1Bu32.to_le_bytes());
+            p.session.raid_offer = true;
+            (p.group.in_group, p.group.leader) = (true, true);
+            p.raid_menu();
+            for _ in 0..2 {
+                let s = p.start.as_mut().unwrap();
+                group_menu(&mut s.menus);
+                let bars = shown(s, false, &[420, 107]);
+                assert_eq!((&bars[..6], bars[6].as_str()), (&six.map(String::from)[..], "Loot Rules"));
+            }
+            let s = p.start.as_mut().unwrap();
+            let k = s.menus.index_of(GROUP_MENU).unwrap();
+            assert_eq!(s.menus.list[k].entries[7].sub, raid_menu_of(s), "Raid the eighth");
+            let rules = click_bar(s, 6).expect("Loot Rules opens a menu");
+            assert_eq!(s.menus.list[rules].entries.iter().map(|e| e.msg).collect::<Vec<_>>(), [super::super::raidplay::MSG_LOOT_FREE, super::super::raidplay::MSG_LOOT_NEED]);
+            p.group.leader = false;
+            p.raid_menu();
+            let s = p.start.as_mut().unwrap();
+            assert_eq!(shown(s, false, &[420, 107])[6], "Raid", "a member has no Loot Rules");
+            // the lead comes and goes with the Group menu up and Raid selected: a
+            // press still opens Raid, not what took its bar
+            let raid = raid_menu_of(s);
+            for leader in [true, false] {
+                let s = p.start.as_mut().unwrap();
+                shown(s, false, &[420, 107]);
+                let bar = if leader { 6 } else { 7 };
+                crate::startmenu::tests::select_entry(s, bar);
+                p.group.leader = leader;
+                p.raid_menu();
+                let s = p.start.as_mut().unwrap();
+                assert_eq!(crate::startmenu::tests::press_select(s), raid, "leader {leader}");
             }
             // the control: put last, as 5d54c0c put it, Raid is on no bar
             let mut p = play();

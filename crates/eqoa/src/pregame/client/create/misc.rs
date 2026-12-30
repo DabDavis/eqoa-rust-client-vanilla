@@ -372,7 +372,7 @@ impl MiscPage {
                             net::raceopts::Kind::Colour => RETAIL[3],
                         };
                         let name = steps.get(k).map_or("", |s| s.name.as_str());
-                        ((first + i) as i32, art, vi::ui::wide(&format!("{}: {}", row.label, name)), k as f32 / (steps.len().max(2) - 1) as f32)
+                        ((first + i) as i32, art, vi::ui::wide(&format!("{}: {}", lang::text(&row.label), lang::text(name))), k as f32 / (steps.len().max(2) - 1) as f32)
                     }))
                     .skip(o.top)
                     .take(4)

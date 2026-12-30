@@ -13,7 +13,7 @@
 //! - the wheel, or a finger dragged up or down over the text (the drag's
 //!   lines, `touch::drag_lines`), a page a notch;
 //! - on a controller □, where a window has it (the item links' windows,
-//!   `Links::page_newest`), whose glyph then leads "Page".
+//!   `Play::link_page_key`), whose glyph then leads "Page".
 //!
 //! A page is the rows shown; the last ends at the text's last row, so it can
 //! share rows with the one before it, as □'s pages always have.

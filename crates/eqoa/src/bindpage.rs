@@ -13,7 +13,8 @@
 //! back, as the window does with the rest.
 //!
 //! A pointer: a row's words select it, a cell its column too, and the
-//! selection already there is ✕; while a key is awaited any click gives up.
+//! selection already there is ✕. Clear key (□) empties the selected keyboard
+//! cell. While a key is awaited a click anywhere else gives up.
 //!
 //! The macros (`binds::Macro`, `macros`) have a page of their own, Macros,
 //! on the Options window's menu (`macropage`; the user, 2026-11-10: "lets
@@ -62,6 +63,8 @@ const KEY_X: i32 = 280;
 const KEY_W: i32 = 110;
 const PAD_X: i32 = 138;
 const PAD_W: i32 = 90;
+/// Row hits are nonnegative. The footer button acts on the selected cell.
+const CLEAR_KEY: i32 = -1;
 /// A held direction repeats after this long, then this often (ms).
 const REPEAT_AFTER: i64 = 400;
 const REPEAT_EVERY: i64 = 90;
@@ -117,7 +120,7 @@ impl ControlsPage {
     fn bindable(row: i32, col: i32) -> bool {
         match entry(row) {
             Entry::Row(r) => {
-                let slot = binds::bar_slot(r).is_some();
+                let slot = binds::bar_slot(r).is_some() || binds::menu_of(r).is_some();
                 let r = &ROWS[r];
                 let button = matches!(r.pad, Pad::Button(_));
                 if col == 0 { !r.keys.is_empty() || button || slot } else { !matches!(r.pad, Pad::Stick(..) | Pad::KeysOnly) }
@@ -140,6 +143,10 @@ impl ControlsPage {
             if matches!(k, 19 | 138 | 20 | 139) {
                 self.held = None;
             }
+            return false;
+        }
+        if k == key::SQUARE || (self.capture.is_none() && matches!(k, 113 | 81)) {
+            self.clear_key(cues);
             return false;
         }
         if self.capture.is_some() {
@@ -175,6 +182,19 @@ impl ControlsPage {
         false
     }
 
+    fn clear_key(&mut self, cues: &mut Vec<i32>) {
+        if self.col != 0 || !Self::bindable(self.row, self.col) {
+            return;
+        }
+        let mut b = crate::settings::binds();
+        if b.clear_key_profile(self.row as usize, binds::pc_shortcuts()) {
+            crate::settings::set_binds(b);
+            self.capture = None;
+            self.note = Some("Key cleared.".into());
+            cues.push(13);
+        }
+    }
+
     /// Up or down a row, sound 11, or 9 at an end.
     fn step(&mut self, d: i32, cues: &mut Vec<i32>) {
         let to = self.row + d;
@@ -188,15 +208,26 @@ impl ControlsPage {
     }
 
     /// ✕: Defaults puts every key and button back (the macros keep what
-    /// is their own, `Binds::controls_defaults`); a row's key or button is
-    /// awaited; what cannot be moved says why.
+    /// is their own, `Binds::controls_defaults`), in the PC interface its own
+    /// keys first and, pressed again, the shared ones and the controller's
+    /// buttons (Live petition 7663: a controller's button stayed lost); a
+    /// row's key or button is awaited; what cannot be moved says why.
     fn select(&mut self, cues: &mut Vec<i32>) {
         if entry(self.row) == Entry::Defaults {
             let b = crate::settings::binds();
-            let d = b.controls_defaults_profile(crate::binds::pc_shortcuts());
+            let pc = crate::binds::pc_shortcuts();
+            // a one-handed layout's own set goes back to that layout's
+            let hand = crate::onehand::current().layout;
+            let mut d = if hand.on() { crate::onehand::defaults(hand, &b) } else { b.controls_defaults_profile(pc) };
+            // the PC's own all back, `d` is `b`: the rest
+            let shared = pc && !hand.on() && d != b;
+            if pc && !hand.on() && !shared {
+                d = b.controls_defaults();
+            }
+            let more = shared && d.controls_defaults() != d;
             let lost = (0..binds::MACROS).filter(|&m| d.macros[m].triggers.len() != b.macros[m].triggers.len()).count();
             crate::settings::set_binds(d);
-            self.note = Some(if crate::binds::pc_shortcuts() { "PC keyboard overrides are reset; shared bindings and macros are kept.".into() } else if lost == 0 { "Every key and button is back where it began.".into() } else { "Every key and button is back where it began, and out of the macros' triggers.".into() });
+            self.note = Some(if hand.on() { "The layout's keys and buttons are back where they began; macros are kept.".into() } else if more { "PC keyboard overrides are reset. Press Defaults again for the shared keys and the controller's buttons.".into() } else if shared { "PC keyboard overrides are reset; shared bindings and macros are kept.".into() } else if lost == 0 { "Every key and button is back where it began.".into() } else { "Every key and button is back where it began, and out of the macros' triggers.".into() });
             cues.push(13);
             return;
         }
@@ -235,10 +266,10 @@ impl ControlsPage {
         let moved = b.bind_key_profile(row, name, crate::binds::pc_shortcuts());
         crate::settings::set_binds(b.clone());
         self.capture = None;
-        let me = format!("{}: {}.", label(vui, row), binds::display(name));
+        let me = format!("{}: {}.", lang::text(&label(vui, row)), binds::display(name));
         let mut note = match moved {
             Moved::Swapped(o) if b.profile_key(o, crate::binds::pc_shortcuts()).is_none_or(str::is_empty) => format!("{me} {} has no key now.", label(vui, o)),
-            Moved::Swapped(o) => format!("{me} {}: {}.", label(vui, o), binds::display(b.profile_key(o, crate::binds::pc_shortcuts()).unwrap_or(""))),
+            Moved::Swapped(o) => format!("{me} {}: {}.", lang::text(&label(vui, o)), binds::display(b.profile_key(o, crate::binds::pc_shortcuts()).unwrap_or(""))),
             Moved::Freed(Some(old)) if !old.is_empty() => format!("{me} {} does nothing now.", binds::display(&old)),
             _ => me,
         };
@@ -269,6 +300,10 @@ impl ControlsPage {
             cues.push(8);
             return;
         }
+        if c == Column::Keyboard && b.field_of(phys) == binds::bit_index(crate::input::bit::SQUARE) {
+            self.clear_key(cues);
+            return;
+        }
         if c != Column::Pad {
             return;
         }
@@ -283,10 +318,10 @@ impl ControlsPage {
         };
         crate::settings::set_binds(b.clone());
         self.capture = None;
-        let me = format!("{}: {}.", label(vui, row), binds::glyph(phys));
+        let me = format!("{}: {}.", lang::text(&label(vui, row)), binds::glyph(phys));
         // the other row, by what it has now: a button, or none
         let other = |or: usize, now: Option<u8>| match now {
-            Some(g) => format!("{me} {}: {}.", label(vui, or), binds::glyph(g)),
+            Some(g) => format!("{me} {}: {}.", lang::text(&label(vui, or)), binds::glyph(g)),
             None => format!("{me} {} has no button now.", label(vui, or)),
         };
         self.note = Some(match moved {
@@ -301,13 +336,16 @@ impl ControlsPage {
         cues.push(13);
     }
 
-    /// A pointer at frame point `p`: the keys to press. While a key is
-    /// awaited a click gives up (△).
+    /// While waiting for a key, only Clear key takes precedence over cancel.
     pub fn point(&mut self, p: [f32; 2]) -> Vec<i32> {
+        let hit = self.hits.at(p);
+        if hit == Some(CLEAR_KEY) {
+            return vec![key::SQUARE];
+        }
         if self.capture.is_some() {
             return vec![key::TRIANGLE];
         }
-        let Some(h) = self.hits.at(p) else { return Vec::new() };
+        let Some(h) = hit else { return Vec::new() };
         let (entry, part) = (h / 4, h % 4);
         let mut keys = crate::pointer::steps(self.row, entry, key::UP, key::DOWN);
         if let Some(c) = match part {
@@ -372,7 +410,7 @@ impl ControlsPage {
             let mut kt = if waiting(Column::Keyboard) {
                 "Press a key".to_string()
             } else {
-                b.profile_key(entry as usize, pc).filter(|s| !s.is_empty()).map_or_else(|| "-".to_string(), binds::display)
+                b.profile_key(entry as usize, pc).filter(|s| !s.is_empty()).map_or_else(|| "Unbound".to_string(), binds::display)
             };
             // A long chord can wrap past this single-line cell. Keep its
             // base key visible and spell out the selected binding below.
@@ -427,7 +465,7 @@ impl ControlsPage {
             if self.col == 1 && row.pad == Pad::None {
                 "A controller's button put here does what this key does, and no longer what it did in the game.".to_string()
             } else if let Some(chord) = selected_chord {
-                format!("{chord}. {}", expand(vui, row.help))
+                format!("{chord}. {}", lang::text(&expand(vui, row.help)))
             } else {
                 expand(vui, row.help)
             }
@@ -436,8 +474,16 @@ impl ControlsPage {
         };
         w.text_box(vui, r, &wide(&help), 40, list_end, width - 80, 2, UI_COLORS[0], 2);
         w.text_box(vui, r, &wide(&window_keys(&b)), 40, list_end + 2, width - 80, 2, UI_COLORS[1], 0);
-        let legend = format!("|x Change   |V|v Keyboard, Controller   |t {}", vui.words.get(217, vui.language));
-        w.text(vui, r, &wide(&legend), 40, rows - 1, UI_COLORS[0], 0);
+        let legend = format!("|x Change   |V|v Column   |t {}", vui.words.get(217, vui.language));
+        let clear_x = width - 40 - KEY_W;
+        w.text_box(vui, r, &wide(&legend), 40, rows - 1, clear_x - 56, 1, UI_COLORS[0], 0);
+        if self.col == 0 && Self::bindable(self.row, self.col)
+            && b.profile_key(self.row as usize, pc).is_some_and(|s| !s.is_empty())
+        {
+            w.draw_frame(vui, r, clear_x, rows - 1, KEY_W, 1, 0x40);
+            w.text_box(vui, r, &wide("|s Clear key"), clear_x, rows - 1, KEY_W, 1, UI_COLORS[1], 8);
+            self.hits.push(rows_rect(w, vui, r, clear_x + 20, rows - 1, KEY_W - 20, 1), CLEAR_KEY);
+        }
     }
 }
 
@@ -515,7 +561,7 @@ pub fn window_keys(b: &binds::Binds) -> String {
         if ids.contains(&"attack") && binds::space_is_jumps(b) {
             v.push(binds::display("space"));
         }
-        if v.is_empty() { "-".into() } else { v.join(", ") }
+        if v.is_empty() { lang::text("Unbound").into_owned() } else { v.join(", ") }
     };
     format!(
         "In a window:  |x {}   |t {}   |s {}\n|c {}   |8 {}   |( {}",
@@ -711,6 +757,38 @@ mod tests {
         testing::reset(false);
     }
 
+    /// Live petition 7663: in the PC interface Defaults puts back the keys
+    /// that are the PC's own, and pressed again the shared ones and the
+    /// controller's buttons too. The control: nothing shared moved, the first
+    /// press says it is done.
+    #[test]
+    fn defaults_in_the_pc_interface_reaches_the_controllers_buttons() {
+        testing::reset(false);
+        settings::set_ui_mode(true).unwrap();
+        assert!(crate::binds::pc_shortcuts());
+        let mut cues = Vec::new();
+        let mut page = ControlsPage { row: defaults(), ..Default::default() };
+        let mut b = settings::binds();
+        let autorun = binds::row_named("autorun").unwrap();
+        b.bind_key_profile(autorun, "y", true);
+        settings::set_binds(b.clone());
+        page.key(key::CROSS, true, 0, &mut cues);
+        assert!(settings::binds().is_default());
+        assert_eq!(page.note.as_deref(), Some("PC keyboard overrides are reset; shared bindings and macros are kept."), "the control");
+        let right = binds::bit_index(crate::input::bit::RIGHT).unwrap();
+        b.bind_row_button(binds::row_named("hide_ui").unwrap(), right);
+        settings::set_binds(b);
+        page.key(key::CROSS, false, 0, &mut cues);
+        page.key(key::CROSS, true, 0, &mut cues);
+        assert_eq!(settings::binds().describe(), "hide_ui on button right, pad right on nothing");
+        assert_eq!(page.note.as_deref(), Some("PC keyboard overrides are reset. Press Defaults again for the shared keys and the controller's buttons."));
+        page.key(key::CROSS, false, 0, &mut cues);
+        page.key(key::CROSS, true, 0, &mut cues);
+        assert!(settings::binds().is_default());
+        assert_eq!(page.note.as_deref(), Some("Every key and button is back where it began."));
+        testing::reset(false);
+    }
+
     /// F3 20261024-145732 (a key of the client's on R3): a row of the client's
     /// keys takes a button in its controller's cell; the field it came from is said to
     /// have none; moved on to another button, the field that button drove
@@ -798,8 +876,63 @@ mod tests {
         assert_eq!(page.row, defaults());
     }
 
+    #[test]
+    fn clear_key_button_distinguishes_minus_and_works_during_capture() {
+        use crate::pointer::testing::Said;
+        testing::reset(false);
+        let vui = vui();
+        let mut w = window();
+        let mut page = ControlsPage::default();
+        let mut cues = Vec::new();
+        page.key(key::CROSS, true, 0, &mut cues);
+        page.capture_key(&vui, "-", &mut cues);
+        let mut text = Said::default();
+        page.draw(&vui, &mut text, &mut w, &mut cues);
+        assert!(text.0.iter().any(|s| s == "-"));
+        assert!(text.0.iter().any(|s| s.contains("Clear key")));
+        let clear = page.hits.middle_of(CLEAR_KEY).unwrap();
+        assert_eq!(page.point(clear), vec![key::SQUARE]);
+        page.key(key::CROSS, true, 0, &mut cues);
+        drawn(&mut page, &mut w);
+        assert_eq!(page.capture, Some(Column::Keyboard));
+        for k in page.point(clear) {
+            page.key(k, true, 0, &mut cues);
+        }
+        assert_eq!(page.capture, None);
+        assert_eq!(page.note.as_deref(), Some("Key cleared."));
+        assert_eq!(settings::binds().alias("-"), binds::Alias::Nothing);
+        let mut text = Said::default();
+        page.draw(&vui, &mut text, &mut w, &mut cues);
+        assert!(text.0.iter().any(|s| s == "Unbound"));
+        assert!(page.hits.middle_of(CLEAR_KEY).is_none());
+        assert!(page.point(clear).is_empty());
+        testing::reset(false);
+    }
+
+    #[test]
+    fn clear_key_is_only_for_the_selected_keyboard_cell() {
+        testing::reset(false);
+        let mut w = window();
+        let mut cues = Vec::new();
+        let mut page = ControlsPage { row: binds::row_named("talk").unwrap() as i32, col: 1, ..Default::default() };
+        for (row, col) in [(page.row, 1), (defaults(), 0)] {
+            (page.row, page.col) = (row, col);
+            drawn(&mut page, &mut w);
+            assert!(page.hits.middle_of(CLEAR_KEY).is_none());
+            page.key(key::SQUARE, true, 0, &mut cues);
+            assert!(settings::binds().is_default());
+        }
+        page.row = 0;
+        page.key(113, true, 0, &mut cues); // Q on the title screen
+        assert_eq!(settings::binds().alias("w"), binds::Alias::Nothing);
+        page.key(key::CROSS, true, 0, &mut cues);
+        page.capture_key(&vui(), "q", &mut cues);
+        assert_eq!(settings::binds().alias("q"), binds::Alias::To("w"), "Q stays bindable");
+        testing::reset(false);
+    }
+
     /// A pointer: a row's words select it, a cell its column, the selection
-    /// already there is ✕; while a key is awaited, any click gives up. The
+    /// already there is ✕; while a key is awaited, a click outside cancels. The
     /// control: with no rows drawn nothing is hit.
     #[test]
     fn a_pointer_on_the_controls() {

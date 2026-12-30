@@ -90,7 +90,7 @@ impl Play {
                     {
                         let (label, value) = (f.label.clone(), f.value.clone());
                         self.open_edit(EDIT, 15, -1, false);
-                        self.edit.title = vi::ui::wide(&format!("{} · {label}", menu.name));
+                        self.edit.title = vi::ui::wide(&format!("{} · {}", menu.name, lang::text(&label)));
                         self.edit.set_text(&vi::ui::wide(&value));
                         self.merc.native_edit = Some((menu, field));
                     }
@@ -113,7 +113,7 @@ impl Play {
     }
 
     pub(crate) fn frame_mercenary_portrait(&mut self, lib: &esf::Library, g: &mut super::super::Gpu, now: i64, step: bool) {
-        if self.mode != MODE || self.merc.native.build {
+        if self.mode != MODE || self.merc.native.page != crate::mercenarymenu::OVERVIEW {
             self.merc.portrait = None;
             self.merc.portrait_key = None;
             return;
@@ -143,7 +143,7 @@ impl Play {
     }
 
     pub(crate) fn mercenary_portrait_visible(&self) -> bool {
-        self.mode == MODE && !self.merc.native.build && !crate::hideui::hidden() && !self.loading.up() && self.merc.portrait.is_some()
+        self.mode == MODE && self.merc.native.page == crate::mercenarymenu::OVERVIEW && !crate::hideui::hidden() && !self.loading.up() && self.merc.portrait.is_some()
     }
 
     pub(crate) fn draw_mercenary_portrait(&self, renderer: &render::Renderer, device: &render::wgpu::Device,

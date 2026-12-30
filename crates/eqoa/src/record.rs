@@ -125,6 +125,8 @@ impl RecordWnd {
     /// The title bar, then the record (`None`: the wait box), each row a heading in the
     /// selection's colour or a label and its value, and the legend.
     pub fn draw(&mut self, vui: &Vui, r: &mut dyn Raster, rec: Option<&Record>) {
+        // (text the server sent: `lang::sent`)
+        let _sent = lang::sent();
         let c0 = UI_COLORS[0];
         self.hits.clear();
         crate::ui::window_backdrop(vui, r, 642);

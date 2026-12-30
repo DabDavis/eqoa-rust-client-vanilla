@@ -103,8 +103,10 @@ mod markers_data;
 // the minimap, in play under the quick menus (`mini`)
 pub mod mini;
 pub mod picture;
+mod ports;
 // the list of places another world or a town is shown from (`places`)
 pub mod places;
+pub mod planes;
 pub mod quests;
 pub mod store;
 // natively (a page has nothing to call it; it compiles there as main.rs's
@@ -134,6 +136,20 @@ const PLAY_BUDGET: (Duration, f32) = (Duration::from_millis(2), 0.12);
 /// How long after a world is entered the map starts drawing behind the
 /// game (the walk's own zones are read first).
 const PLAY_DELAY: Duration = Duration::from_secs(5);
+/// The browser's heap past which the map behind the game draws only the
+/// ground round the player: a tab ran out at 1136 MB while the map was
+/// drawing the world (ticket 5109). The open map draws as before, and
+/// pictures already kept still load.
+#[cfg(target_arch = "wasm32")]
+const WEB_HEAP_CROWDED: f64 = 1.0e9;
+
+/// Whether memory is short (a browser's alone).
+fn crowded() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    return crate::web::heap_bytes() >= WEB_HEAP_CROWDED;
+    #[cfg(not(target_arch = "wasm32"))]
+    false
+}
 
 /// Tiles held on the GPU at once (512 across with their mips, 1.4 MB each),
 /// and the scale (world units a pixel) below which they are wanted: where an
@@ -310,6 +326,7 @@ pub struct Map {
     /// where the chrome's buttons and the pad's glyphs were drawn (frame
     /// points), for a pointer
     buttons: Vec<chrome::Button>,
+    button_taps: crate::touch::Taps,
     glyphs: Glyphs,
     /// zoom steps waiting for the window's size (a key before a frame)
     steps: i32,
@@ -481,6 +498,7 @@ impl Map {
     /// Closes the map; its tiles leave the GPU (they come back from the
     /// cache when it is opened again), the overview stays.
     pub fn close(&mut self) {
+        self.button_taps.forget();
         self.town = None;
         self.town_back = None;
         self.places.open = false;
@@ -631,6 +649,7 @@ impl Map {
     /// The pointer left, or the window lost the focus (□ let go with it: no
     /// release comes for it).
     pub fn let_go(&mut self) {
+        self.button_taps.forget();
         self.press = None;
         self.held = [false; 6];
         self.pointer_seen = false;
@@ -670,6 +689,19 @@ impl Map {
         }
     }
 
+    /// The plane of the world shown that the player is on (`planes`): none
+    /// where the world is one, or on a world looked at from the list of places.
+    fn plane(&self) -> Option<[f32; 4]> {
+        let w = self.world.as_ref().filter(|w| self.home.is_none() && w.index == self.player_world)?;
+        planes::at(w.index, self.player_at?)
+    }
+
+    /// What the view is kept inside: the player's plane, else the world.
+    fn extent(&self) -> Option<[f32; 4]> {
+        let w = self.world.as_ref()?;
+        Some(self.plane().unwrap_or_else(|| w.builder.cells.extent()))
+    }
+
     fn drag(&mut self, d: [f32; 2]) {
         if let Some(v) = self.view.as_mut() {
             v.drag(d);
@@ -679,7 +711,7 @@ impl Map {
 
     fn zoom(&mut self, k: f32, at: [f32; 2]) {
         let size = self.size;
-        let Some(extent) = self.world.as_ref().map(|w| w.builder.cells.extent()) else { return };
+        let Some(extent) = self.extent() else { return };
         if let Some(v) = self.view.as_mut() {
             v.zoom(k, at, size, view::limits(extent, size));
         }
@@ -690,12 +722,54 @@ impl Map {
     /// nothing on the map itself (a drag pans it, a click is `click`'s).
     pub fn point(&self, f: [f32; 2], finger: bool) -> Vec<i32> {
         let slop = if finger { pointer::FINGER } else { 0.0 };
-        let on = |r: [i32; 4], s: f32| f[0] >= r[0] as f32 - s && f[0] < r[2] as f32 + s && f[1] >= r[1] as f32 - s && f[1] < r[3] as f32 + s;
-        let button = |s: f32| self.buttons.iter().rev().find(|b| on(b.0, s)).map(|b| b.1);
-        match self.glyphs.at(f, slop).or_else(|| button(0.0)).or_else(|| button(slop)) {
+        match self.glyphs.at(f, slop).or_else(|| self.button_at(f, 0.0)).or_else(|| self.button_at(f, slop)) {
             Some(k) => vec![k],
             None => Vec::new(),
         }
+    }
+
+    fn button_at(&self, [x, y]: [f32; 2], slop: f32) -> Option<i32> {
+        self.buttons.iter().rev().find(|(r, _)| {
+            x >= r[0] as f32 - slop && x < r[2] as f32 + slop &&
+            y >= r[1] as f32 - slop && y < r[3] as f32 + slop
+        }).map(|b| b.1)
+    }
+
+    /// The map's buttons in a `size` window's pixels while it is up (none
+    /// shut): where a tap is theirs (`touch_button`), which the touch pad,
+    /// drawn over the map, leaves clear (`TouchPad::under_map`).
+    pub fn button_rects(&self, size: (u32, u32)) -> Vec<[f32; 4]> {
+        if !self.open {
+            return Vec::new();
+        }
+        let window = |x: f32, y: f32| render::ui::window_from_frame(size, [x, y]);
+        self.buttons.iter().map(|(r, _)| {
+            let (a, b) = (window(r[0] as f32, r[1] as f32), window(r[2] as f32, r[3] as f32));
+            [a[0].min(b[0]), a[1].min(b[1]), a[0].max(b[0]), a[1].max(b[1])]
+        }).collect()
+    }
+
+    /// A visible map button owns its tap even when a virtual pad button lies underneath.
+    pub fn touch_button(&mut self, id: u64, phase: crate::touch::Phase, at: [f32; 2], size: (u32, u32)) -> bool {
+        if !self.open {
+            return false;
+        }
+        let frame = |px| render::ui::frame_from_window(size, px);
+        let owns = match phase {
+            crate::touch::Phase::Started => self.button_at(frame(at), 0.0).is_some(),
+            _ => self.button_taps.tracks(id),
+        };
+        if !owns {
+            return false;
+        }
+        if let Some(start) = self.button_taps.touch(id, phase, at, size)
+            && let Some(key) = self.button_at(frame(start), 0.0)
+            && self.button_at(frame(at), 0.0).or_else(|| self.button_at(frame(at), pointer::FINGER)) == Some(key)
+        {
+            self.key(key, true);
+            self.key(key, false);
+        }
+        true
     }
 
     /// A click or a tap at window pixel `s` on the map itself (not on its
@@ -708,7 +782,8 @@ impl Map {
     /// there (`take_travel_ask`). Whether it did any.
     pub fn click(&mut self, s: [f32; 2], finger: bool) -> bool {
         let (true, Some(v), Some(w)) = (self.open, self.view, self.world.as_ref()) else { return false };
-        let (world, extent, size) = (w.index, w.builder.cells.extent(), self.size);
+        let (world, extent, size) = (w.index, self.extent().unwrap_or_else(|| w.builder.cells.extent()), self.size);
+        let plane = self.plane();
         if self.ctrl && self.travel && !finger {
             let Some(at) = self.spot_under(s, finger) else { return false };
             self.travel_ask = Some(community::Spot { world, at });
@@ -720,14 +795,14 @@ impl Map {
             return true;
         }
         self.read_waypoints();
-        if let Some(at) = self.waypoints.get(&world) {
+        if let Some(at) = self.waypoints.get(&world).filter(|&&at| planes::shows(plane, at)) {
             let p = v.to_window(size, *at);
             if (p[0] - s[0]).hypot(p[1] - s[1]) <= view::waypoint_reach(size, finger) {
                 self.set_waypoint(world, None);
                 return true;
             }
         }
-        if let Some(g) = self.group_mark.as_ref().filter(|g| g.world == world) {
+        if let Some(g) = self.group_mark.as_ref().filter(|g| g.world == world && planes::shows(plane, g.at)) {
             let p = v.to_window(size, g.at);
             if (p[0] - s[0]).hypot(p[1] - s[1]) <= view::waypoint_reach(size, finger) {
                 self.clear_group_waypoint("taken away");
@@ -736,7 +811,7 @@ impl Map {
         }
         // a quest mark (`quests`), over the markers, as a marker is: a tap
         // shows its card, a click (or a second tap) puts the waypoint on it
-        if let Some(i) = self.quests.under(world, v, size, s, view::marker_reach(size, finger)) {
+        if let Some(i) = self.quests.under(world, v, size, s, view::marker_reach(size, finger)).filter(|&i| planes::shows(plane, [self.quests.marks[i].x, self.quests.marks[i].z])) {
             self.pinned = None;
             if finger && self.quests.pinned != Some(i) {
                 self.quests.pinned = Some(i);
@@ -750,7 +825,7 @@ impl Map {
         self.quests.pinned = None;
         // a community marker (`community`), over the camps and coaches, as a
         // marker is
-        if let Some(i) = crate::settings::map_markers().then(|| self.community.under(world, v, size, s, view::marker_reach(size, finger), self.pin_size(v))).flatten() {
+        if let Some(i) = crate::settings::map_markers().then(|| self.community.under(world, v, size, s, view::marker_reach(size, finger), self.pin_size(v))).flatten().filter(|&i| planes::shows(plane, self.community.marks[i].at)) {
             self.pinned = None;
             if finger && self.community.pinned != Some(i) {
                 self.community.pinned = Some(i);
@@ -764,7 +839,7 @@ impl Map {
         self.community.pinned = None;
         // a marker: a tap shows its card, a click (or a second tap) puts the
         // waypoint on it
-        if let Some(m) = crate::settings::map_markers().then(|| markers::under(world, v, size, s, finger)).flatten() {
+        if let Some(m) = crate::settings::map_markers().then(|| markers::under(world, v, size, s, finger)).flatten().filter(|m| planes::shows(plane, m.at())) {
             if finger && self.pinned != Some(m) {
                 self.pinned = Some(m);
                 return true;
@@ -788,16 +863,17 @@ impl Map {
     /// ground's within the world's edge; none past it.
     fn spot_under(&self, s: [f32; 2], finger: bool) -> Option<[f32; 2]> {
         let (Some(v), Some(w)) = (self.view, self.world.as_ref()) else { return None };
-        let (world, extent, size) = (w.index, w.builder.cells.extent(), self.size);
+        let (world, extent, size) = (w.index, self.extent().unwrap_or_else(|| w.builder.cells.extent()), self.size);
+        let plane = self.plane();
         let reach = view::marker_reach(size, finger);
-        if let Some(i) = self.quests.under(world, v, size, s, reach) {
+        if let Some(i) = self.quests.under(world, v, size, s, reach).filter(|&i| planes::shows(plane, [self.quests.marks[i].x, self.quests.marks[i].z])) {
             return Some([self.quests.marks[i].x, self.quests.marks[i].z]);
         }
         if crate::settings::map_markers() {
-            if let Some(i) = self.community.under(world, v, size, s, reach, self.pin_size(v)) {
+            if let Some(i) = self.community.under(world, v, size, s, reach, self.pin_size(v)).filter(|&i| planes::shows(plane, self.community.marks[i].at)) {
                 return Some(self.community.marks[i].at);
             }
-            if let Some(m) = markers::under(world, v, size, s, finger) {
+            if let Some(m) = markers::under(world, v, size, s, finger).filter(|m| planes::shows(plane, m.at())) {
                 return Some(m.at());
             }
         }
@@ -892,26 +968,36 @@ impl Map {
     /// World `world`'s name as the map's title has it: `gWorldInfo`'s word,
     /// else, for the world mapped (one past CLIENT's six), its file's.
     pub fn world_title(&self, world: i32, words: Option<&vi::strtab::StringTable>) -> Option<String> {
+        self.world_word(world, |n| words.map(|t| t.get(n, 0).to_string()))
+    }
+
+    /// `world_title` in English, whatever language is drawn: the name the
+    /// group's line says, which every member's client reads back.
+    fn world_said(&self, world: i32, words: Option<&vi::strtab::StringTable>) -> Option<String> {
+        self.world_word(world, |n| words.map(|t| t.english(n, 0).to_string()))
+    }
+
+    fn world_word(&self, world: i32, words: impl Fn(i32) -> Option<String>) -> Option<String> {
         let word = self.names.names.get(usize::try_from(world).ok()?).copied().flatten();
-        if let Some(n) = word.and_then(|n| words.map(|t| t.get(n as i32, 0).to_string())).filter(|s| s != "(null)" && !s.is_empty()) {
+        if let Some(n) = word.and_then(|n| words(n as i32)).filter(|s| s != "(null)" && !s.is_empty()) {
             return Some(n);
         }
         let w = self.world.as_ref().filter(|w| w.index == world)?;
         Some(title_case(w.name.split('.').next().unwrap_or(""))).filter(|s| !s.is_empty())
     }
 
-    /// The world a name names (`world_title`'s, in any case): one of
+    /// The world a name names (`world_said`'s, in any case): one of
     /// CLIENT's six, else the world mapped.
     pub fn world_named(&self, name: &str, words: Option<&vi::strtab::StringTable>) -> Option<i32> {
         let mut worlds: Vec<i32> = (0..6).collect();
         if let Some(w) = self.world.as_ref().filter(|w| !(0..6).contains(&w.index)) {
             worlds.push(w.index);
         }
-        worlds.into_iter().find(|&i| self.world_title(i, words).is_some_and(|t| t.eq_ignore_ascii_case(name)))
+        worlds.into_iter().find(|&i| self.world_said(i, words).is_some_and(|t| t.eq_ignore_ascii_case(name)))
     }
 
     /// The area a spot is in: its cell's name, as the map's names and title
-    /// have it (`cells::name`), when there is one.
+    /// have it (`cells::name`), when there is one: in English, as it is said.
     pub fn area_of(&self, spot: community::Spot, words: Option<&vi::strtab::StringTable>) -> Option<String> {
         // the Plane of Sky's: its isle (`skyisles`; a waypoint has no height, so of two isles over one another the lower)
         if spot.world == crate::skyisles::WORLD
@@ -921,13 +1007,13 @@ impl Map {
         }
         let bounds = self.names.bounds.get(usize::try_from(spot.world).ok()?).copied().flatten();
         let n = cells::name(spot.world, bounds, (spot.at[0] / CELL) as i32, (spot.at[1] / CELL) as i32)?;
-        words.map(|t| t.get(n as i32, 0).to_string()).filter(|s| s != "(null)" && !s.is_empty())
+        words.map(|t| t.english(n as i32, 0).to_string()).filter(|s| s != "(null)" && !s.is_empty())
     }
 
     /// What the group is told of `spot` (`group_waypoint::line`): none for a
     /// world the map cannot name.
     pub fn group_line(&self, spot: community::Spot, words: Option<&vi::strtab::StringTable>) -> Option<String> {
-        let world = self.world_title(spot.world, words)?;
+        let world = self.world_said(spot.world, words)?;
         Some(group_waypoint::line(&world, spot.at, self.area_of(spot, words).as_deref()))
     }
 
@@ -944,10 +1030,18 @@ impl Map {
 
     /// R3 (J on a keyboard, the Quests button): the quest marks shown or
     /// hidden, kept (the Quest Helper's own Quest Markers); hidden, the server
-    /// is told to send none (`Play`'s `agree_quests`). Nothing with the Quest
-    /// Helper off (no marks, no button).
+    /// is told to send none (`Play`'s `agree_quests`). With the Quest Helper
+    /// off the button is there unlit, and turns it on, its marks shown: a
+    /// player who hid it by its key (U) found no button here to bring the marks
+    /// back with (Live petitions 7409, 7443, 7445).
     fn toggle_quests(&mut self) {
         if !crate::settings::quest_helper() {
+            for (what, kept) in [("quest helper", crate::settings::set_quest_helper(true)), ("quest marks", crate::settings::set_quest_markers(true))] {
+                if let Err(e) = kept {
+                    crate::say(&format!("map: {what} shown, not kept: {e}"));
+                }
+            }
+            crate::say("map: the quest helper shown");
             return;
         }
         let on = !crate::settings::quest_markers();
@@ -1036,20 +1130,21 @@ impl Map {
     fn card_marker(&self, keyboard: bool) -> Option<markers::Marker> {
         let (true, Some(v), Some(w)) = (crate::settings::map_markers(), self.view, self.world.as_ref()) else { return None };
         let size = self.size;
-        if let Some(m) = self.pinned.filter(|m| m.world() == w.index) {
+        let plane = self.plane();
+        if let Some(m) = self.pinned.filter(|m| m.world() == w.index && planes::shows(plane, m.at())) {
             return Some(m);
         }
         if let Some(p) = self.hover_world {
-            return markers::under(w.index, v, size, v.to_window(size, p), false);
+            return markers::under(w.index, v, size, v.to_window(size, p), false).filter(|m| planes::shows(plane, m.at()));
         }
         if self.pointer_seen
             && !self.press.is_some_and(|p| p.dragged)
-            && let Some(m) = markers::under(w.index, v, size, self.cursor, false)
+            && let Some(m) = markers::under(w.index, v, size, self.cursor, false).filter(|m| planes::shows(plane, m.at()))
         {
             return Some(m);
         }
         if !self.follow && !keyboard {
-            return markers::under(w.index, v, size, [size.0 as f32 / 2.0, size.1 as f32 / 2.0], false);
+            return markers::under(w.index, v, size, [size.0 as f32 / 2.0, size.1 as f32 / 2.0], false).filter(|m| planes::shows(plane, m.at()));
         }
         None
     }
@@ -1130,7 +1225,8 @@ impl Map {
     /// a finger tapped keeps its card.
     fn cards(&self, keyboard: bool) -> (Option<usize>, Option<markers::Marker>) {
         let marker = self.card_marker(keyboard);
-        let quest = self.card_quest(keyboard).filter(|&i| self.quests.pinned == Some(i) || marker.is_none() || marker != self.pinned);
+        let plane = self.plane();
+        let quest = self.card_quest(keyboard).filter(|&i| self.quests.marks.get(i).is_some_and(|m| planes::shows(plane, [m.x, m.z]))).filter(|&i| self.quests.pinned == Some(i) || marker.is_none() || marker != self.pinned);
         if quest.is_some() { (quest, None) } else { (None, marker) }
     }
 
@@ -1723,6 +1819,11 @@ impl Map {
             None if self.open => Some(budget(OPEN_BUDGET, cx.dt)),
             None => (w.made.elapsed() >= PLAY_DELAY).then(|| budget(PLAY_BUDGET, cx.dt)),
         };
+        let near_only = !self.open && crowded();
+        if near_only && !w.builder.near_only {
+            crate::say("map: memory is short: behind the game only the ground round you is drawn");
+        }
+        w.builder.near_only = near_only;
         if let Some(b) = budget {
             w.builder.step(lib, &build::Gpu { device: cx.device, queue: cx.queue }, focus, b);
         }
@@ -1747,7 +1848,10 @@ impl Map {
 
     /// The layers, made with the first frame.
     fn layers(&mut self, cx: &Context) {
-        if self.layers.is_some() {
+        if let Some(l) = self.layers.as_mut() {
+            // a texture pack's stand-ins read since, as the HUD's layer
+            // takes them (the same pictures: `texpack::picture`)
+            l.assets.poll(&mut l.ui, cx.device, cx.queue);
             return;
         }
         let mut map = MapLayer::new(cx.device, cx.format);
@@ -1769,7 +1873,7 @@ impl Map {
         let id = vi::ui::font_id() as i32;
         let font = files.iter().map(|&i| &cx.lib.files[i].1).find_map(|c| (0..c.nodes.len()).filter(|&i| c.nodes[i].ty == 0x7000).find_map(|i| esf::font::read(c, i).filter(|f| f.id == id)));
         if let Some(f) = font {
-            assets.font = Some(ui.add_font(cx.device, cx.queue, &f));
+            assets.font = Some(crate::language::add_font(&mut ui, cx.device, cx.queue, &f));
         }
         self.layers = Some(Layers { map, white, ui, assets, view: cx.lib.view() });
     }
@@ -1856,8 +1960,8 @@ impl Map {
     /// following the `player` (x, z) until moved, moved by the held keys and
     /// the sticks (rx, ry, lx, ly) by the time, zoomed by the steps.
     fn steer(&mut self, size: (u32, u32), dt: f32, sticks: [f32; 4], player: Option<[f32; 2]>) {
+        let Some(extent) = self.extent() else { return };
         let Some(w) = self.world.as_mut() else { return };
-        let extent = w.builder.cells.extent();
         let limits = view::limits(extent, size);
         let v = self.view.get_or_insert_with(|| w.view.unwrap_or(View { center: [(extent[0] + extent[2]) / 2.0, (extent[1] + extent[3]) / 2.0], scale: view::opening_scale(size) }));
         if self.follow
@@ -1914,7 +2018,7 @@ impl Map {
         let (quest, card) = self.cards(cx.keyboard);
         // a community marker's card over a marker's, but a marker a finger
         // tapped keeps its own
-        let shared = if quest.is_none() { self.card_community(cx.keyboard).filter(|_| card.is_none() || card != self.pinned) } else { None };
+        let shared = if quest.is_none() { self.card_community(cx.keyboard).filter(|&i| self.community.marks.get(i).is_some_and(|m| planes::shows(self.plane(), m.at))).filter(|_| card.is_none() || card != self.pinned) } else { None };
         let pointer = self.pointer_world(cx.keyboard).map(|p| format!("x {:.0}, z {:.0}", p[0], p[1]));
         let icon = self.icon.tex;
         let target = self.target_spot();
@@ -1928,12 +2032,14 @@ impl Map {
         });
         let opening = self.shown.as_ref().filter(|s| s.lib.is_none()).map(|s| s.index);
         let opening = opening.map(|i| format!("Opening {}...", self.place_label(places::Row::World(i), cx.words)));
+        let plane = self.plane();
         let (Some(w), Some(v), Some(l)) = (self.world.as_ref(), self.view, self.layers.as_mut()) else { return };
         // the player is drawn on its own world alone (`places`: another shown)
         let here = self.home.is_none();
         let player = cx.player.filter(|_| here);
         let group: &[([f32; 3], usize)] = if here { &cx.group } else { &[] };
-        let group_mark = self.group_mark.as_ref().filter(|g| g.world == w.index);
+        let shows = |at: [f32; 2]| planes::shows(plane, at);
+        let group_mark = self.group_mark.as_ref().filter(|g| g.world == w.index && shows(g.at));
         let size = cx.size;
         let cells = &w.builder.cells;
         let extent = cells.extent();
@@ -1944,21 +2050,29 @@ impl Map {
         let full = [0.0, 0.0, 1.0, 1.0];
         l.map.quads.clear();
         l.map.quads.push(MapQuad::rect(l.white, [0.0, 0.0, size.0 as f32, size.1 as f32], full, OUTSIDE));
-        let world_rect = rect_of(extent);
+        // the world, or the plane of it the player is on (`planes`)
+        let held = plane.unwrap_or(extent);
+        let world_rect = rect_of(held);
+        let on_plane = |c: usize| {
+            let r = cells.rect(c);
+            planes::shows(plane, [(r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0])
+        };
         // a cell with a zone not drawn yet; one with none stays outside
-        for cell in (0..cells.len()).filter(|&c| cells.zone_at[c].is_some()) {
+        for cell in (0..cells.len()).filter(|&c| cells.zone_at[c].is_some() && on_plane(c)) {
             l.map.quads.push(MapQuad::rect(l.white, rect_of(cells.rect(cell)), full, NOT_DRAWN));
         }
         if let Some(t) = w.overview {
-            l.map.quads.push(MapQuad::rect(t, world_rect, full, [1.0; 4]));
+            let (ew, eh) = (extent[2] - extent[0], extent[3] - extent[1]);
+            let uv = [(held[0] - extent[0]) / ew, (held[1] - extent[1]) / eh, (held[2] - extent[0]) / ew, (held[3] - extent[1]) / eh];
+            l.map.quads.push(MapQuad::rect(t, world_rect, uv, [1.0; 4]));
         }
         for (&zi, &(t, _)) in &w.tiles {
-            if let Some(cell) = cells.cell_of[zi] {
+            if let Some(cell) = cells.cell_of[zi].filter(|&c| on_plane(c)) {
                 l.map.quads.push(MapQuad::rect(t, rect_of(cells.rect(cell)), full, [1.0; 4]));
             }
         }
         // over the pictures, a plain square where the floor would give a puzzle away (`hidden`)
-        for r in hidden::covers(w.index, extent) {
+        for r in hidden::covers(w.index, held) {
             l.map.quads.push(MapQuad::rect(l.white, rect_of(r), full, hidden::COVER));
         }
         // over it, against the window, in the frame's units
@@ -1972,12 +2086,12 @@ impl Map {
         };
         // the grid, where a cell is big enough to see
         if CELL / v.scale >= 48.0 {
-            for c in 0..=cells.cols {
-                let x = v.to_window(size, [extent[0] + c as f32 * CELL, 0.0])[0];
+            for c in 0..=((held[2] - held[0]) / CELL).round() as i32 {
+                let x = v.to_window(size, [held[0] + c as f32 * CELL, 0.0])[0];
                 solid(ui, [x - 0.5, world_rect[1], x + 0.5, world_rect[3]], GRID);
             }
-            for r in 0..=cells.rows {
-                let y = v.to_window(size, [0.0, extent[1] + r as f32 * CELL])[1];
+            for r in 0..=((held[3] - held[1]) / CELL).round() as i32 {
+                let y = v.to_window(size, [0.0, held[1] + r as f32 * CELL])[1];
                 solid(ui, [world_rect[0], y - 0.5, world_rect[2], y + 0.5], GRID);
             }
         }
@@ -2009,7 +2123,7 @@ impl Map {
                 }
             }
         }
-        for cell in (0..cells.len()).filter(|_| !sky) {
+        for cell in (0..cells.len()).filter(|&c| !sky && on_plane(c)) {
             let (c, r) = cells.col_row(cell);
             let rect = rect_of(cells.rect(cell));
             if rect[2] < 0.0 || rect[0] > size.0 as f32 || rect[3] < 0.0 || rect[1] > size.1 as f32 {
@@ -2039,18 +2153,18 @@ impl Map {
             })
             .collect();
         // the waypoint's distance under its diamond, while the player is in its world
-        let waypoint = self.waypoints.get(&w.index).copied();
+        let waypoint = self.waypoints.get(&w.index).copied().filter(|&at| shows(at));
         if let (Some(at), Some((p, _)), true) = (waypoint, cx.player, cx.world == w.index) {
             let s = v.to_window(size, at);
             let r = view::waypoint_radius(size).0;
-            names.push((f([s[0], s[1] + r * 2.8]), format!("{:.0} away", (p[0] - at[0]).hypot(p[2] - at[1]))));
+            names.push((f([s[0], s[1] + r * 2.8]), crate::focus::away(&format!("{:.0}", (p[0] - at[0]).hypot(p[2] - at[1])))));
         }
         // the group's, with whose it is (`group_waypoint`)
         if let (Some(g), Some((p, _)), true) = (group_mark, cx.player, cx.world == w.index) {
             let s = v.to_window(size, g.at);
             let r = view::waypoint_radius(size).0;
             let from = g.from.trim_end_matches(['\0', ' ']);
-            names.push((f([s[0], s[1] + r * 2.8]), format!("{from}: {:.0} away", (p[0] - g.at[0]).hypot(p[2] - g.at[1]))));
+            names.push((f([s[0], s[1] + r * 2.8]), format!("{from}: {}", crate::focus::away(&format!("{:.0}", (p[0] - g.at[0]).hypot(p[2] - g.at[1]))))));
         }
         let world_name = self.names.names.get(w.index.max(0) as usize).copied().flatten().and_then(|n| word(n as i32)).unwrap_or_else(|| title_case(w.name.split('.').next().unwrap_or("")));
         let area = match player {
@@ -2076,7 +2190,8 @@ impl Map {
             names,
             keyboard: cx.keyboard,
             progress: (built < of).then_some((built, of)),
-            quests: cx.quest_marks.map(|_| crate::settings::quest_markers()),
+            // the Quest Helper off: unlit, and it turns it on (`toggle_quests`)
+            quests: if crate::settings::quest_helper() { cx.quest_marks.map(|_| crate::settings::quest_markers()) } else { Some(false) },
             quest_filter: Some(crate::settings::quest_filter()).filter(|f| self.quest_filters && *f != quests::Filter::All).map(quests::Filter::label),
             quest_list: self.quest_list.open.then(|| {
                 let (shown, filter) = (crate::settings::quest_markers(), crate::settings::quest_filter());
@@ -2090,7 +2205,7 @@ impl Map {
             places: place_rows,
             town: self.town.is_some(),
             filter: self.camp_level.map(|n| {
-                let here = markers::of_world(w.index).filter(|&m| markers::fits(m, n)).count();
+                let here = markers::of_world(w.index).filter(|&m| markers::fits(m, n) && shows(m.at())).count();
                 format!("Camps for level {n}: {here} on this map lit ({}Level to change)", if cx.keyboard { "L or " } else { "" })
             }),
         };
@@ -2129,14 +2244,14 @@ impl Map {
         // where the chrome will go, for what keeps clear of it
         let footprint = chrome::footprint(&l.assets.raster(ui), vui, &c);
         // the names, then the group and the player over them, then the rest
-        chrome::names(&mut l.assets.raster(ui), vui, &c);
+        chrome::names(&mut l.assets.raster(ui), vui, &c, crate::settings::map_towns().then_some(w.index));
         // the markers (`markers`): the coach routes, the coaches' horseshoes,
         // then the camps' badges over them, under the group and the player
         if crate::settings::map_markers() {
             let (lo, hi) = ([-40.0, -40.0], [size.0 as f32 + 40.0, size.1 as f32 + 40.0]);
             let (on, off, half, shade) = view::route_dash(size);
             let mut pieces = Vec::new();
-            for r in markers::routes_of(w.index) {
+            for r in markers::routes_of(w.index).filter(|r| shows(r.a) && shows(r.b)) {
                 let lit = r.of(card);
                 let (a, b) = (v.to_window(size, r.a), v.to_window(size, r.b));
                 for (p, q) in markers::dashes(a, b, [lo[0], lo[1], hi[0], hi[1]], on, if lit { 0.0 } else { off }) {
@@ -2146,7 +2261,7 @@ impl Map {
             markers::draw_routes(ui, white, &pieces, half * k, shade * k);
             let level = self.camp_level;
             let shown: Vec<(markers::Marker, [f32; 2])> = markers::of_world(w.index)
-                .filter(|&m| m.shown_at(v.scale) || level.is_some_and(|n| markers::fits(m, n)))
+                .filter(|&m| shows(m.at()) && (m.shown_at(v.scale) || level.is_some_and(|n| markers::fits(m, n))))
                 .map(|m| (m, v.to_window(size, m.at())))
                 .filter(|(_, p)| p[0] >= lo[0] && p[1] >= lo[1] && p[0] <= hi[0] && p[1] <= hi[1])
                 .map(|(m, p)| (m, f(p)))
@@ -2157,12 +2272,14 @@ impl Map {
                     markers::draw_horseshoe(ui, white, icon, p, r * k, o * k);
                 }
             }
+            markers::draw_ports(ui, &l.assets, vui, white, font, &shown, v.scale);
             let camps: Vec<(markers::Marker, [f32; 2])> = shown.iter().copied().filter(|(m, _)| matches!(m, markers::Marker::Camp(_))).collect();
             markers::draw_badges(ui, &l.assets, vui, white, font, &camps, v.scale, level);
             // the community's pins (`community`) over the camps
             let pins: Vec<(community::Kind, [f32; 2])> = self
                 .community
                 .of_world(w.index)
+                .filter(|(_, m)| shows(m.at))
                 .map(|(_, m)| (m.kind, v.to_window(size, m.at)))
                 .filter(|(_, p)| p[0] >= lo[0] && p[1] >= lo[1] && p[0] <= hi[0] && p[1] <= hi[1])
                 .map(|(k, p)| (k, f(p)))
@@ -2192,8 +2309,10 @@ impl Map {
                 let e = (r + o) * k * 1.25;
                 obstacles.push([at[0] - e, at[1] - e, at[0] + e, at[1] + e]);
             }
+            // a town the map names itself is left to that name, in its colour
+            // (`markers::area_color`)
             let cands: Vec<(usize, [f32; 2], [f32; 2])> = markers::towns_of(w.index)
-                .filter(|(_, town)| !c.names.iter().any(|(_, n)| markers::same_name(n, town.name)))
+                .filter(|(_, town)| shows(town.at) && !c.names.iter().any(|(_, n)| markers::same_name(n, town.name) && markers::area_color(w.index, n).is_some()))
                 .map(|(i, town)| {
                     let width = ui.fonts[fo].string_width(&vi::ui::wide(town.name)).max(0) as f32 * t;
                     (i, f(v.to_window(size, town.at)), [width + pad[0] * 2.0, h * t + pad[1] * 2.0])
@@ -2230,9 +2349,11 @@ impl Map {
             let cands: Vec<(usize, [f32; 2], [f32; 2])> = self
                 .community
                 .of_world(w.index)
+                .filter(|(_, m)| shows(m.at))
                 .map(|(_, m)| {
                     names.push(m.name.clone());
-                    let width = ui.fonts[fo].string_width(&vi::ui::wide(&m.name)).max(0) as f32 * t;
+                    // (as `community::draw_names` draws it)
+                    let width = lang::plain(|| ui.fonts[fo].string_width(&vi::ui::wide(&m.name))).max(0) as f32 * t;
                     (names.len() - 1, f(community::head(v.to_window(size, m.at), r)), [width + pad[0] * 2.0, h * t + pad[1] * 2.0])
                 })
                 .collect();
@@ -2246,6 +2367,7 @@ impl Map {
         let mut marks: Vec<quests::Shown> = self
             .quests
             .of_world(w.index)
+            .filter(|(_, m)| shows([m.x, m.z]))
             .map(|(_, m)| (m.kind, m.ability(), m.later(), v.to_window(size, [m.x, m.z])))
             .filter(|(_, _, _, p)| p[0] >= lo[0] && p[1] >= lo[1] && p[0] <= hi[0] && p[1] <= hi[1])
             .map(|(kind, ability, later, p)| (kind, ability, later, f(p)))
@@ -2255,7 +2377,7 @@ impl Map {
         let (r, o) = view::quest_radius(size);
         quests::draw_marks(ui, &l.assets, vui, white, &marks, r * k, o * k);
         // the group's members, their compass colours (1 green, 2 blue, 3 cyan, the rest yellow)
-        for (pos, index) in group {
+        for (pos, index) in group.iter().filter(|(p, _)| shows([p[0], p[2]])) {
             let p = v.to_window(size, [pos[0], pos[2]]);
             let color = match index {
                 1 => [0.0, 1.0, 0.0, 1.0],
@@ -2269,7 +2391,7 @@ impl Map {
         }
         // the target (`Context::target`, □'s and Suggest's spot while the map
         // follows the player): a white ring round it, as the minimap rings it
-        if let Some(t) = target {
+        if let Some(t) = target.filter(|&t| shows(t)) {
             let p = v.to_window(size, t);
             let (r, o) = view::member_radius(size);
             let (rr, th) = (r * 2.4, o.max(1.0));

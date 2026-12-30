@@ -35,9 +35,16 @@ const KEYS: [u8; 66] = [
 /// `sPadOnly`: the compact face, no soft keyboard (1 in the game's image).
 static PAD_ONLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
+#[cfg(test)]
+thread_local! {
+    static TEST_PAD_ONLY: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
 /// `sPadOnly`, as `OnDrawSelf` sets it every frame: `gKeyboardAttached`
 /// and the options' Soft Keyboard (`m_x91`).
 pub fn set_pad_only(compact: bool) {
+    #[cfg(test)]
+    TEST_PAD_ONLY.set(Some(compact));
     PAD_ONLY.store(compact, std::sync::atomic::Ordering::Relaxed);
 }
 
@@ -64,18 +71,23 @@ pub fn screen_touched() {
 /// compact face with Compact chosen and a keyboard at hand, whether the last
 /// key (`last_keyboard`) was the keyboard's or a controller's.
 pub fn compact_face(last_keyboard: bool, compact: bool) -> bool {
-    compact && (last_keyboard || KEYBOARD_SEEN.load(std::sync::atomic::Ordering::Relaxed))
+    // (a one-handed layout with no letters keeps the keys on the screen)
+    compact && !crate::onehand::screen_keyboard() && (last_keyboard || KEYBOARD_SEEN.load(std::sync::atomic::Ordering::Relaxed))
 }
 
 /// The compact face is showing.
 pub fn pad_only() -> bool {
+    // a test's own face, whatever tests beside it set
+    #[cfg(test)]
+    if let Some(compact) = TEST_PAD_ONLY.get() {
+        return compact;
+    }
     PAD_ONLY.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// Whether a console's own keyboard can put this character in an edit box:
+/// The default character set for paste and item names:
 /// what `OnKeyDown` types and what `sKeys` holds (`*` is the soft keyboard's
-/// alone). Nothing else reaches a console from one of its own players, and a
-/// paste may send it nothing else either: of the rest, `|` is what can bring a
+/// alone). Chat allows more punctuation, but never `|`, which can bring a
 /// console down. Its text box draws `|x` as a button's glyph, so a run of them
 /// has no width, the line never wraps, and `VIUIWindow::TextBox` writes its
 /// terminator past its 256 characters and over its own stack: a gram of 360
@@ -91,6 +103,113 @@ pub fn typable(c: char) -> bool {
     c.is_ascii_alphanumeric() || " !\"#%'()*+,-./:;=?@_~".contains(c)
 }
 
+/// Chat takes printable ASCII except the start of a formatting code.
+pub fn chat_typable(c: char) -> bool {
+    (' '..='~').contains(&c) && c != '|'
+}
+
+/// Letters and punctuation past ASCII an edit box takes in a language of its
+/// own (`EditBox::takes_letters`): Latin's accented ones, Greek, Cyrillic,
+/// kana, Hangul, Han, and the marks those write with. Not those that stand on
+/// the letter before, run right to left or need shaping, which the game's
+/// text drawing does not do; nor a control or a code of no meaning.
+pub fn letter(c: char) -> bool {
+    matches!(c as u32,
+        0xa1..=0xac | 0xae..=0x24f | 0x1e00..=0x1eff // Latin
+        | 0x370..=0x3ff | 0x400..=0x482 | 0x48a..=0x52f // Greek, Cyrillic
+        | 0x2010..=0x2027 | 0x2030..=0x205e | 0x20a0..=0x20bf | 0x2100..=0x2193 | 0x2460..=0x24ff | 0x25a0..=0x266f // marks
+        | 0x3001..=0x3029 | 0x3030 | 0x3041..=0x3096 | 0x309b..=0x30ff | 0x3105..=0x312f | 0x3131..=0x318e // kana, bopomofo, jamo
+        | 0x31f0..=0x33ff | 0x3400..=0x4dbf | 0x4e00..=0x9fff | 0xac00..=0xd7a3 | 0xf900..=0xfaff // Han, Hangul
+        | 0xff01..=0xff9f | 0xffe0..=0xffe6) // full and half width
+}
+
+/// Added to a letter's code where it goes as a key (`EditBox::key`), past
+/// every code of the game's own.
+const LETTER_KEY: i32 = 0x10_0000;
+
+/// Text typed, as the keys that type it: each character's code, a letter past
+/// ASCII above the game's codes, a space of any width the space; a letter and
+/// the accents after it one letter. Which of them a box takes is its own.
+pub fn typed_keys(text: &str) -> Vec<i32> {
+    joined(text)
+        .chars()
+        .filter_map(|c| match c {
+            ' '..='~' => Some(c as i32),
+            '\u{a0}' | '\u{3000}' => Some(' ' as i32),
+            c if letter(c) => Some(LETTER_KEY + c as i32),
+            _ => None,
+        })
+        .collect()
+}
+
+/// `text` with each letter and the accent that follows it put into the one
+/// letter it is, and Hangul's parts into syllables (a Mac gives file names
+/// and some copied text in pieces).
+fn joined(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.chars().any(|c| matches!(c as u32, 0x300..=0x36f | 0x1100..=0x11ff | 0x3099 | 0x309a)) {
+        return text.into();
+    }
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match out.chars().next_back().and_then(|l| join(l, c)) {
+            Some(j) => {
+                out.pop();
+                out.push(j);
+            }
+            None => out.push(c),
+        }
+    }
+    out.into()
+}
+
+fn join(a: char, b: char) -> Option<char> {
+    let (x, y) = (a as u32, b as u32);
+    // Hangul: a first and a middle part, then a last one
+    if (0x1100..0x1113).contains(&x) && (0x1161..0x1176).contains(&y) {
+        return char::from_u32(0xac00 + ((x - 0x1100) * 21 + (y - 0x1161)) * 28);
+    }
+    if (0xac00..0xd7a4).contains(&x) && (x - 0xac00) % 28 == 0 && (0x11a8..0x11c3).contains(&y) {
+        return char::from_u32(x + y - 0x11a7);
+    }
+    // kana's two marks: the next code, and the one after
+    if (0x304b..0x30ff).contains(&x) && matches!(y, 0x3099 | 0x309a) {
+        let j = char::from_u32(x + y - 0x3098)?;
+        const VOICED: &str = "がぎぐげござじずぜぞだぢづでどばびぶべぼガギグゲゴザジズゼゾダヂヅデドバビブベボ";
+        const HALF: &str = "ぱぴぷぺぽパピプペポ";
+        return match (a, b) {
+            ('う', '\u{3099}') => Some('ゔ'),
+            ('ウ', '\u{3099}') => Some('ヴ'),
+            (_, '\u{3099}') => VOICED.contains(j).then_some(j),
+            _ => HALF.contains(j).then_some(j),
+        };
+    }
+    let (plain, with) = match y {
+        0x300 => ("AEIOUNaeioun", "ÀÈÌÒÙǸàèìòùǹ"),
+        0x301 => ("AEIOUYCLNRSZaeiouyclnrszГКгк", "ÁÉÍÓÚÝĆĹŃŔŚŹáéíóúýćĺńŕśźЃЌѓќ"),
+        0x302 => ("AEIOUaeiou", "ÂÊÎÔÛâêîôû"),
+        0x303 => ("AONIUaoniu", "ÃÕÑĨŨãõñĩũ"),
+        0x304 => ("AEIOUaeiou", "ĀĒĪŌŪāēīōū"),
+        0x306 => ("AGUaguИиУу", "ĂĞŬăğŭЙйЎў"),
+        0x307 => ("CEGIZcegz", "ĊĖĠİŻċėġż"),
+        0x308 => ("AEIOUYaeiouyЕеІі", "ÄËÏÖÜŸäëïöüÿЁёЇї"),
+        0x30a => ("AUau", "ÅŮåů"),
+        0x30b => ("OUou", "ŐŰőű"),
+        0x30c => ("CDENRSTZcdenrstz", "ČĎĚŇŘŠŤŽčďěňřšťž"),
+        0x326 => ("STst", "ȘȚșț"),
+        0x327 => ("CSTcst", "ÇŞŢçşţ"),
+        0x328 => ("AEIUaeiu", "ĄĘĮŲąęįų"),
+        _ => return None,
+    };
+    with.chars().nth(plain.chars().position(|p| p == a)?)
+}
+
+/// What the edit boxes for these hold is a name of the game's, a number or a
+/// code, ASCII by its rules (`EditBox::purpose`): a player ignored, let be,
+/// befriended, reported or invited, a guild's name, a mercenary's, the map's
+/// camp level, a settings code.
+const PLAIN_PURPOSES: [u32; 9] =
+    [0x0B05_3001, 0x0B05_3002, 0x0B04_0000, 0x0B0B_1002, 0x0B05_1000, 0x0B05_1009, crate::mercenarymenu::EDIT, crate::play::LEVEL_PURPOSE, crate::play::PASTE_PURPOSE];
+
 /// The most of a clipboard read: past any editor's length (512), and a
 /// settings code's longest (`acctsettings::CODE_MOST`, Settings Transfer's
 /// paste box).
@@ -100,11 +219,15 @@ pub const PASTE_MOST: usize = 16_384;
 /// `\r\n` one), or itself where the box has lines (`lines`: a mail's body and a
 /// petition's, where a console's Enter types one too); a tab a space; a
 /// typographer's quote, dash, ellipsis or space as the keyboard's own; and whatever
-/// else a console's keyboard cannot type left out ([`typable`]).
+/// else outside the default character set left out ([`typable`]).
 pub fn paste_chars(text: &str, lines: bool) -> String {
+    paste_filtered(text, lines, typable)
+}
+
+fn paste_filtered(text: &str, lines: bool, allowed: impl Fn(char) -> bool) -> String {
     let mut out = String::new();
     let mut last_cr = false;
-    for c in text.chars().take(PASTE_MOST) {
+    for c in joined(text).chars().take(PASTE_MOST) {
         let cr = c == '\r';
         match c {
             '\n' if last_cr => {}
@@ -114,7 +237,7 @@ pub fn paste_chars(text: &str, lines: bool) -> String {
             '\u{201c}' | '\u{201d}' | '\u{201e}' | '\u{2033}' => out.push('"'),
             '\u{2010}'..='\u{2015}' | '\u{2212}' => out.push('-'),
             '\u{2026}' => out.push_str("..."),
-            c if typable(c) => out.push(c),
+            c if allowed(c) => out.push(c),
             _ => {}
         }
         last_cr = cr;
@@ -138,6 +261,8 @@ struct Field {
     drawn: Option<f64>,
     /// what it holds; `None` for a password's, never copied
     text: Option<String>,
+    /// it takes letters past ASCII (`EditBox::takes_letters`)
+    letters: bool,
     asks: Vec<Ask>,
 }
 
@@ -163,6 +288,12 @@ pub fn field_up() -> bool {
 /// or for a password's, or with nothing in it.
 pub fn field_text() -> Option<String> {
     FIELD.with_borrow(|f| if f.up() { f.text.clone().filter(|t| !t.is_empty()) } else { None })
+}
+
+/// The edit box on the screen takes letters past ASCII: the system's input
+/// method may be on for it.
+pub fn field_takes_letters() -> bool {
+    FIELD.with_borrow(|f| f.up() && f.letters)
 }
 
 /// Paste: the text goes in at the caret as the edit box next draws.
@@ -204,6 +335,16 @@ pub struct TextLink {
     pub key: u32,
 }
 
+/// The input method's text in an edit box's while it is drawn (`ime`).
+#[derive(Clone, Copy, Debug)]
+struct Marked {
+    from: usize,
+    to: usize,
+    clause: Option<(usize, usize)>,
+    /// the box's own caret, put back after
+    cursor: usize,
+}
+
 pub struct EditBox {
     pub text: Vec<u16>,
     /// The item links in the text, in order (`insert_link`; none but in the chat
@@ -217,13 +358,19 @@ pub struct EditBox {
     top: i32,
     multi_line: bool,
     allow_spaces: bool,
+    /// `set_letters`
+    letters: bool,
+    /// While it draws: where in the text the input method's lies, and the
+    /// clause of it being converted (`begin_composed`).
+    marked: Option<Marked>,
     pub title: Vec<u16>,
     /// `m_x24`: what Done is for
     pub purpose: u32,
     /// The physical keyboard opened this chat line in the HUD.
     pub inline_chat: bool,
-    /// On a touch browser, keep the letter grid for a controller-opened chat.
-    #[cfg(target_arch = "wasm32")]
+    /// On a touch browser or Android, keep the letter grid for a
+    /// controller-opened chat.
+    #[cfg(any(target_arch = "wasm32", target_os = "android"))]
     pub controller_chat: bool,
     /// `m_x18C`: every character drawn as a star (STATION's password
     /// fields; CLIENT never sets it)
@@ -259,10 +406,12 @@ impl Default for EditBox {
             top: 0,
             multi_line: false,
             allow_spaces: true,
+            letters: true,
+            marked: None,
             title: Vec::new(),
             purpose: 0,
             inline_chat: false,
-            #[cfg(target_arch = "wasm32")]
+            #[cfg(any(target_arch = "wasm32", target_os = "android"))]
             controller_chat: false,
             password: false,
             pos: [16, 40],
@@ -315,6 +464,17 @@ impl EditBox {
     /// `SetAllowSpaces` (the character name's editor takes none).
     pub fn set_allow_spaces(&mut self, on: bool) {
         self.allow_spaces = on;
+    }
+
+    /// Whether it takes letters past ASCII (it does unless told not to: a
+    /// character's name, an account's, a server's address).
+    pub fn set_letters(&mut self, on: bool) {
+        self.letters = on;
+    }
+
+    /// Whether it takes them now, for what it is up for.
+    pub fn takes_letters(&self) -> bool {
+        self.letters && !self.password && !PLAIN_PURPOSES.contains(&self.purpose)
     }
 
     /// `GetPos`: the box's top left.
@@ -400,7 +560,7 @@ impl EditBox {
     /// `OnMessage` 295: the focus starts a fresh session.
     pub fn focus(&mut self, now: i64) {
         self.inline_chat = false;
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(any(target_arch = "wasm32", target_os = "android"))]
         {
             self.controller_chat = false;
         }
@@ -419,8 +579,13 @@ impl EditBox {
 
     /// `SetCursor`: clamped to the text; forgets the column. A place inside an
     /// item link is that link's end going right, its start going left.
+    /// Between the halves of a character of two units (none is typed; a text
+    /// from elsewhere may hold one), past it the way the caret goes.
     fn set_cursor(&mut self, pos: isize) -> bool {
         let mut c = pos.clamp(0, self.text.len() as isize) as usize;
+        if self.halves(c) {
+            c = if c < self.cursor { c - 1 } else { c + 1 };
+        }
         if let Some(l) = self.link_round(c) {
             c = if c < self.cursor { l.start } else { l.start + l.len };
         }
@@ -428,6 +593,11 @@ impl EditBox {
         let moved = c != self.cursor;
         self.cursor = c;
         moved
+    }
+
+    /// Whether the two units round `at` are one character's.
+    fn halves(&self, at: usize) -> bool {
+        at > 0 && at < self.text.len() && (0xd800..0xdc00).contains(&self.text[at - 1]) && (0xdc00..0xe000).contains(&self.text[at])
     }
 
     /// `InsertChar`: a space only where spaces are allowed, one short of
@@ -453,11 +623,18 @@ impl EditBox {
         false
     }
 
-    /// Paste: the clipboard's text in at the caret ([`paste_chars`]), each
+    fn chat_input(&self) -> bool {
+        matches!(self.purpose, 0x0B0F_0000 | 0x0B05_1006) // ChatLine or Guild Say
+    }
+
+    /// Paste: the clipboard's text in at the caret, each
     /// character taken as `InsertChar` takes a typed one, so the box's length and
     /// its no-spaces hold. Reports how many went in.
     pub fn paste(&mut self, text: &str, now: i64) -> usize {
-        paste_chars(text, self.multi_line).chars().filter(|&c| self.insert(c as u16, now)).count()
+        let letters = self.takes_letters();
+        let own = if self.chat_input() { chat_typable } else { typable };
+        let text = paste_filtered(text, self.multi_line, |c| own(c) || (letters && letter(c)));
+        text.chars().filter(|&c| self.insert(c as u16, now)).count()
     }
 
     /// What was asked of this box on the screen (`Field`): one cue for it all,
@@ -484,7 +661,8 @@ impl EditBox {
             Self::sound(ok, cues);
         }
         let text = (!self.password).then(|| String::from_utf16_lossy(&self.text));
-        FIELD.with_borrow_mut(|f| f.text = text);
+        let letters = self.takes_letters();
+        FIELD.with_borrow_mut(|f| (f.text, f.letters) = (text, letters));
     }
 
     pub(crate) fn backspace(&mut self, now: i64) -> bool {
@@ -503,13 +681,15 @@ impl EditBox {
                 self.want_x = -1;
                 return true;
             }
-            self.text.remove(self.cursor - 1);
+            let n = if self.cursor > 1 && self.halves(self.cursor - 1) { 2 } else { 1 };
+            self.text.drain(self.cursor - n..self.cursor);
             for o in &mut self.links {
                 if o.start >= self.cursor {
-                    o.start -= 1;
+                    o.start -= n;
                 }
             }
-            self.set_cursor(self.cursor as isize - 1);
+            self.cursor -= n;
+            self.want_x = -1;
             return true;
         }
         false
@@ -523,23 +703,30 @@ impl EditBox {
     /// `OnKeyDown`, in the game's codes: letters, digits and the listed
     /// punctuation type themselves; 8 back, 27/132 cancel, 13 done (a
     /// newline when multi-line), 143 done, 17-20 the caret, 136-139 the soft
-    /// keyboard's cursor, 134 its key, 135 a space, 133 back, 142 shift.
+    /// keyboard's cursor, 134 its key, 135 a space, 133 back, 142 shift; the
+    /// client's own past those, a letter of another language (`typed_keys`).
     pub fn key(&mut self, vui: &Vui, r: &dyn Raster, key: i32, now: i64, cues: &mut Vec<i32>) -> EditUp {
         self.repeat_key = 0;
-        let c = key as u16;
-        if (b'A' as i32..=b'Z' as i32).contains(&key) || (b'a' as i32..=b'z' as i32).contains(&key) || (b'0' as i32..=b'9' as i32).contains(&key) {
-            let ok = self.insert(c, now);
-            Self::sound(ok, cues);
-        }
         match key {
             143 => {
                 cues.push(11);
                 return EditUp::Done(self.purpose);
             }
             4 => return EditUp::Done(self.purpose),
-            32 | 33 | 34 | 35 | 37 | 39 | 40 | 41 | 43 | 44 | 45 | 46 | 47 | 58 | 59 | 61 | 63 | 64 | 95 | 126 => {
-                let ok = self.insert(c, now);
-                Self::sound(ok, cues);
+            LETTER_KEY.. => {
+                if let Some(c) = char::from_u32((key - LETTER_KEY) as u32).filter(|&c| self.takes_letters() && letter(c)) {
+                    let ok = self.insert(c as u16, now);
+                    Self::sound(ok, cues);
+                }
+            }
+            32..=126 => {
+                let c = key as u8 as char;
+                // Outside chat, * stays on the soft keyboard and clipboard only.
+                let allowed = if self.chat_input() { chat_typable(c) } else { c != '*' && typable(c) };
+                if allowed {
+                    let ok = self.insert(c as u16, now);
+                    Self::sound(ok, cues);
+                }
             }
             8 => {
                 let ok = self.backspace(now);
@@ -717,7 +904,7 @@ impl EditBox {
         ([self.pos[0] + 16, self.pos[1] + 16], [420, self.rows * 17 + 8])
     }
 
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(any(target_arch = "wasm32", target_os = "android"))]
     pub fn text_contains(&self, at: [f32; 2]) -> bool {
         let ([left, top], [width, height]) = self.text_rect();
         (left as f32..(left + width) as f32).contains(&at[0]) && (top as f32..(top + height) as f32).contains(&at[1])
@@ -817,9 +1004,12 @@ impl EditBox {
     /// up (or -1 for a glyph the font lacks, '?' too), so the line's width is
     /// kept as it grows, the same lines from the same widths.
     fn wrap_lines(&mut self, vui: &Vui, r: &dyn Raster) {
+        let _keep = lang::keep();
         self.lines.clear();
         let t = &self.text;
         let (mut i, mut start, mut last_space) = (0usize, 0usize, 0usize);
+        // where a text without spaces may break since (`lang::breaks`)
+        let mut letter = 0usize;
         // `string_width(&t[start..i])`, as it grows: the sum, and whether a
         // glyph in it was missing (the whole then -1)
         let (mut width, mut missing) = (0i32, false);
@@ -834,8 +1024,14 @@ impl EditBox {
                 if t[i] == b' ' as u16 {
                     last_space = i;
                 }
+                if i > start && lang::breaks(t[i - 1], t[i]) {
+                    letter = i;
+                }
                 if !missing && width > 388 {
-                    if last_space != 0 {
+                    if letter > start && letter > last_space {
+                        self.lines.push(Line { start, len: letter - start, brk: true });
+                        i = letter;
+                    } else if last_space != 0 {
                         self.lines.push(Line { start, len: last_space + 1 - start, brk: true });
                         i = last_space + 1;
                     } else {
@@ -893,6 +1089,7 @@ impl EditBox {
     }
 
     fn line_up_wrapped(&mut self, vui: &Vui, r: &dyn Raster, now: i64) -> bool {
+        let _keep = lang::keep();
         self.last_input = now;
         let p = self.cursor_line_col().unwrap_or([0, 0]);
         if p[1] == 0 {
@@ -976,8 +1173,65 @@ impl EditBox {
         out
     }
 
+    /// The input method's text put in at the caret, to be drawn as the box's
+    /// own is, wrapped with it and scrolled to; `end_composed` takes it out.
+    /// Nothing is being put together, or the box takes no letters: nothing.
+    fn begin_composed(&mut self) {
+        if !self.takes_letters() || !crate::ime::composing() {
+            return;
+        }
+        let c = crate::ime::composed();
+        let from = self.link_round(self.cursor).map_or(self.cursor, |l| l.start + l.len).min(self.text.len());
+        let n = c.text.len();
+        self.text.splice(from..from, c.text);
+        for l in &mut self.links {
+            if l.start >= from {
+                l.start += n;
+            }
+        }
+        self.marked = Some(Marked { from, to: from + n, clause: c.clause.map(|(a, b)| (from + a, from + b)), cursor: self.cursor });
+        self.cursor = from + c.caret;
+    }
+
+    fn end_composed(&mut self) {
+        let Some(m) = self.marked.take() else { return };
+        self.text.drain(m.from..m.to);
+        for l in &mut self.links {
+            if l.start >= m.to {
+                l.start -= m.to - m.from;
+            }
+        }
+        self.cursor = m.cursor;
+    }
+
+    /// The line under what the input method shows, on the row of the text
+    /// from `from` to `to` drawn at `at`: one pixel, two under the clause
+    /// being converted.
+    fn draw_marked(&self, vui: &Vui, r: &mut dyn Raster, from: usize, to: usize, at: [i32; 2], alpha: f32) {
+        let Some(m) = self.marked else { return };
+        let mut line = |(a, b): (usize, usize), thick: i32| {
+            let (a, b) = (a.max(from), b.min(to));
+            if a < b {
+                let x = at[0] + vui.string_width(r, &self.text[from..a]).max(0);
+                let w = vui.string_width(r, &self.text[a..b]).max(1);
+                let y = at[1] + vui.font_height(r) * 19 / 21;
+                vui.fill_rectangle(r, [[x, y], [x + w - 1, y + thick]], [1.0, 1.0, 1.0, alpha]);
+            }
+        };
+        line((m.from, m.to), 1);
+        if let Some(c) = m.clause {
+            line(c, 2);
+        }
+    }
+
     /// The chat window's last row, using the ordinary edit buffer, caret and links.
-    pub fn draw_inline(&self, vui: &Vui, r: &mut dyn Raster, rect: [i32; 4], channel: &str, now: i64) {
+    pub fn draw_inline(&mut self, vui: &Vui, r: &mut dyn Raster, rect: [i32; 4], channel: &str, now: i64) {
+        self.begin_composed();
+        self.draw_inline_text(vui, r, rect, channel, now);
+        self.end_composed();
+    }
+
+    fn draw_inline_text(&self, vui: &Vui, r: &mut dyn Raster, rect: [i32; 4], channel: &str, now: i64) {
         let [left, top, right, bottom] = rect;
         let label = wide(&format!("{channel}> "));
         let y = top + 1;
@@ -985,6 +1239,8 @@ impl EditBox {
         vui.draw_string_ex(r, &label, left + 3, y, [1.0, 0.85, 0.5, 1.0], true);
         let x = left + 3 + vui.string_width(r, &label);
         let available = (right - x - 4).max(0);
+        // from here on what is typed, measured a piece at a time
+        let _keep = lang::keep();
         // Scroll the single line horizontally as the caret moves or text is pasted.
         let cursor = self.cursor.min(self.text.len());
         let measure = |s: &[u16]| vui.string_width(r, s);
@@ -1009,8 +1265,10 @@ impl EditBox {
             vui.draw_string_ex(r, run, at, y, if link { crate::itemlink::COLOR } else { [1.0; 4] }, true);
             at += vui.string_width(r, run);
         }
+        self.draw_marked(vui, r, start, end, [x, y], 1.0);
+        let caret = x + vui.string_width(r, &self.text[start..cursor]);
+        r.note_caret([caret, y, caret + 1, bottom]);
         if ((now - self.last_input) / 500) & 1 == 0 {
-            let caret = x + vui.string_width(r, &self.text[start..cursor]);
             vui.fill_rectangle(r, [[caret, y + 2], [caret + 1, bottom]], [1.0; 4]);
         }
     }
@@ -1108,6 +1366,7 @@ impl EditBox {
                     if k >= 32 {
                         let c = if k.is_ascii_uppercase() && self.lower() { k + 32 } else { k };
                         let s = [c as u16];
+                        let _keep = lang::keep();
                         r.draw_centered_string([cell[0] + 14, cell[1] + 12], shadow, &s, 0);
                         r.draw_centered_string([cell[0] + 13, cell[1] + 11], text_c, &s, 0);
                     } else {
@@ -1153,7 +1412,10 @@ impl EditBox {
                 vui.draw_string_ex(r, &wide(&s), where_[0] + 276, y, text_c, true);
             }
         }
-        // the text, scrolled to keep the caret's line in view
+        // the text, scrolled to keep the caret's line in view (what is typed:
+        // never translated, its caret measured on a piece of it)
+        let _keep = lang::keep();
+        self.begin_composed();
         self.wrap_lines(vui, r);
         let lc = self.cursor_line_col().unwrap_or([0, 0]);
         let ly = lc[1] as i32;
@@ -1183,6 +1445,7 @@ impl EditBox {
                     r.draw_string([self.pos[0] + 22 + x, y], c, run);
                     x += vui.string_width(r, run).max(0);
                 }
+                self.draw_marked(vui, r, l.start, l.start + l.len, [self.pos[0] + 22, y], text_c[3]);
             }
             if lc[1] == iu {
                 let l = self.line(iu);
@@ -1193,9 +1456,11 @@ impl EditBox {
             }
             y = y - 4 + h;
         }
+        r.note_caret([caret[0], caret[1] - 5, caret[0] + 2, caret[1] + h - 5]);
         if ((now - self.last_input) / 500) & 1 == 0 {
             vui.fill_rectangle(r, [caret, [caret[0] + 2, caret[1] + h - 5]], text_c);
         }
+        self.end_composed();
     }
 }
 
@@ -1319,6 +1584,43 @@ mod tests {
         }
         for c in "|$&<>[]\\^`{}\n\r\t\u{0}\u{7f}\u{e9}\u{4e2d}\u{1f600}".chars() {
             assert!(!typable(c), "{c:?}");
+        }
+    }
+
+    #[test]
+    fn chat_takes_printable_ascii_except_the_formatting_bar() {
+        let (vui, r) = (crate::pointer::testing::vui(), crate::pointer::testing::NullRaster);
+        let input: String = (' '..='~').collect();
+        let expected = wide(&input.replace('|', ""));
+        for purpose in [0x0B0F_0000, 0x0B05_1006] { // ChatLine and Guild Say
+            let mut e = EditBox { purpose, ..Default::default() };
+            e.set_max_length(128);
+            for c in input.chars() {
+                e.key(&vui, &r, c as i32, 0, &mut Vec::new());
+            }
+            assert_eq!(e.text, expected, "typed {purpose:x}");
+            e.clear();
+            assert_eq!(e.paste(&input, 0), expected.len());
+            assert_eq!(e.text, expected, "pasted {purpose:x}");
+            e.clear();
+            e.paste("WTB [shield] <$25> |\r\n\u{1f600}", 0);
+            assert_eq!(e.text, wide("WTB [shield] <$25>  "));
+        }
+    }
+
+    #[test]
+    fn chat_symbols_stay_out_of_other_editors() {
+        let (vui, r) = (crate::pointer::testing::vui(), crate::pointer::testing::NullRaster);
+        let symbols = r"$&*<>[\]^`{|}";
+        for purpose in [0, 0x0B04_0000, 0x0B05_100B] { // default, buddy name, guild MOTD
+            let mut e = EditBox { purpose, ..Default::default() };
+            e.set_max_length(128);
+            for c in symbols.chars() {
+                e.key(&vui, &r, c as i32, 0, &mut Vec::new());
+            }
+            assert!(e.text.is_empty());
+            e.paste(symbols, 0);
+            assert_eq!(e.text, wide("*")); // the soft keyboard already allows it
         }
     }
 
@@ -1757,5 +2059,204 @@ mod tests {
         let mut r = Runs::default();
         e.draw(&vui, &mut r, 1000, &mut cues);
         assert!(r.0.iter().any(|(t, _)| t == "see Rusty Sword!"), "the control: one run");
+    }
+
+    fn typed(e: &mut EditBox, text: &str) -> Vec<i32> {
+        let (vui, r) = (crate::pointer::testing::vui(), crate::pointer::testing::NullRaster);
+        let mut cues = Vec::new();
+        for k in typed_keys(text) {
+            assert_eq!(e.key(&vui, &r, k, 0, &mut cues), EditUp::None);
+        }
+        cues
+    }
+
+    /// One line of each language, as its keyboard or input method gives it.
+    const LINES: [&str; 11] = [
+        "\u{bf}Qu\u{e9} pas\u{f3}, ni\u{f1}o?",
+        "N\u{e3}o, cora\u{e7}\u{e3}o",
+        "\u{c7}a va, c\u{153}ur na\u{ef}f",
+        "Gr\u{fc}\u{df}e, \u{c4}rger",
+        "\u{41f}\u{440}\u{438}\u{432}\u{435}\u{442}, \u{451}\u{436}!",
+        "\u{3053}\u{3093}\u{306b}\u{3061}\u{306f}\u{3001}\u{6f22}\u{5b57}\u{3002}",
+        "\u{c548}\u{b155}\u{d558}\u{c138}\u{c694} \u{314b}\u{314b}",
+        "\u{4f60}\u{597d}\u{ff0c}\u{9a91}\u{58eb}\u{ff01}",
+        "Za\u{17c}\u{f3}\u{142}\u{107} g\u{119}\u{15b}l\u{105} ja\u{17a}\u{144}",
+        "\u{130}yi, \u{131}\u{15f}\u{131}k da\u{11f}\u{131}",
+        "plain English #1?",
+    ];
+
+    /// What is typed in each language is in the box as typed, one place to
+    /// a letter; a name's box, a password's and an account's take none of it
+    /// (the controls), and `|` stays out everywhere.
+    #[test]
+    fn every_language_is_typed_and_a_name_is_not() {
+        for line in LINES {
+            for purpose in [0, 0x0B0F_0000] {
+                let mut e = EditBox::default();
+                e.set_max_length(128);
+                e.purpose = purpose;
+                typed(&mut e, line);
+                assert_eq!(String::from_utf16_lossy(&e.text), line);
+                assert_eq!(e.cursor, line.chars().count());
+                let mut p = EditBox::default();
+                p.set_max_length(128);
+                p.purpose = purpose;
+                p.paste(line, 0);
+                assert_eq!(String::from_utf16_lossy(&p.text), line, "pasted");
+            }
+            let ascii: String = line.chars().filter(|&c| typable(c)).collect();
+            for how in 0..3 {
+                let mut e = EditBox::default();
+                e.set_max_length(128);
+                match how {
+                    0 => e.purpose = 0x0B04_0000,
+                    1 => e.password = true,
+                    _ => e.set_letters(false),
+                }
+                typed(&mut e, line);
+                assert_eq!(String::from_utf16_lossy(&e.text), ascii, "how {how}");
+                e.clear();
+                e.paste(line, 0);
+                assert_eq!(String::from_utf16_lossy(&e.text), ascii, "how {how}, pasted");
+            }
+        }
+        let mut e = EditBox::default();
+        typed(&mut e, "a|\u{7}\u{200f}\u{e001}\u{1f600}\u{3000}b");
+        assert_eq!(String::from_utf16_lossy(&e.text), "a b", "no bar, control, mark of direction, no one's letter or emoji; a wide space is a space");
+        // what typed ASCII always did: '*' is the soft keyboard's outside chat
+        let mut e = EditBox::default();
+        typed(&mut e, "a*b");
+        assert_eq!(String::from_utf16_lossy(&e.text), "ab");
+    }
+
+    /// Text without spaces fills the box's rows after a word with one.
+    #[test]
+    fn chinese_wraps_between_its_letters() {
+        let mut e = EditBox::default();
+        e.set_max_length(128);
+        e.set_text(&wide(&("ab ".to_string() + &"\u{4f60}".repeat(60))));
+        e.wrap_lines(&crate::pointer::testing::vui(), &Seen::default());
+        assert_eq!(e.lines.iter().map(|l| (l.start, l.len)).collect::<Vec<_>>(), [(0, 39), (39, 24)], "not (0, 3) first");
+    }
+
+    /// The box's length counts letters, whatever their alphabet.
+    #[test]
+    fn a_length_is_in_letters() {
+        let mut e = EditBox::default();
+        e.set_max_length(5);
+        let cues = typed(&mut e, "\u{c548}\u{b155}\u{d558}\u{c138}\u{c694}");
+        assert_eq!((String::from_utf16_lossy(&e.text).as_str(), cues), ("\u{c548}\u{b155}\u{d558}\u{c138}", vec![11, 11, 11, 11, 9]));
+    }
+
+    #[test]
+    fn a_letter_in_pieces_is_put_together() {
+        for (pieces, whole) in [
+            ("e\u{301}a\u{303}o\u{308}c\u{327}", "\u{e9}\u{e3}\u{f6}\u{e7}"),
+            ("z\u{307}s\u{301}g\u{306}I\u{307}s\u{327}", "\u{17c}\u{15b}\u{11f}\u{130}\u{15f}"),
+            ("\u{438}\u{306}\u{435}\u{308}", "\u{439}\u{451}"),
+            ("\u{1112}\u{1161}\u{11ab}\u{1100}\u{116e}\u{11a8}\u{110b}\u{1165}", "\u{d55c}\u{ad6d}\u{c5b4}"),
+            ("\u{304b}\u{3099}\u{306f}\u{309a}\u{30a6}\u{3099}", "\u{304c}\u{3071}\u{30f4}"),
+            ("q\u{301}\u{3042}\u{3099}\u{306f}", "q\u{3042}\u{306f}"),
+        ] {
+            let mut e = EditBox::default();
+            typed(&mut e, pieces);
+            assert_eq!(String::from_utf16_lossy(&e.text), whole);
+        }
+    }
+
+    /// The caret and Backspace go by whole characters; one of two units from
+    /// elsewhere goes whole too (a plain unit less would leave half of it).
+    #[test]
+    fn the_caret_goes_by_characters() {
+        let (vui, r) = (crate::pointer::testing::vui(), crate::pointer::testing::NullRaster);
+        let mut cues = Vec::new();
+        let mut e = EditBox::default();
+        e.set_text(&wide("\u{c548}\u{1f600}\u{e9}b"));
+        let mut at = vec![e.cursor];
+        for _ in 0..4 {
+            e.key(&vui, &r, 17, 0, &mut cues);
+            at.push(e.cursor);
+        }
+        assert_eq!(at, [5, 4, 3, 1, 0]);
+        e.key(&vui, &r, 18, 0, &mut cues);
+        e.key(&vui, &r, 18, 0, &mut cues);
+        assert_eq!(e.cursor, 3);
+        e.key(&vui, &r, 8, 0, &mut cues);
+        assert_eq!((String::from_utf16_lossy(&e.text).as_str(), e.cursor), ("\u{c548}\u{e9}b", 1));
+        e.key(&vui, &r, 8, 0, &mut cues);
+        typed(&mut e, "\u{d55c}");
+        assert_eq!((String::from_utf16_lossy(&e.text).as_str(), e.cursor), ("\u{d55c}\u{e9}b", 1));
+    }
+
+    /// What a box draws: its strings, where its caret is said to be, and the
+    /// rectangles it fills. Every letter 10 wide.
+    #[derive(Default)]
+    struct Seen {
+        strings: Vec<String>,
+        caret: Option<[i32; 4]>,
+        fills: Vec<[[i32; 2]; 4]>,
+    }
+
+    impl Raster for Seen {
+        fn blit(&mut self, _: u32, _: u32, _: [i32; 2], _: [i32; 2], _: [i32; 2], _: i32, _: f32) {}
+        fn stretch_blit(&mut self, _: u32, _: u32, _: [i32; 2], _: [i32; 2], _: [i32; 2], _: [i32; 2], _: i32, _: f32) {}
+        fn fill_fan(&mut self, _: [f32; 4], c: [[i32; 2]; 4]) {
+            self.fills.push(c);
+        }
+        fn blit_full(&mut self, _: u32, _: u32, _: [i32; 2], _: i32, _: f32) {}
+        fn draw_string(&mut self, _: [i32; 2], _: [f32; 4], s: &[u16]) {
+            self.strings.push(String::from_utf16_lossy(s));
+        }
+        fn draw_centered_string(&mut self, _: [i32; 2], _: [f32; 4], _: &[u16], _: u32) {}
+        fn string_width(&self, s: &[u16]) -> i32 {
+            s.len() as i32 * 10
+        }
+        fn point_size(&self) -> i32 {
+            21
+        }
+        fn viewport(&self) -> [i32; 4] {
+            [0, 0, 639, 447]
+        }
+        fn set_viewport(&mut self, _: [i32; 4]) {}
+        fn note_caret(&mut self, at: [i32; 4]) {
+            self.caret = Some(at);
+        }
+    }
+
+    /// What the input method shows is drawn at the caret, underlined, its
+    /// clause twice, the caret after it, on either face of the box; the text,
+    /// the caret and the links are as they were after. The controls: a name's
+    /// box draws none of it, and with nothing being put together no line is
+    /// drawn.
+    #[test]
+    fn what_is_being_put_together_is_drawn_and_not_kept() {
+        let vui = crate::pointer::testing::vui();
+        set_pad_only(true);
+        for inline in [true, false] {
+            let mut e = EditBox::default();
+            e.set_max_length(128);
+            e.set_linked(&wide("ab Sword c"), &[TextLink { start: 3, len: 5, list: 0, key: 1 }]);
+            e.cursor = 2;
+            let mut draw = |e: &mut EditBox| {
+                let mut r = Seen::default();
+                // (half a blink on: the caret itself is not among the rectangles)
+                if inline { e.draw_inline(&vui, &mut r, [0, 0, 400, 20], "Say", 500) } else { e.draw(&vui, &mut r, 500, &mut Vec::new()) }
+                r
+            };
+            crate::ime::compose("", None);
+            let plain = draw(&mut e);
+            crate::ime::compose("\u{306b}\u{307b}\u{3093}", Some((3, 9)));
+            let with = draw(&mut e);
+            assert!(with.strings.iter().any(|s| s == "ab\u{306b}\u{307b}\u{3093} "), "{:?}", with.strings);
+            assert!(!plain.strings.iter().any(|s| s.contains('\u{306b}')));
+            assert_eq!(with.fills.len(), plain.fills.len() + 2);
+            let lines = &with.fills[with.fills.len() - 2..];
+            assert_eq!(lines.iter().map(|c| (c[2][0] - c[0][0], c[2][1] - c[0][1])).collect::<Vec<_>>(), [(29, 1), (19, 2)]);
+            assert_eq!(with.caret.unwrap()[0] - plain.caret.unwrap()[0], 30);
+            assert_eq!((String::from_utf16_lossy(&e.text).as_str(), e.cursor, e.links[0].start, e.marked.is_some()), ("ab Sword c", 2, 3, false));
+            e.set_letters(false);
+            assert_eq!(draw(&mut e).fills.len(), plain.fills.len(), "a box that takes no letters");
+            crate::ime::compose("", None);
+        }
     }
 }

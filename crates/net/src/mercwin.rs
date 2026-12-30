@@ -73,6 +73,15 @@ pub const SPELLS_OPEN: u8 = 1;
 pub const SPELLS_SET: u8 = 2;
 pub const SPELLS_CLEAR: u8 = 3;
 pub const SPELLS_DEFAULT: u8 = 4;
+/// The saved spell sets' asks (go-eqoa-server's `mercspellsets.go`): each a
+/// set's name ([`spells_set_ask`]); a rename the old name and the new
+/// ([`spells_rename_ask`]). A set is the character's for the merc's class.
+pub const SPELLS_SAVE: u8 = 5;
+pub const SPELLS_LOAD: u8 = 6;
+pub const SPELLS_DELETE: u8 = 7;
+pub const SPELLS_RENAME: u8 = 8;
+/// The longest name of a set, in characters (printable ASCII, no `|`).
+pub const SET_NAME_MAX: usize = 24;
 
 /// The spell window's slots: a player's ten.
 pub const SLOTS: usize = 10;
@@ -167,6 +176,36 @@ pub struct MercSpells {
     pub spells: Vec<MercSpell>,
     /// the ten slots' spell ids, 0 empty
     pub slots: [u32; SLOTS],
+    /// the player's saved spell sets of the merc's class, after the ten;
+    /// none from a server before them (no Sets to offer)
+    pub sets: Option<SpellSets>,
+}
+
+/// A merc class's saved spell sets: the most kept, and each by name with its
+/// ten.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SpellSets {
+    pub most: u8,
+    pub list: Vec<SpellSet>,
+}
+
+/// A saved set: its name and its ten spell ids (0 empty).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SpellSet {
+    pub name: String,
+    pub slots: [u32; SLOTS],
+}
+
+impl SpellSets {
+    /// The set of the name, any case.
+    pub fn find(&self, name: &str) -> Option<&SpellSet> {
+        self.list.iter().find(|s| s.name.eq_ignore_ascii_case(name))
+    }
+
+    /// No room for a set of a new name.
+    pub fn full(&self) -> bool {
+        self.list.len() >= self.most as usize
+    }
 }
 
 impl MercSpells {
@@ -190,7 +229,28 @@ impl MercSpells {
         for v in &mut s.slots {
             *v = r.u32();
         }
-        (!r.error).then_some(s)
+        if r.error {
+            return None;
+        }
+        // the sets, after the ten: a server before them sends none
+        if r.pos < r.data.len() {
+            let mut sets = SpellSets { most: r.u8(), list: Vec::new() };
+            for _ in 0..r.u8() {
+                if r.error {
+                    break;
+                }
+                let mut set = SpellSet { name: name(&mut r), ..Default::default() };
+                for v in &mut set.slots {
+                    *v = r.u32();
+                }
+                sets.list.push(set);
+            }
+            if r.error {
+                return None;
+            }
+            s.sets = Some(sets);
+        }
+        Some(s)
     }
 
     /// The ten set by the player (else the merc's default).
@@ -232,6 +292,31 @@ pub fn spells_ask(slot: u8, op: u8, at: u8, id: u32) -> Vec<u8> {
     w.data
 }
 
+/// A saved spell set's ask (`SPELLS_SAVE`, `SPELLS_LOAD`, `SPELLS_DELETE`)
+/// of the set of `name`.
+pub fn spells_set_ask(slot: u8, op: u8, name: &str) -> Vec<u8> {
+    let mut w = Writer::op(OP_MERC_SPELLS_ASK);
+    w.u8(slot).u8(op);
+    put_name(&mut w, name);
+    w.data
+}
+
+/// A saved spell set's rename: `from` named `to`.
+pub fn spells_rename_ask(slot: u8, from: &str, to: &str) -> Vec<u8> {
+    let mut w = Writer::op(OP_MERC_SPELLS_ASK);
+    w.u8(slot).u8(SPELLS_RENAME);
+    put_name(&mut w, from);
+    put_name(&mut w, to);
+    w.data
+}
+
+/// A string as the 0x7Exx opcodes carry it: a u8 byte count (cut at 255) and
+/// the bytes.
+fn put_name(w: &mut Writer, s: &str) {
+    let b = &s.as_bytes()[..s.len().min(255)];
+    w.u8(b.len() as u8).bytes(b);
+}
+
 /// Builders of the server's bytes, for this crate's tests and the game's
 /// (`eqoa`'s merc windows).
 #[doc(hidden)]
@@ -266,8 +351,17 @@ pub mod testing {
         w.wide(&a.name).wide(&a.desc).signed(0);
     }
 
-    fn put_name(w: &mut Writer, s: &str) {
-        w.u8(s.len() as u8).bytes(s.as_bytes());
+    /// The sets' part of a spells state, after the ten.
+    pub fn sets_tail(most: u8, sets: &[(&str, [u32; SLOTS])]) -> Vec<u8> {
+        let mut w = Writer::default();
+        w.u8(most).u8(sets.len() as u8);
+        for (n, slots) in sets {
+            put_name(&mut w, n);
+            for &v in slots {
+                w.u32(v);
+            }
+        }
+        w.data
     }
 
     /// A window state's body (past the opcode) of the records given.
@@ -357,6 +451,45 @@ mod tests {
         assert_eq!((s.spells[0].ability.id, s.spells[0].ability.valid, s.spells[0].ability.slot, s.spells[0].use_.as_str()), (950, 1, 3, "hit"));
         assert_eq!((s.spells[1].ability.display_index, s.spells[1].ability.valid, s.spells[1].ability.slot), (1, 0, -1));
         assert!(MercSpells::read(&b[..b.len() - 2]).is_none(), "short");
+        assert!(s.sets.is_none(), "a server before the sets: none");
+    }
+
+    /// The saved sets after the ten (go-eqoa-server's mercspellsets.go): read
+    /// back by name and ten; none sent (an old server), none; a tail cut
+    /// short, the state refused; an empty list, Some with none.
+    #[test]
+    fn the_spells_state_reads_its_sets() {
+        let mut slots = [0; SLOTS];
+        slots[0] = 950;
+        let mut raid = [0; SLOTS];
+        raid[9] = 951;
+        let mut b = spells_body(SET, &[(950, 10, 0)], slots);
+        let old = MercSpells::read(&b).expect("old");
+        b.extend(sets_tail(10, &[("Nukes", slots), ("Raid Night", raid)]));
+        let s = MercSpells::read(&b).expect("read");
+        assert_eq!((s.slots, s.spells.len()), (old.slots, 1), "the ten as before");
+        let sets = s.sets.expect("sets");
+        assert_eq!(sets.most, 10);
+        assert_eq!(sets.list, vec![SpellSet { name: "Nukes".into(), slots }, SpellSet { name: "Raid Night".into(), slots: raid }]);
+        assert_eq!(sets.find("raid night").map(|s| s.slots[9]), Some(951));
+        assert!(!sets.full());
+        assert!(MercSpells::read(&b[..b.len() - 3]).is_none(), "a tail cut short");
+        let mut none = spells_body(0, &[], slots);
+        none.extend(sets_tail(2, &[]));
+        let s = MercSpells::read(&none).expect("no sets");
+        assert_eq!(s.sets, Some(SpellSets { most: 2, list: vec![] }));
+        let full = SpellSets { most: 1, list: vec![SpellSet { name: "a".into(), slots }] };
+        assert!(full.full());
+    }
+
+    /// The sets' asks, as the server reads them: a name (u8 count, bytes);
+    /// a rename two.
+    #[test]
+    fn the_set_asks_are_built() {
+        assert_eq!(spells_set_ask(1, SPELLS_SAVE, "Raid"), vec![0x76, 0x7E, 1, 5, 4, b'R', b'a', b'i', b'd']);
+        assert_eq!(spells_set_ask(2, SPELLS_LOAD, "x"), vec![0x76, 0x7E, 2, 6, 1, b'x']);
+        assert_eq!(spells_set_ask(2, SPELLS_DELETE, "x"), vec![0x76, 0x7E, 2, 7, 1, b'x']);
+        assert_eq!(spells_rename_ask(3, "a", "bc"), vec![0x76, 0x7E, 3, 8, 1, b'a', 2, b'b', b'c']);
     }
 
     /// The asks' bytes, as the server reads them.

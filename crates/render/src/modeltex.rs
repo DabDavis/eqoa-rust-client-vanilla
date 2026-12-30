@@ -3,31 +3,117 @@
 
 use crate::{LayerUniform, Renderer, level_shift, made_safely, packed, packmem};
 use std::collections::{HashMap, VecDeque};
-use std::sync::{Arc, OnceLock, Weak};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, Weak};
 use web_time::Instant;
 
-pub(super) type Upgrade = Arc<OnceLock<Binding>>;
+pub(super) type Upgrade = Arc<Slot>;
+
+/// What a layer is drawn with in place of its own: nothing until a pack's is
+/// in, and from then on whichever part of it (`detail`) was last bound.
+pub(super) struct Slot {
+    bound: Mutex<Option<Arc<Binding>>>,
+    /// The least depth it was drawn at since last looked at, an `f32`'s bits.
+    depth: AtomicU32,
+}
+
+/// Not drawn since: farther than any depth.
+const UNSEEN: u32 = u32::MAX;
+
+impl Slot {
+    fn new() -> Slot {
+        Slot { bound: Mutex::new(None), depth: AtomicU32::new(UNSEEN) }
+    }
+
+    pub fn get(&self) -> Option<Arc<Binding>> {
+        self.bound.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    fn set(&self, b: Binding) {
+        *self.bound.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(b));
+    }
+
+    /// Drawn with all of it `depth` or farther before the camera.
+    pub fn seen(&self, depth: f32) {
+        self.depth.fetch_min(depth.max(0.0).to_bits(), Ordering::Relaxed);
+    }
+
+    fn take_depth(&self) -> Option<f32> {
+        Some(self.depth.swap(UNSEEN, Ordering::Relaxed)).filter(|&d| d != UNSEEN).map(f32::from_bits)
+    }
+}
+
+/// A layer's bind group set for as long as the call: what is bound through a
+/// `Slot` can change, so it is not the model's to lend for a pass's life
+/// (`wgpu::util::RenderEncoder`'s own asks for that).
+pub(super) trait BindLayer {
+    fn bind_layer(&mut self, bg: &wgpu::BindGroup);
+}
+
+impl BindLayer for wgpu::RenderPass<'_> {
+    fn bind_layer(&mut self, bg: &wgpu::BindGroup) {
+        self.set_bind_group(1, bg, &[]);
+    }
+}
+
+impl BindLayer for wgpu::RenderBundleEncoder<'_> {
+    fn bind_layer(&mut self, bg: &wgpu::BindGroup) {
+        self.set_bind_group(1, bg, &[]);
+    }
+}
+
+/// What came of looking at a layer (`Stream::look_at`).
+enum Looked {
+    Done,
+    /// Not drawn since it was last looked at.
+    Unseen,
+    /// Another view's to ask for.
+    Elsewhere,
+    Gone,
+}
+
+/// A model's layer whose pack texture is bound by parts (`detail`).
+struct Watch {
+    layer: Weak<Slot>,
+    uniform: wgpu::Buffer,
+    sampler: usize,
+    lod: f32,
+    id: i32,
+    /// The whole stand-in's key.
+    key: u64,
+    most: u32,
+    reach: f32,
+    opaque: bool,
+    native: Option<(u32, u32)>,
+    /// The part it waits for.
+    asked: Option<u32>,
+}
 
 pub(super) struct Binding {
     pub bg: wgpu::BindGroup,
     pub shift: f32,
     pub alpha: u8,
     pub hold: Option<packmem::Hold>,
+    /// The part of the stand-in it is, where it is bound by parts.
+    pub skip: Option<u32>,
 }
 
 struct Waiter {
-    layer: Weak<OnceLock<Binding>>,
+    layer: Weak<Slot>,
     uniform: wgpu::Buffer,
     sampler: usize,
     /// a layer's level bias, written into its uniform once bound (with the
     /// texture's shift); none for a trim's mask (`trimglow`), whose uniform
     /// is its own
     lod: Option<f32>,
+    skip: Option<u32>,
 }
 
 struct Request {
     native: Option<(u32, u32)>,
     layers: Vec<Waiter>,
+    /// A zone's (`detail`), which looks for it itself.
+    part: bool,
 }
 
 struct Upload {
@@ -46,6 +132,13 @@ pub(super) struct Stream {
     waiting: HashMap<u64, Request>,
     upload: Option<Upload>,
     bind: VecDeque<(u64, Waiter)>,
+    /// The parts that could not be made, and the frame that was found in.
+    refused: HashMap<u64, u64>,
+    /// The models' layers bound by parts: those not looked at yet, and the
+    /// rest, a few a frame from `next`.
+    fresh: Vec<Watch>,
+    watch: Vec<Watch>,
+    next: usize,
 }
 
 impl Stream {
@@ -58,19 +151,52 @@ impl Stream {
     }
 
     pub fn register(&mut self, key: u64, native: Option<(u32, u32)>, uniform: &wgpu::Buffer, sampler: usize, lod: f32) -> Upgrade {
-        let layer = Arc::new(OnceLock::new());
-        let request = self.waiting.entry(key).or_insert_with(|| Request { native, layers: Vec::new() });
-        request.layers.push(Waiter { layer: Arc::downgrade(&layer), uniform: uniform.clone(), sampler, lod: Some(lod) });
+        let layer = Arc::new(Slot::new());
+        let request = self.waiting.entry(key).or_insert_with(|| Request { native, layers: Vec::new(), part: false });
+        request.layers.push(Waiter { layer: Arc::downgrade(&layer), uniform: uniform.clone(), sampler, lod: Some(lod), skip: None });
         layer
     }
 
     /// A trim's mask (`trimglow::Part`) waiting for `key`: bound to it as a
     /// layer is, its uniform left as it is.
     pub fn register_trim(&mut self, key: u64, uniform: &wgpu::Buffer) -> Upgrade {
-        let layer = Arc::new(OnceLock::new());
-        let request = self.waiting.entry(key).or_insert_with(|| Request { native: None, layers: Vec::new() });
-        request.layers.push(Waiter { layer: Arc::downgrade(&layer), uniform: uniform.clone(), sampler: 0, lod: None });
+        let layer = Arc::new(Slot::new());
+        let request = self.waiting.entry(key).or_insert_with(|| Request { native: None, layers: Vec::new(), part: false });
+        request.layers.push(Waiter { layer: Arc::downgrade(&layer), uniform: uniform.clone(), sampler: 0, lod: None, skip: None });
         layer
+    }
+
+    /// A layer whose pack texture is bound by parts, by how near it is drawn
+    /// (`look_over`): texture `id`, whole under `key`, `most` levels of it to
+    /// leave out at most, and a level at a depth of `reach` past its log.
+    #[allow(clippy::too_many_arguments)]
+    pub fn register_parts(&mut self, id: i32, key: u64, (most, reach): (u32, f32), opaque: bool, native: Option<(u32, u32)>, uniform: &wgpu::Buffer, sampler: usize, lod: f32) -> Upgrade {
+        let layer = Arc::new(Slot::new());
+        self.fresh.push(Watch { layer: Arc::downgrade(&layer), uniform: uniform.clone(), sampler, lod, id, key, most, reach, opaque, native, asked: None });
+        layer
+    }
+
+    /// `layer` bound at once to a part that is in.
+    pub fn bind_now(&self, layer: &Upgrade, b: Binding) {
+        layer.set(b);
+    }
+
+    /// A part of a zone's texture asked for under `key` (`detail`): made when
+    /// it comes, bound by whoever asked.
+    pub fn register_part(&mut self, key: u64, native: Option<(u32, u32)>) {
+        self.waiting.entry(key).or_insert_with(|| Request { native, layers: Vec::new(), part: true }).part = true;
+        self.refused.remove(&key);
+    }
+
+    /// The frame `key` was found not to be made in, if it was.
+    pub fn refused(&self, key: u64) -> Option<u64> {
+        self.refused.get(&key).copied()
+    }
+
+    fn refuse(&mut self, key: u64, frame: u64) {
+        if self.waiting.remove(&key).is_some() {
+            self.refused.insert(key, frame);
+        }
     }
 
     pub fn reserved_bytes(&self) -> u64 {
@@ -88,7 +214,7 @@ impl Stream {
     }
 
     fn live_request(&self, key: u64) -> Option<&Request> {
-        self.waiting.get(&key).filter(|r| r.layers.iter().any(|w| w.layer.strong_count() > 0))
+        self.waiting.get(&key).filter(|r| r.part || r.layers.iter().any(|w| w.layer.strong_count() > 0))
     }
 
     pub fn advance(&mut self, renderer: &mut Renderer, device: &wgpu::Device, queue: &wgpu::Queue, pack: Option<&dyn crate::Pack>) {
@@ -108,7 +234,7 @@ impl Stream {
                 }
                 let alpha = renderer.texture_alpha.get(&key).copied().unwrap_or(0);
                 let hold = renderer.pack.touch(key);
-                let _ = layer.set(Binding { bg, shift: *shift, alpha, hold });
+                layer.set(Binding { bg, shift: *shift, alpha, hold, skip: waiter.skip });
                 renderer.upload_budget.record(0, started);
                 continue;
             }
@@ -163,14 +289,14 @@ impl Stream {
                 continue;
             }
             let Some(pixels) = data.filter(|p| p.valid() && (!p.format.compressed() || renderer.bc)) else {
-                self.waiting.remove(&key);
+                self.refuse(key, renderer.pack.frame());
                 continue;
             };
             let started = Instant::now();
             let (w, h, _) = pixels.size();
             let most = (level_shift((w, h), native).max(0.0).floor() as u32).min(pixels.droppable());
-            let Some(k) = renderer.room_for(most, |k| pixels.bytes_without(k)) else {
-                self.waiting.remove(&key);
+            let Some(k) = renderer.room_for(key, most, |k| pixels.bytes_without(k)) else {
+                self.refuse(key, renderer.pack.frame());
                 renderer.upload_budget.record(0, started);
                 continue;
             };
@@ -181,10 +307,85 @@ impl Stream {
                 self.upload = Some(Upload { key, pixels, original_bytes, bytes, texture, mip: 0, row: 0 });
             } else {
                 renderer.ran_out("a texture pack's model replacement");
-                self.waiting.remove(&key);
+                self.refuse(key, renderer.pack.frame());
             }
             renderer.upload_budget.record(0, started);
         }
+    }
+
+    /// The models' layers looked over, a twelfth a frame and each new one the
+    /// frame after it is first drawn: the part its depth wants asked of `src`
+    /// (the library in the view the layer was made in: the others wait for
+    /// theirs), or bound where it is in.
+    pub fn look_over(&mut self, renderer: &mut Renderer, device: &wgpu::Device, queue: &wgpu::Queue, src: &crate::Textures) {
+        let mut watch = std::mem::take(&mut self.watch);
+        let n = watch.len().div_ceil(crate::detail::SWEEP).min(watch.len());
+        for k in 0..n {
+            let i = (self.next + k) % watch.len();
+            self.look_at(&mut watch[i], renderer, device, queue, src);
+        }
+        for mut w in std::mem::take(&mut self.fresh) {
+            match self.look_at(&mut w, renderer, device, queue, src) {
+                Looked::Done => watch.push(w),
+                Looked::Gone => {}
+                Looked::Unseen | Looked::Elsewhere => self.fresh.push(w),
+            }
+        }
+        self.watch = watch;
+    }
+
+    /// On to the next of them; once a frame.
+    pub fn turn(&mut self) {
+        self.next += self.watch.len().div_ceil(crate::detail::SWEEP);
+        if self.next >= self.watch.len() {
+            self.next = 0;
+            self.watch.retain(|w| w.layer.strong_count() > 0);
+        }
+    }
+
+    fn look_at(&mut self, w: &mut Watch, renderer: &mut Renderer, device: &wgpu::Device, queue: &wgpu::Queue, src: &crate::Textures) -> Looked {
+        let Some(layer) = w.layer.upgrade() else { return Looked::Gone };
+        let Some(depth) = layer.take_depth() else { return Looked::Unseen };
+        let bound = layer.get();
+        let have = bound.as_ref().and_then(|b| b.skip);
+        let want = |lead: f32| renderer.skip_for((depth - lead).max(0.0), w.reach, w.most, w.opaque, bound.as_ref().is_some_and(|b| !crate::solid(b.alpha, 1.0)));
+        let near = want(crate::detail::LEAD);
+        let target = match have {
+            Some(h) if near >= h => want(crate::detail::LEAD + crate::detail::SLACK).max(h),
+            _ => near,
+        };
+        if have == Some(target) {
+            w.asked = None;
+            return Looked::Done;
+        }
+        let key = crate::detail::part_key(w.key, target);
+        let waiter = || Waiter { layer: w.layer.clone(), uniform: w.uniform.clone(), sampler: w.sampler, lod: Some(w.lod), skip: Some(target) };
+        if matches!(renderer.textures.get(&key), Some(Some(_))) {
+            renderer.pack.touch(key);
+            if w.asked != Some(target) || !self.bind.iter().any(|(k, x)| *k == key && x.layer.ptr_eq(&w.layer)) {
+                self.bind.push_back((key, waiter()));
+            }
+            w.asked = Some(target);
+            return Looked::Done;
+        }
+        if w.asked == Some(target) && self.waiting.contains_key(&key) {
+            return Looked::Done;
+        }
+        if self.refused(key).is_some_and(|f| renderer.pack.frame() <= f + crate::detail::AGAIN) {
+            return Looked::Done;
+        }
+        if src.key(w.id) != w.key {
+            // its own library's view will ask: seen still
+            layer.seen(depth);
+            return Looked::Elsewhere;
+        }
+        if self.waiting.contains_key(&key) || src.request_part(w.id, key, target) {
+            self.waiting.entry(key).or_insert_with(|| Request { native: w.native, layers: Vec::new(), part: false }).layers.push(waiter());
+            w.asked = Some(target);
+        } else {
+            self.refused.insert(key, renderer.pack.frame());
+        }
+        Looked::Done
     }
 
     /// `key` made (`renderer.textures` has it): its layers bound to it, in

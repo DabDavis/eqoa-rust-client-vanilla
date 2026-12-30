@@ -9,6 +9,8 @@ pub struct StringTable {
     pub rows: usize,
     pub cols: usize,
     cells: Vec<Option<String>>,
+    /// The English of the cells `show` changed, by their place in `cells`.
+    english: std::collections::HashMap<usize, String>,
 }
 
 impl StringTable {
@@ -67,7 +69,7 @@ impl StringTable {
             }
         }
         put(&mut cells, row, cell, &mut cur);
-        Some(StringTable { rows, cols, cells })
+        Some(StringTable { rows, cols, cells, english: Default::default() })
     }
 
     /// `GetString(row, col)`: "(null)" for a cell out of range or missing.
@@ -98,6 +100,28 @@ impl StringTable {
             self.cells.resize(self.rows * self.cols, None);
         }
         self.cells[r * self.cols + col as usize] = Some(s.to_string());
+    }
+
+    /// The cell drawn as `s`, the player's language's (`eqoa`'s `language`),
+    /// what it read kept for `english`. A missing cell stays missing.
+    pub fn show(&mut self, row: i32, col: i32, s: &str) {
+        if row < 1 || col < 0 || row as usize > self.rows || col as usize >= self.cols {
+            return;
+        }
+        let at = (row as usize - 1) * self.cols + col as usize;
+        if let Some(cell) = &mut self.cells[at] {
+            let was = std::mem::replace(cell, s.to_string());
+            self.english.entry(at).or_insert(was);
+        }
+    }
+
+    /// `get`, as it read before `show`: what is compared, sent or kept.
+    pub fn english(&self, row: i32, col: i32) -> &str {
+        let at = (row as usize).wrapping_sub(1).wrapping_mul(self.cols).wrapping_add(col as usize);
+        match self.english.get(&at) {
+            Some(s) if row >= 1 && col >= 0 && (col as usize) < self.cols => s,
+            _ => self.get(row, col),
+        }
     }
 
     /// Every cell's `from` made `to` (the client's own spelling fixes, not
@@ -144,6 +168,21 @@ mod tests {
         t.set(6, 2, "x");
         t.set(0, 0, "x");
         assert_eq!((t.rows, t.cols), (5, 2), "no column made, no row 0");
+    }
+
+    /// A cell shown in a language still answers its English, a missing one
+    /// stays missing, and the others are not touched.
+    #[test]
+    fn a_shown_cell_keeps_its_english() {
+        let mut t = StringTable::parse(b"A\tB\nC\n").unwrap();
+        t.show(1, 1, "x");
+        t.show(1, 1, "y");
+        t.show(2, 1, "z");
+        t.show(9, 0, "z");
+        assert_eq!((t.get(1, 1), t.english(1, 1)), ("y", "B"));
+        assert_eq!((t.get(1, 0), t.english(1, 0), t.english(2, 0)), ("A", "A", "C"));
+        assert_eq!((t.get(2, 1), t.english(2, 1), t.english(9, 0), t.english(0, 1)), ("(null)", "(null)", "(null)", "(null)"));
+        assert_eq!(t.english(2, -1), "(null)");
     }
 
     #[test]

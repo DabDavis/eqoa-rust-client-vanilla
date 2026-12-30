@@ -338,7 +338,7 @@ impl RecipeWnd {
         let Some(rec) = self.list.get(self.sel.max(0) as usize) else { return };
         let mut menu = MiniMenu::fixed(&RECIPE_MENU.map(|(w, m)| (w, m, rec.id)));
         menu.kind = 1;
-        menu.title = rec.name.clone();
+        menu.title = shown(&rec.name);
         menu.list.pos = [170, 100];
         menu.reset_scroll();
         menu.visible = true;
@@ -388,7 +388,7 @@ impl RecipeWnd {
                         // Remove: asks first (1590 with the name, 1591)
                         0xA704_0001 => {
                             let text = match part.find(id) {
-                                Some(i) => printf16(&word(vui, 1590), &[Arg::S(&part.recipes[i].name)], 256),
+                                Some(i) => printf16(&word(vui, 1590), &[Arg::S(&shown(&part.recipes[i].name))], 256),
                                 None => printf16(&word(vui, 1591), &[], 256),
                             };
                             self.ask(&text, 0xA704_0001u32 as i32, id, now);
@@ -438,6 +438,8 @@ impl RecipeWnd {
 
     /// `OnDrawSelf`, the children over it.
     pub fn draw(&mut self, vui: &Vui, r: &mut dyn Raster, part: &Craft, player: &str, now: i64, cues: &mut Vec<i32>) {
+        // (text the server sent: `lang::sent`)
+        let _sent = lang::sent();
         self.list = part.select(self.skill, self.comp);
         if self.list.is_empty() {
             self.mode = 0;
@@ -460,7 +462,7 @@ impl RecipeWnd {
         let width = self.window.size[0];
         let cols = [35, 305, 345];
         let c0 = UI_COLORS[0];
-        let buf = printf16(&wide("Component: %S"), &[Arg::S(&self.component_name(vui, self.comp))], 256);
+        let buf = printf16(&wide(&lang::fill("Component: {}", &["%S"])), &[Arg::S(&self.component_name(vui, self.comp))], 256);
         self.window.text_box(vui, r, &buf, cols[0], 0, width - 60, 1, c0, 2);
         self.window.text_box(vui, r, &word(vui, 509), cols[0], 1, cols[1] - cols[0], 1, c0, 0);
         if self.sort == 1 {
@@ -502,7 +504,7 @@ impl RecipeWnd {
             }
             let c = UI_COLORS[hl as usize];
             self.hits.push(rows_rect(&self.window, vui, r, cols[0], row, width - 55 - cols[0] + 22, 1), i);
-            self.window.text_box(vui, r, &rec.name, cols[0], row, cols[1] - cols[0], 1, c, 2);
+            self.window.text_box(vui, r, &shown(&rec.name), cols[0], row, cols[1] - cols[0], 1, c, 2);
             self.window.text_box(vui, r, &wide(&rec.level.to_string()), cols[1], row, cols[2] - cols[1], 1, c, 0);
             self.window.text_box(vui, r, &Self::difficulty(vui, rec.difficulty), cols[2], row, 110, 1, c, 2);
             i += 1;
@@ -576,18 +578,25 @@ impl RecipeWnd {
     }
 }
 
+/// What the server calls a thing (or says of it), as it is drawn: in the
+/// player's language.
+fn shown(s: &[u16]) -> Vec<u16> {
+    if lang::on() { wide(&lang::server(&String::from_utf16_lossy(s))) } else { s.to_vec() }
+}
+
 /// `VIInfoText::DescribeRecipe`: the product (and its count), the
 /// ingredients (a count of 0 left out), the reagents (equipped ones marked),
 /// the product's level and rarity, its stats, the text.
 pub fn describe_recipe(vui: &Vui, part: &Craft) -> Vec<u16> {
     let d = &part.detail;
     let w = |id: i32| word(vui, id);
-    let mut s = if d.count == 1 { printf16(&wide("%S\n"), &[Arg::S(&d.name)], 4096) } else { printf16(&wide("%S (%d)\n"), &[Arg::S(&d.name), Arg::D(d.count as i64)], 4096) };
+    let name = shown(&d.name);
+    let mut s = if d.count == 1 { printf16(&wide("%S\n"), &[Arg::S(&name)], 4096) } else { printf16(&wide("%S (%d)\n"), &[Arg::S(&name), Arg::D(d.count as i64)], 4096) };
     if !d.ingredients.is_empty() {
         s.extend(printf16(&wide("%S:\n"), &[Arg::S(&w(1571))], 512));
         for (name, n) in &d.ingredients {
             if *n != 0 {
-                s.extend(printf16(&wide("  %S (%d)\n"), &[Arg::S(name), Arg::D(*n as i64)], 512));
+                s.extend(printf16(&wide("  %S (%d)\n"), &[Arg::S(&shown(name)), Arg::D(*n as i64)], 512));
             }
         }
     }
@@ -595,9 +604,9 @@ pub fn describe_recipe(vui: &Vui, part: &Craft) -> Vec<u16> {
         s.extend(printf16(&wide("%S:\n"), &[Arg::S(&w(1572))], 512));
         for (name, have) in &d.tools {
             if *have != 0 {
-                s.extend(printf16(&wide("  %S (%S)\n"), &[Arg::S(name), Arg::S(&w(1573))], 512));
+                s.extend(printf16(&wide("  %S (%S)\n"), &[Arg::S(&shown(name)), Arg::S(&w(1573))], 512));
             } else {
-                s.extend(printf16(&wide("  %S\n"), &[Arg::S(name)], 512));
+                s.extend(printf16(&wide("  %S\n"), &[Arg::S(&shown(name))], 512));
             }
         }
     }
@@ -615,7 +624,7 @@ pub fn describe_recipe(vui: &Vui, part: &Craft) -> Vec<u16> {
             }
         }
     }
-    s.extend(d.desc.iter().copied());
+    s.extend(shown(&d.desc));
     // the 1024-character buffer
     s.truncate(1023);
     s
@@ -777,6 +786,8 @@ impl ExperimentWnd {
     /// description, the four combine slots and their names, the legend, the
     /// menu; then the children.
     pub fn draw(&mut self, vui: &Vui, r: &mut dyn Raster, part: &Craft, info: &Info, icon: &dyn Fn(usize) -> i32, now: i64, cues: &mut Vec<i32>) {
+        // (text the server sent: `lang::sent`)
+        let _sent = lang::sent();
         let sel_row = (self.menu.list.sel, self.menu.list.top);
         self.refresh(part, icon);
         (self.menu.list.sel, self.menu.list.top) = sel_row;
@@ -803,7 +814,7 @@ impl ExperimentWnd {
         }
         let width = self.window.size[0];
         for (row, it) in part.combine.iter().enumerate() {
-            self.window.text_box(vui, r, &wide(&it.item.name), 20, row as i32 * 2, width - 40, 1, white, 3);
+            self.window.text_box(vui, r, &wide(&lang::server(&it.item.name)), 20, row as i32 * 2, width - 40, 1, white, 3);
         }
         let legend = |f: &str, id: i32| printf16(&wide(f), &[Arg::S(&word(vui, id))], 1024);
         self.window.text_box(vui, r, &legend("|x%S", 212), 20, 11, width - 40, 1, white, 1);

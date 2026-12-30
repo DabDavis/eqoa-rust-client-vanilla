@@ -75,19 +75,18 @@ pub fn keeps_its_blend(jumps: bool, c: &net::entity::Creature, was: [f32; 3]) ->
 /// `ExtrapolateGround` for a creature (`skel` its skeleton's type, `actor` its
 /// own actor or -1); for one `aloft`, onto the floor only once it has come down
 /// to one (the cast finds a floor at or over its feet), else left at its
-/// height, upright. Whether it was stood on the floor (one not aloft always
-/// is). The cast passes the creature's own actor, as CLIENT's
+/// height, upright. Whether it was stood on a floor (not where the
+/// cast finds none: high over one).
+/// The cast passes the creature's own actor, as CLIENT's
 /// `VIAIExtrapolateFilter` does: a body that is not a character's (a zone's
 /// sled taken for a creature before the decorations' set says it is art) is
 /// never stood on its own top, a step higher each frame.
 pub fn ground<S: Scene<Ee>>(scene: &mut S, actor: i32, skel: i32, aloft: bool, pos: &mut Vect3<Ee>, hpr: &mut Vect3<Ee>) -> bool {
     if !aloft {
-        vi::creature::extrapolate_ground(scene, actor, skel, None, pos, hpr);
-        return true;
+        return vi::creature::extrapolate_ground(scene, actor, skel, None, pos, hpr);
     }
     let (mut p, mut h) = (*pos, *hpr);
-    vi::creature::extrapolate_ground(scene, actor, skel, None, &mut p, &mut h);
-    if pos.y <= p.y {
+    if vi::creature::extrapolate_ground(scene, actor, skel, None, &mut p, &mut h) && pos.y <= p.y {
         (*pos, *hpr) = (p, h);
         true
     } else {
@@ -108,8 +107,7 @@ const GRAVITY: f32 = 19.6;
 #[allow(clippy::too_many_arguments)]
 pub fn extrapolate_move<S: Scene<Ee>>(scene: &mut S, actor: i32, skel: i32, vy: Option<&mut F<Ee>>, vel: &Vect3<Ee>, dt: F<Ee>, pos: &mut Vect3<Ee>, hpr: &mut Vect3<Ee>) -> bool {
     let Some(vy) = vy else {
-        vi::creature::extrapolate_move(scene, actor, skel, None, vel, dt, pos, hpr);
-        return true;
+        return vi::creature::extrapolate_move(scene, actor, skel, None, vel, dt, pos, hpr);
     };
     let g = F::<Ee>::new(GRAVITY);
     pos.x += vel.x * dt;
@@ -125,7 +123,7 @@ pub const LANDING: i32 = 7;
 
 /// The gaits of a body on a floor (`UpdateLocomotion`: stood, walked either
 /// way, ran, turned, stepped aside); not the air's (6), not liquid's (12, 13).
-const FLOOR_GAITS: [u8; 8] = [0, 1, 2, 3, 4, 5, 10, 11];
+pub const FLOOR_GAITS: [u8; 8] = [0, 1, 2, 3, 4, 5, 10, 11];
 
 /// How soon a jumper's fall comes wholly in once the top of its arc is past
 /// (ms): a blend, not a jump cut (`SetAnimation`'s is 250).
@@ -412,6 +410,14 @@ mod tests {
         let (mut p, mut h) = (Vect3::of(x, floor - 0.3, z), Vect3::default());
         ground(&mut world, -1, 0, true, &mut p, &mut h);
         assert_eq!(p.y.bits(), on_floor.y.bits(), "sunk under the floor: stood on it");
+
+        // high over it, past the cast's reach: in the air, and not stood on
+        // anything (it had been taken for landed, its landing played up there)
+        for (up, stood) in [(10.0, false), (0.8, false), (-0.3, true)] {
+            let (mut p, mut h) = (Vect3::of(x, floor + up, z), Vect3::default());
+            assert_eq!(ground(&mut world, -1, 0, true, &mut p, &mut h), stood, "{up} over the floor");
+            assert!(stood || p.y.0 == floor + up, "at its height {up} over the floor");
+        }
 
         // carried across, rising at its speed up, which gravity slows: at 2.94 up
         // (its update's) it tops out 0.22 over where it was, 0.15 s on

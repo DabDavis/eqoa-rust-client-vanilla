@@ -52,7 +52,7 @@ pub fn info_lines(c: &CharRecord, word: &dyn Fn(i32) -> Vec<u16>, race_name: &dy
     level.extend(wide(&format!(" {}", c.level as u32)));
     let mut out = vec![level];
     if let Some(info) = &c.info {
-        out.push(wide(&format!("{} CM{}", info.cms, if info.cms == 1 { "" } else { "s" })));
+        out.push(wide(&lang::fill(if info.cms == 1 { "{} CM" } else { "{} CMs" }, &[&info.cms.to_string()])));
         out.push(if info.race_name.is_empty() { race_name(info.race as i32) } else { wide(&info.race_name) });
     }
     // a class the game does not have, by the server's word for this name (`classlabel`)
@@ -91,7 +91,7 @@ pub fn fallen_lines(h: &net::hardcore::Char, counts: bool) -> Vec<String> {
         out.push(format!("Slain by {}", f.killer));
     }
     if !f.place.is_empty() {
-        out.push(format!("In {}", f.place));
+        out.push(lang::fill("In {}", &[&f.place]));
     }
     out
 }
@@ -542,7 +542,7 @@ impl CharSelect {
                         t.extend(std::iter::repeat_n(b'.' as u16, (self.dots + 1) as usize));
                         vui.blit_bar3(r, &t, colour, pen, l, m, rr, 320, 0, 1.0, 1, true);
                     } else {
-                        vui.blit_bar3(r, &wide(&c.name), colour, pen, l, m, rr, 320, 0, 1.0, 1, true);
+                        lang::plain(|| vui.blit_bar3(r, &wide(&c.name), colour, pen, l, m, rr, 320, 0, 1.0, 1, true));
                     }
                 }
                 None => vui.blit_bar3(r, &word(219), if slot == self.sel { yellow } else { grey }, pen, l, m, rr, 320, 0, 1.0, 1, true),
@@ -652,7 +652,7 @@ impl CharSelect {
                 st.cam.set_def_orbit_pitch_angle(f(p));
                 st.cam.set_orbit_distance(f(d));
             }
-            st.cam.orbit_right(F::new(0.3));
+            st.orbit(0.3);
             st.process(cx.now);
             // the cape its record wears now (the server's list of them comes
             // after the characters', `cape`)
@@ -739,6 +739,19 @@ impl CharSelect {
                 }
             }
             None => {}
+        }
+    }
+
+    /// A frame of the display's between two of the game's: the 3D alone moved
+    /// on (`Stage::between`, the character's animation and the particles by
+    /// the clock), under the windows the last of the game's frames drew.
+    pub fn between(&mut self, lib: &esf::Library, g: &crate::play::Gpu, st: &mut Stage, now: i64) {
+        if self.child == Some(Child::Cust) {
+            self.cust.between(lib, g, st, now);
+        } else if self.shown
+            && let Some(f) = self.figure.as_mut()
+        {
+            f.between(lib, g, st, now);
         }
     }
 

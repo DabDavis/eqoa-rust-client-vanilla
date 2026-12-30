@@ -23,6 +23,8 @@ const FIXTURE_SPELLS: [(&str, i64, i64, i64, i64, i64, i64, i64); 8] = [
 mod pc_window_test;
 #[path = "resized_hud_test.rs"]
 mod resized_hud_test;
+#[path = "language_shots_test.rs"]
+mod language_shots_test;
 #[path = "bag_view_test.rs"]
 mod bag_view_test;
 
@@ -73,6 +75,16 @@ pub(super) fn fixture_play() -> Play {
     p.add_chat("Offline fixture: mixed-class spell examples, not a player loadout.".into(), [1.0; 4]);
     p.add_chat("Friend: Ready for adventure?".into(), [1.0; 4]);
     p
+}
+
+/// Whether the disc `fixture_play`'s tables come from is here: a build
+/// machine has none, and a test that is not its own shot then skips.
+pub(super) fn has_disc() -> bool {
+    let here = crate::disc(None).is_ok();
+    if !here {
+        eprintln!("SKIP: no disc (EQOA_ISO)");
+    }
+    here
 }
 
 pub(super) fn offline_assets() -> (esf::Library, crate::viewer::Source, std::path::PathBuf) {
@@ -164,6 +176,35 @@ fn offline_pc_and_controller_hud_png() {
     }
 }
 
+/// The chat box with LFG's tab beside Main, unread and shown, and detached, in
+/// both interfaces.
+#[test]
+#[ignore = "manual offline GPU fixture: requires local disc and output directory"]
+fn offline_lfg_tab_png() {
+    let (mut lib, src, output) = offline_assets();
+    let script = crate::viewer::Script { ms: 1000, controls: Default::default() };
+    for (pc, shown, detached, name) in [(false, 0, false, "lfg-controller-main"), (false, 4, false, "lfg-controller"), (true, 0, false, "lfg-pc-main"), (true, 4, false, "lfg-pc"), (true, 0, true, "lfg-pc-detached"), (true, 4, false, "lfg-pc-narrow"), (true, 0, true, "lfg-pc-detached-narrow")] {
+        crate::settings::testing::reset(false);
+        crate::settings::set_ui_mode(pc).unwrap();
+        crate::settings::set_client(crate::settings::ClientOptions { chat_always: true, ..crate::settings::client() });
+        if detached { crate::settings::set_chat_detached(4, true).unwrap(); }
+        if name.ends_with("narrow") {
+            for t in [0, 4] { crate::settings::keep_chat_pane_size(t, 50, 5); }
+            crate::settings::set_chat_tab_name(4, "Grouping").unwrap();
+        }
+        let mut p = fixture_play();
+        // a box with its tab chosen, which the first frame keeps
+        let opts = crate::settings::client();
+        let mut chat = crate::chat::WndChat::new();
+        chat.set_tabs(opts.chat_tabs, opts.chat_tab_names);
+        chat.show_tab(shown);
+        p.wnd_chat = Some(chat);
+        p.add_chat("Friend tells LFG: Cleric and tank for Guk, level 30".into(), crate::chat::LFG_COLOR);
+        crate::viewer::shot_with(&mut lib, &src, None, Some(script), (960, 720), output.join(format!("{name}.png")).to_str().unwrap(), Some(p)).expect("LFG tab capture");
+    }
+    crate::settings::testing::reset(false);
+}
+
 #[test]
 #[ignore = "offline touch editor visual check with a local disc and output directory"]
 fn offline_touch_layout_editor_png() {
@@ -174,6 +215,116 @@ fn offline_touch_layout_editor_png() {
         let script = crate::viewer::Script { ms: 512, controls: Default::default() };
         crate::viewer::shot_with(&mut lib, &src, None, Some(script), size, output.join(name).to_str().unwrap(), Some(fixture_play())).expect("touch editor capture");
         crate::touch::set_editing(false);
+    }
+}
+
+/// The focus's power bar over a target box, and the Mercenary menu's overview
+/// and Stats page (Heirloom petitions 4661 and 4694).
+#[test]
+#[ignore = "manual offline GPU fixture: requires local disc and output directory"]
+fn offline_focus_power_and_merc_stats_png() {
+    let (mut lib, src, output) = offline_assets();
+    let script = crate::viewer::Script { ms: 1000, controls: Default::default() };
+    crate::settings::testing::reset(false);
+    let mut fields = vec![
+        net::mercmenu::Field { id: 1, label: "Stance".into(), value: "Assist".into(), options: vec!["Assist".into()], ..Default::default() },
+        net::mercmenu::Field { id: 2, label: "Movement".into(), value: "Follow".into(), options: vec!["Follow".into()], ..Default::default() },
+        net::mercmenu::Field { id: 3, label: "Mode".into(), value: "Area of effect".into(), options: vec!["Area of effect".into()], ..Default::default() },
+    ];
+    for (i, (label, value)) in [("Health", "13281 / 13281"), ("Power", "6992 / 6992"), ("Armor", "1893"), ("Strength", "400"), ("Stamina", "400"),
+        ("Agility", "311"), ("Dexterity", "288"), ("Wisdom", "250"), ("Intelligence", "400"), ("Charisma", "120"), ("Poison resist", "140"),
+        ("Disease resist", "140"), ("Fire resist", "165"), ("Cold resist", "140"), ("Lightning resist", "140"), ("Arcane resist", "245")].into_iter().enumerate()
+    {
+        fields.push(net::mercmenu::Field { id: 20 + i as u8, page: 2, label: label.into(), value: value.into(), ..Default::default() });
+    }
+    let menu = net::mercmenu::Menu { slot: 1, present: true, name: "Kardi".into(), class: "Cleric".into(), race: "Human".into(), status: "Active".into(), level: 60, fields, ..Default::default() };
+    for (name, page) in [("offline-focus-power.png", None), ("offline-merc-menu.png", Some(0)), ("offline-merc-stats.png", Some(2))] {
+        let mut p = fixture_play();
+        p.session.power_bars.push((0x200, 178));
+        p.focus = Some(crate::focus::Focus { id: 0x200, name: "Training Dummy".into(), con: None });
+        if let Some(page) = page {
+            p.session.merc_menu = true;
+            p.open_native_mercenary();
+            p.merc.native.page = page;
+            p.merc.native_data = Some(menu.clone());
+        }
+        let path = output.join(name);
+        crate::viewer::shot_with(&mut lib, &src, None, Some(script), (1280, 960), path.to_str().unwrap(), Some(p)).expect("offline HUD capture");
+    }
+}
+
+/// The quick chat's macro window (`macrolines`), a good macro, one with a bad
+/// line and an empty one, and the kind window its row is on.
+#[test]
+#[ignore = "manual offline GPU fixture: requires local disc and output directory"]
+fn offline_macro_window_png() {
+    let (mut lib, src, output) = offline_assets();
+    let script = crate::viewer::Script { ms: 1500, controls: Default::default() };
+    for (name, pc, text) in [
+        ("macro-window.png", true, Some("/icon 2\n/assist\n/cast a1\n/wait 2\n/cast b3\n/g Nuking %4!")),
+        ("macro-edit-controller.png", false, Some("/assist\n/cast a1")),
+        ("macro-edit-keyboard.png", true, Some("/assist\n/cast a1")),
+        ("macro-bar-controller.png", false, None),
+        ("macro-bar-pc.png", true, None),
+        ("macro-window-bad.png", false, Some("/target a very long name that goes past the end of the window's own row\n/autocast on")),
+        ("macro-window-empty.png", true, Some("")),
+        ("macro-kind.png", true, None),
+        ("command-lfg.png", true, None),
+    ] {
+        crate::settings::testing::reset(false);
+        crate::settings::set_ui_mode(pc).unwrap();
+        let mut p = fixture_play();
+        p.loading = Default::default();
+        if name.contains("bar") {
+            // on the second gem, its spell let go
+            for a in p.abilities.values_mut().filter(|a| (0..14).contains(&a.slot)) {
+                a.slot = -1;
+            }
+            p.macro_gems.character(p.player.server_id, &p.dump.player.name);
+            for n in 0..crate::macroicon::COUNT {
+                let gem = crate::macrogems::Gem { name: crate::ui::wide("Nuke"), line: crate::ui::wide(&format!("/icon {n}\n/assist\n/cast a1")) };
+                p.macro_gems.on.insert(n as i64, gem);
+            }
+            p.hud_menus.menus[0].sel = 1;
+        } else {
+            p.mode = 30;
+            p.keyboard = pc;
+            crate::editbox::keyboard_pressed();
+            if !name.contains("command") { p.quick.testing_macro(text, name.contains("edit")); }
+            if name.contains("command") {
+                p.quick.testing_command(34);
+            }
+        }
+        let path = output.join(name);
+        crate::viewer::shot_with(&mut lib, &src, None, Some(script), (1280, 960), path.to_str().unwrap(), Some(p)).expect("offline HUD capture");
+    }
+}
+
+/// A vampire's blood beside the buffs (Heirloom petition 4730), on both UIs:
+/// 12 with two buffs, 0 alone, and no icon without Feed (the control).
+#[test]
+#[ignore = "manual offline GPU fixture: requires local disc and output directory"]
+fn offline_blood_count_png() {
+    let (mut lib, src, output) = offline_assets();
+    let script = crate::viewer::Script { ms: 1000, controls: Default::default() };
+    for (name, pc, feed, blood, buffs) in [("offline-blood-12.png", true, true, 12, 2), ("offline-blood-0.png", false, true, 0, 0), ("offline-blood-none.png", true, false, 12, 2)] {
+        crate::settings::testing::reset(false);
+        crate::settings::set_ui_mode(pc).unwrap();
+        let mut p = fixture_play();
+        p.session.buffs_offer = true;
+        p.session.agree_buffs(true);
+        for i in 0..buffs {
+            let (name, _, icon, ..) = FIXTURE_SPELLS[i];
+            p.session.buffs.push(net::buffs::Line { whose: net::buffs::ON_PLAYER, removable: true, id: 1 + i as u32, icon: icon as u32, left_ms: net::buffs::NO_END, name: name.into(), stacks: 0 });
+        }
+        if feed {
+            p.abilities.insert(900, net::dump::Ability { id: 900, display_index: 90, valid: 1, slot: -1, name: "Feed".into(), ..Default::default() });
+        }
+        if blood > 0 {
+            p.dump.inventory.items.push(net::dump::NetItem { quantity: blood, equip_slot: -1, quick_slot: -1, item: net::dump::Item { name: "Unit of Blood".into(), ..Default::default() }, ..Default::default() });
+        }
+        let path = output.join(name);
+        crate::viewer::shot_with(&mut lib, &src, None, Some(script), (1280, 960), path.to_str().unwrap(), Some(p)).expect("offline HUD capture");
     }
 }
 

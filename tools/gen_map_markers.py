@@ -22,8 +22,8 @@ tooltip:
     towns its coach runs to (EQOA-Data's Map/coach_map.json, in those names; a
     town only named as a destination runs to the towns naming it); and the
     routes as lines, each pair of towns the coach map joins once, both ends in
-    one world (a coach's place, else the town's: Kerplunk Outpost has no
-    coachman; Oggok's routes, out of Rathe into Tunaria, left out).
+    one world (a coach's place, else the town's; Oggok's routes, out of Rathe
+    into Tunaria, left out).
   - The towns: EQOA-Data's Map/zones.json towns, each in its world: Tunaria's
     where coachtowns.go's coachTowns puts it (the same points by its fit, in
     the names its coach menus use), Odus's by the camps' fit below, Oggok in
@@ -37,12 +37,19 @@ Every camp's levels are its creatures' on the server (the database's npc_level):
 the lowest and highest of the names gen_camp_teles.py gives it (camps.go's
 campNotes, mapcamps.go's Creatures) within its reach (CREATURE_REACH of its
 anchor; a FAQ, census or hand-placed camp's own centre and reach; a camp the
-FAQ re-levelled, its kinds in the FAQ's box; a lone boss above them all left
-out), never the
+FAQ re-levelled, its kinds in the FAQ's box; a lone boss above them all and a
+lone weakling far under them left out), never the
 guide's own range (Live petition 5675: the guide's siloths 45-50, the Salt
 Mine's 39-41). Only a camp none of whose creatures stand there keeps the
 guide's (said). --check-db <another shard's eqoa.db> says every camp whose
 levels differ there.
+
+Every camp's zone (place) is the one the game itself names there (its start
+menu's: the zone of the grid cell the camp stands in, crates/eqoa/src/zones.rs,
+in WORDS.TXT's words as the client spells them), never EQOA-Data's label for
+it: 56 of the 455 camps were filed under a neighbour's (Live petition 7910:
+Sunnyvale, in Jared's Blight by Darvar Manor, under Alseop's Wall). A zone's
+name inside a camp's, spelled otherwise there, is spelled as the game does.
 
 Where the rare creatures stand: EQOA-Data's map points laid over the game by a
 fit of the camps' own points to where the camps are (Tunaria and Odus each
@@ -50,7 +57,8 @@ their own, printed with how close they come).
 
     python3 -E -s tools/gen_map_markers.py --server ../go-eqoa-server \\
         --eqoa-data ../external/EQOA-Data --db <a copy of go-eqoa-server's eqoa.db> \\
-        [--check-db <the other shard's>] [--out crates/eqoa/src/map/markers_data.rs]
+        [--check-db <the other shard's>] [--words <the disc's DATA/WORDS.TXT>] \\
+        [--out crates/eqoa/src/map/markers_data.rs]
 
 The database is read only, for the camps' levels and the coachmen's spawns (npcs). Without --out it
 prints what it would write.
@@ -58,6 +66,7 @@ prints what it would write.
 
 import argparse
 import collections
+import difflib
 import importlib.util
 import json
 import math
@@ -66,9 +75,21 @@ import re
 import sqlite3
 import sys
 
+# How far under every other creature of a camp a single one stands to be no part of the camp's levels.
+LONE_GAP = 4
+# The name players know a camp by, by its key: QuestMasters' camp guide has the Undead Village as "Sunnyvale Village"
+# (Live petition 7910).
+KNOWN_AS = {"undeadvillage": "Sunnyvale (Undead Village)"}
+# Creatures of a camp its list on the server leaves out, for its levels.
+ALSO_THERE = {"undeadvillage": ["enraged villager", "village guard", "village pet", "raised pet", "undead banker", "undead shopkeeper",
+                                "Mari Hesper", "Jonathan Hesper", "Kieran Douglas", "Tristan Daren", "Jake Jenkins"]}
 # How far from a camp a rare creature counts as the camp's, in game units, by
 # world: Tunaria's fit comes within a few units, Odus's within a few hundred.
 RARE_REACH = {0: 700.0, 2: 1500.0}
+# A rare creature EQOA-Data's map marks near camps it never spawned at, and those
+# camps' keys: Quintashi spawned in his lair, at none of these three (Live
+# petitions 5738-5740, jibrish 2026-11-30).
+NOT_RARE = {"Quintashi": {"kerranabyssmalseasouth", "hamadryadsabyssmalsea", "kerranpriestsabyssmalsea"}}
 # The notable drops listed: the items of the camp's table at its levels
 # (within this many of its range), the highest first.
 DROPS = 4
@@ -79,11 +100,12 @@ def map_world(mx, my):
     return 2 if mx < 3700 and my > 7400 else 0
 
 
-# Coachmen coachtowns.go names no town for: Coachman Dilga stands in Oggok (the
-# map's own area name there), Rathe's only coach, which go-eqoa-server's coach
+# Coachmen coachtowns.go's list names no town for: Coachman Dilga stands in Oggok
+# (the map's own area name there), Rathe's only coach, which go-eqoa-server's coach
 # menus leave out as no route of theirs leaves Rathe; EQOA-Data's coach map has
-# Oggok's.
-EXTRA_TOWNS = {"Coachman Dilga": "Oggok"}
+# Oggok's. Coachman Saca is Kerplunk Outpost's, as go-eqoa-server names them by
+# where they stand (its TownAt; Live 7056: the outpost had no coach on the map).
+EXTRA_TOWNS = {"Coachman Dilga": "Oggok", "Coachman Saca": "Kerplunk Outpost"}
 
 # Towns not where EQOA-Data's sheet puts them: at this coachman's spawn.
 TOWN_AT_COACH = {"Oggok": "Coachman Dilga"}
@@ -186,6 +208,11 @@ def server_levels(rows, names, world, inside):
     top = max(mine, key=lambda r: r[4])
     if len(mine) >= 4 and sum(1 for r in mine if r[1] == top[1]) == 1 and all(r[4] < top[4] for r in mine if r is not top):
         mine = [r for r in mine if r is not top]
+    # nor is a lone weakling's: one spawn LONE_GAP or more levels under every other, with three or more others (the
+    # one raised villager of level 20 among Sunnyvale's 24-34, the one pirate of 14 among Klick's 31-34)
+    low = min(mine, key=lambda r: r[4])
+    if len(mine) >= 4 and all(r[4] >= low[4] + LONE_GAP for r in mine if r is not low):
+        mine = [r for r in mine if r is not low]
     lv = [r[4] for r in mine]
     return min(lv), max(lv), len(lv)
 
@@ -216,6 +243,35 @@ def rust_str(s):
     return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
+def game_zones(words_path):
+    """The zone the game names at a place (world, x, z), or None off its grids: ZoneName's cell, a word of WORDS.TXT
+    (a line a word, from 1), the client's spelling of it (spelling.rs's FIXES)."""
+    crate = lambda f: open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "crates", "eqoa", "src", f)).read()
+    src = crate("zones.rs")
+    grids = {int(w): [[int(n) for n in re.findall(r"\d+", row)] for row in re.findall(r"\[([\d, ]+)\]", body)]
+             for w, body in re.findall(r"const ZONES(\d): \[\[u16; \d+\]; \d+\] = \[(.*?)\n\];", src, re.S)}
+    words = open(words_path, encoding="utf-8-sig").read()
+    for was, now in re.findall(r'\("([^"]+)", "([^"]+)"\)', re.search(r"const FIXES:.*?;", crate("spelling.rs"), re.S).group()):
+        words = words.replace(was, now)
+    words = words.splitlines()
+
+    def at(world, x, z):
+        row, col = int(z / 2000) - 1, int(x / 2000) - 1
+        grid = grids.get(world, [])
+        if not (0 <= row < len(grid) and 0 <= col < len(grid[row])) or grid[row][col] == 641:
+            return None
+        return words[grid[row][col] - 1].strip()
+    return at
+
+
+def as_the_game_spells(name, was, zone):
+    """`name` with the zone `was` in it as the game spells it, when the two are all but one name (Abyssmal Sea; the East
+    Plateau's for the West's)."""
+    letters = lambda s: re.sub(r"[^a-z]", "", s.lower())
+    same = difflib.SequenceMatcher(None, letters(was), letters(zone)).ratio() > 0.8
+    return name.replace(was, zone) if same else name
+
+
 def clean_poi(name):
     """A rare creature's name off the map: the parenthesised aside gone."""
     return re.sub(r"\s*\([^)]*\)\s*", " ", name).strip()
@@ -227,6 +283,7 @@ def main():
     ap.add_argument("--eqoa-data", default="../external/EQOA-Data")
     ap.add_argument("--db", required=True)
     ap.add_argument("--check-db", help="another shard's database: says every camp whose creatures' levels differ there")
+    ap.add_argument("--words", default="../claude-eqoa-iso/extracted/DATA/WORDS.TXT", help="the disc's DATA/WORDS.TXT, for the zones' names")
     ap.add_argument("--out")
     ap.add_argument("--camps-only", action="store_true",
                     help="rewrite only the camps (and the header) of the --out file, its coaches, towns and routes kept as they are")
@@ -271,7 +328,7 @@ def main():
     others = []
     for key, c in map_camps(os.path.join(a.server, "internal", "handlers", "mapcamps.go")).items():
         lo, hi = level_range(c["levels"] if key in relevelled else (c["guide"] or c["levels"]))
-        others.append(dict(key=key, name=c["name"], label=c["zone"], world=c["world"], at=(c["x"], c["z"]), map=(c["mx"], c["my"]),
+        others.append(dict(key=key, name=KNOWN_AS.get(key, c["name"]), label=c["zone"], world=c["world"], at=(c["x"], c["z"]), map=(c["mx"], c["my"]),
                            lo=lo, hi=hi, note="", guide=False))
 
     # the map laid over the game by the camps themselves
@@ -295,6 +352,16 @@ def main():
     # badge is over theirs)
     camps = others + camps
 
+    # every camp's zone: the game's own there
+    zone_at = game_zones(a.words)
+    for c in camps:
+        zone = zone_at(c["world"], *c["at"])
+        if zone is None:
+            print(f"zone {c['key']:15} none the game names at {c['at']}: kept {c['label']!r}", file=sys.stderr)
+            continue
+        c["name"] = as_the_game_spells(c["name"], c["label"], zone)
+        c["label"] = zone
+
     # every camp's levels: its creatures' here, the server's (Live petition 5675, 2026-11-27: the guide's siloths were
     # 45-50 on the map, the Salt Mine's 39-41); the guide's or the map's kept only where none of them stand
     named = camp_creatures(os.path.join(a.server, "internal", "handlers", "camps.go"),
@@ -310,7 +377,7 @@ def main():
     other = npc_rows(a.check_db) if a.check_db else None
     for c in camps:
         names, inside = reaches.get(c["key"], (None, None))
-        names = names or named.get(c["key"], [])
+        names = list(names or named.get(c["key"], [])) + ALSO_THERE.get(c["key"], [])
         if inside is None:
             inside = lambda c, x, z: math.hypot(x - c["at"][0], z - c["at"][1]) <= teles.CREATURE_REACH
         here = lambda x, z, c=c, inside=inside: inside(c, x, z)
@@ -342,7 +409,8 @@ def main():
         near = sorted(
             (math.hypot(r[3][0] - c["at"][0], r[3][1] - c["at"][1]), r[0], r[1])
             for r in rares
-            if r[2] == c["world"] and math.hypot(r[3][0] - c["at"][0], r[3][1] - c["at"][1]) <= RARE_REACH[c["world"]]
+            if r[2] == c["world"] and c["key"] not in NOT_RARE.get(r[0], ())
+            and math.hypot(r[3][0] - c["at"][0], r[3][1] - c["at"][1]) <= RARE_REACH[c["world"]]
         )
         c["rare"] = [n + (" (raid)" if kind == "raid-mob" else "") for _, n, kind in near]
         # a rare creature's own drops, where EQOA-Data names it as their source
@@ -387,7 +455,7 @@ def main():
         world, x, z = spawns[man]
         town = served.get(man) or EXTRA_TOWNS.get(man, "")
         if not town:
-            # a coachman the server names no town for (a GM's own, e.g. the Rathe's Coach Rubgar, Saca, the Homelands' coachmen):
+            # a coachman the server names no town for (a GM's own, e.g. the Rathe's Coach Rubgar, the Homelands' coachmen):
             # no route to draw, and the map's coaches there are the game's own
             print(f"coach {man:22} left out: no town, world {world}", file=sys.stderr)
             continue

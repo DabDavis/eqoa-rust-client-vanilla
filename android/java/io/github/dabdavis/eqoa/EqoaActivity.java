@@ -94,9 +94,11 @@ public class EqoaActivity extends NativeActivity {
     static native void nativeTouch(int action, int id, float x, float y);
     static native void nativeKey(int code, int unicode, boolean down, int repeat, boolean soft);
     static native void nativeText(int back, String text);
-    static native void nativePadKey(int device, String label, int code, boolean down);
+    static native void nativePadKey(int device, String label, int code, int scan, boolean down);
     static native void nativePadAxes(int device, String label, float lx, float ly, float rx, float ry, float hatX, float hatY, float lt, float rt);
     static native void nativePadGone(int device);
+    static native void nativeInputDevices(String devices);
+    static native void nativeInputSeen(String what);
     static native void nativeDisc(String path);
     static native void nativeDiscAnswer(boolean yes);
     static native void nativePaused(boolean paused);
@@ -194,6 +196,7 @@ public class EqoaActivity extends NativeActivity {
         nativePaused(false);
         backFromInstallSettings();
         getSystemService(InputManager.class).registerInputDeviceListener(devices, null);
+        noteDevices();
         immersive();
     }
 
@@ -283,11 +286,79 @@ public class EqoaActivity extends NativeActivity {
         return d != null ? d.getName() : "controller";
     }
 
+    /**
+     * A d-pad key Android gave no key code: the kernel's BTN_DPAD_UP to
+     * BTN_DPAD_RIGHT, which a key layout of the controller's that names none
+     * of them hands over as an unknown key (the Switch Pro Controller's d-pad
+     * comes this way from its kernel driver).
+     */
+    private static boolean dpadScan(KeyEvent e) {
+        int scan = e.getScanCode();
+        return e.getKeyCode() == KeyEvent.KEYCODE_UNKNOWN && scan >= 0x220 && scan <= 0x223;
+    }
+
+    /**
+     * The controllers and other pads of buttons connected, each by name, ids,
+     * sources and axes: a bug report says them (android.rs), for a controller
+     * whose input does not arrive as one.
+     */
+    private void noteDevices() {
+        StringBuilder all = new StringBuilder();
+        for (int id : InputDevice.getDeviceIds()) {
+            InputDevice d = InputDevice.getDevice(id);
+            if (d == null || d.isVirtual()) {
+                continue;
+            }
+            int s = d.getSources();
+            boolean pad = (s & InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD
+                    || (s & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK
+                    || (s & InputDevice.SOURCE_DPAD) == InputDevice.SOURCE_DPAD
+                    || (s & InputDevice.SOURCE_MOUSE) == InputDevice.SOURCE_MOUSE;
+            if (!pad) {
+                continue;
+            }
+            all.append(all.length() > 0 ? "; " : "").append(id).append(" \"").append(d.getName()).append("\" ")
+                    .append(String.format("%04x:%04x src %x", d.getVendorId(), d.getProductId(), s));
+            String sep = " axes ";
+            for (InputDevice.MotionRange r : d.getMotionRanges()) {
+                if ((r.getSource() & InputDevice.SOURCE_CLASS_JOYSTICK) != 0) {
+                    all.append(sep).append(MotionEvent.axisToString(r.getAxis()).replace("AXIS_", ""));
+                    sep = ",";
+                }
+            }
+        }
+        nativeInputDevices("Android " + Build.VERSION.RELEASE + ", " + Build.MANUFACTURER + " " + Build.MODEL + ", kernel "
+                + System.getProperty("os.version") + ": " + (all.length() > 0 ? all : "no controller"));
+    }
+
+    /** The d-pad's and the extra axes' last values, so a change is noted once. */
+    private String hatSeen = "";
+
+    /** What a pad's hat (and any axis its layout gave no name) says, noted as it changes. */
+    private void noteHat(MotionEvent e) {
+        StringBuilder v = new StringBuilder();
+        for (int a : new int[] {MotionEvent.AXIS_HAT_X, MotionEvent.AXIS_HAT_Y}) {
+            v.append(' ').append(Math.round(e.getAxisValue(a)));
+        }
+        for (int a = MotionEvent.AXIS_GENERIC_1; a <= MotionEvent.AXIS_GENERIC_4; a++) {
+            float g = e.getAxisValue(a);
+            if (Math.abs(g) > 0.5f) {
+                v.append(" generic").append(a - MotionEvent.AXIS_GENERIC_1 + 1).append('=').append(Math.round(g));
+            }
+        }
+        String now = v.toString();
+        if (!now.equals(hatSeen)) {
+            hatSeen = now;
+            nativeInputSeen(e.getDeviceId() + " hat" + now);
+        }
+    }
+
     @Override
     public boolean dispatchGenericMotionEvent(MotionEvent e) {
         // a controller's sticks, hat and triggers, all of them each time
         if ((e.getSource() & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK && e.getActionMasked() == MotionEvent.ACTION_MOVE) {
             InputDevice d = e.getDevice();
+            noteHat(e);
             // the right stick on Z and RZ, or on RX and RY where there is no RZ
             boolean rz = d == null || d.getMotionRange(MotionEvent.AXIS_RZ, e.getSource()) != null;
             nativePadAxes(e.getDeviceId(), label(d),
@@ -339,10 +410,16 @@ public class EqoaActivity extends NativeActivity {
             return;
         }
         boolean down = e.getAction() == KeyEvent.ACTION_DOWN;
+        boolean arrow = code == KeyEvent.KEYCODE_DPAD_UP || code == KeyEvent.KEYCODE_DPAD_DOWN
+                || code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT;
+        boolean pad = fromPad(e) && (KeyEvent.isGamepadButton(code) || arrow || dpadScan(e));
+        // what a controller's d-pad and buttons send, for a bug report
+        if (down && e.getRepeatCount() == 0 && (pad || arrow || fromPad(e) || KeyEvent.isGamepadButton(code))) {
+            nativeInputSeen(e.getDeviceId() + " key " + code + " scan " + e.getScanCode() + " src " + Integer.toHexString(e.getSource()));
+        }
         // a controller's buttons and d-pad: the controller's state
-        if (fromPad(e) && (KeyEvent.isGamepadButton(code) || code == KeyEvent.KEYCODE_DPAD_UP || code == KeyEvent.KEYCODE_DPAD_DOWN
-                || code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT)) {
-            nativePadKey(e.getDeviceId(), label(e.getDevice()), code, down);
+        if (pad) {
+            nativePadKey(e.getDeviceId(), label(e.getDevice()), code, e.getScanCode(), down);
             return;
         }
         // Back: the game's Escape
@@ -355,14 +432,19 @@ public class EqoaActivity extends NativeActivity {
 
     private final InputManager.InputDeviceListener devices = new InputManager.InputDeviceListener() {
         @Override
-        public void onInputDeviceAdded(int id) {}
+        public void onInputDeviceAdded(int id) {
+            noteDevices();
+        }
 
         @Override
-        public void onInputDeviceChanged(int id) {}
+        public void onInputDeviceChanged(int id) {
+            noteDevices();
+        }
 
         @Override
         public void onInputDeviceRemoved(int id) {
             nativePadGone(id);
+            noteDevices();
         }
     };
 
@@ -543,7 +625,7 @@ public class EqoaActivity extends NativeActivity {
             setenv("EQOA_ISO", open(u));
             picked = u;
         } catch (Exception e) {
-            keptNote = "The disc image chosen last time cannot be used (" + e.getMessage() + ").";
+            keptNote = getString(R.string.disc_kept_bad, e.getMessage());
         }
     }
 
@@ -551,7 +633,7 @@ public class EqoaActivity extends NativeActivity {
     private String open(Uri u) throws Exception {
         ParcelFileDescriptor pfd = getContentResolver().openFileDescriptor(u, "r");
         if (pfd == null) {
-            throw new java.io.FileNotFoundException("it is not there any more");
+            throw new java.io.FileNotFoundException(getString(R.string.disc_gone));
         }
         return "/proc/self/fd/" + pfd.detachFd();
     }
@@ -564,7 +646,7 @@ public class EqoaActivity extends NativeActivity {
         } catch (Exception e) {
             // the name only
         }
-        return "The file chosen";
+        return getString(R.string.disc_file);
     }
 
     /** The game asks for its disc (android::pick_disc); `note` says why it asks again. */
@@ -574,10 +656,10 @@ public class EqoaActivity extends NativeActivity {
             keptNote = null;
             new AlertDialog.Builder(this)
                     .setTitle(TITLE)
-                    .setMessage((why != null ? why + "\n\n" : "") + "Choose your EverQuest Online Adventures: Frontiers disc image (SLUS-20744), an .iso file on this device.")
+                    .setMessage((why != null ? why + "\n\n" : "") + getString(R.string.disc_choose))
                     .setCancelable(false)
-                    .setPositiveButton("Choose", (d, w) -> openPicker())
-                    .setNegativeButton("Quit", (d, w) -> nativeDisc(null))
+                    .setPositiveButton(R.string.choose, (d, w) -> openPicker())
+                    .setNegativeButton(R.string.quit, (d, w) -> nativeDisc(null))
                     .show();
         });
     }
@@ -591,7 +673,7 @@ public class EqoaActivity extends NativeActivity {
         try {
             startActivityForResult(i, PICK_DISC);
         } catch (Exception e) {
-            pickDisc("This device has no file picker (" + e.getMessage() + ").");
+            pickDisc(getString(R.string.no_picker, e.getMessage()));
         }
     }
 
@@ -617,7 +699,7 @@ public class EqoaActivity extends NativeActivity {
             picked = u;
             nativeDisc(path);
         } catch (Exception e) {
-            pickDisc(name(u) + " cannot be opened (" + e.getMessage() + ").");
+            pickDisc(getString(R.string.disc_unopened, name(u), e.getMessage()));
         }
     }
 
@@ -635,8 +717,8 @@ public class EqoaActivity extends NativeActivity {
                 .setTitle(TITLE)
                 .setMessage(line)
                 .setCancelable(false)
-                .setPositiveButton("Play anyway", (d, w) -> nativeDiscAnswer(true))
-                .setNegativeButton("Choose another", (d, w) -> nativeDiscAnswer(false))
+                .setPositiveButton(R.string.play_anyway, (d, w) -> nativeDiscAnswer(true))
+                .setNegativeButton(R.string.choose_another, (d, w) -> nativeDiscAnswer(false))
                 .show());
     }
 
@@ -659,6 +741,14 @@ public class EqoaActivity extends NativeActivity {
     private String installWaiting;
     /** The player was sent to Android's setting for it; asked on the way back (onResume). */
     private boolean installAsked;
+    /**
+     * The installer session of the last Install now (install): an answer for
+     * another is the end of one an earlier Install now left open, which this
+     * one gave up, and says nothing of the update.
+     */
+    private volatile int installSession = -1;
+    /** The newest APK (.github/workflows/dev.yml), for a phone whose installer refuses the game's own. */
+    private static final String NEWEST_APK = "https://github.com/DabDavis/eqoa-rust-client-vanilla/releases/download/dev/eqoa-vanilla-android.apk";
 
     /**
      * Install now (android::install_update): the APK at `path` to Android's
@@ -681,22 +771,22 @@ public class EqoaActivity extends NativeActivity {
         installWaiting = path;
         new AlertDialog.Builder(this)
                 .setTitle(TITLE)
-                .setMessage("To install its update, EQOA needs Android's leave to install apps. This is asked once: on the next screen turn on \"Allow from this source\", then come back to the game.")
+                .setMessage(R.string.install_leave)
                 .setCancelable(false)
-                .setPositiveButton("Open settings", (d, w) -> {
+                .setPositiveButton(R.string.open_settings, (d, w) -> {
                     try {
                         installAsked = true;
                         startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + getPackageName())));
                     } catch (Exception e) {
                         installAsked = false;
                         installWaiting = null;
-                        installFailed("Android's setting cannot be opened (" + e.getMessage() + ").");
+                        installFailed(getString(R.string.settings_unopened, e.getMessage()));
                     }
                 })
-                .setNegativeButton("Not now", (d, w) -> {
+                .setNegativeButton(R.string.not_now, (d, w) -> {
                     installWaiting = null;
                     nativeInstall(INSTALL_DENIED, null);
-                    toast("The update is not installed: the game offers it again later.");
+                    toast(getString(R.string.update_later));
                 })
                 .show();
     }
@@ -716,7 +806,7 @@ public class EqoaActivity extends NativeActivity {
             install(path);
         } else {
             nativeInstall(INSTALL_DENIED, null);
-            toast("EQOA may not install apps, so the update is not installed: the game offers it again later.");
+            notInstalled(getString(R.string.update_refused));
         }
     }
 
@@ -730,6 +820,7 @@ public class EqoaActivity extends NativeActivity {
             try {
                 PackageInstaller pi = getPackageManager().getPackageInstaller();
                 // a session an earlier Install now left open (its screen left with Back)
+                installSession = -1;
                 for (PackageInstaller.SessionInfo old : pi.getMySessions()) {
                     try {
                         pi.abandonSession(old.getSessionId());
@@ -742,6 +833,7 @@ public class EqoaActivity extends NativeActivity {
                 File apk = new File(path);
                 params.setSize(apk.length());
                 int id = pi.createSession(params);
+                installSession = id;
                 try (PackageInstaller.Session session = pi.openSession(id)) {
                     try (InputStream in = new FileInputStream(apk); OutputStream out = session.openWrite("base.apk", 0, apk.length())) {
                         byte[] buf = new byte[256 * 1024];
@@ -767,14 +859,18 @@ public class EqoaActivity extends NativeActivity {
         BroadcastReceiver r = new BroadcastReceiver() {
             @Override
             public void onReceive(Context c, Intent i) {
+                if (i.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, installSession) != installSession) {
+                    return; // an earlier Install now's
+                }
                 int status = i.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE);
+                String why = i.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE);
                 switch (status) {
                     case PackageInstaller.STATUS_PENDING_USER_ACTION: {
                         // Android's own screen: Update, or Cancel
                         @SuppressWarnings("deprecation")
                         Intent confirm = i.getParcelableExtra(Intent.EXTRA_INTENT);
                         if (confirm == null) {
-                            installFailed("Android's installer gave no screen to confirm it on.");
+                            installFailed(getString(R.string.no_confirm));
                             return;
                         }
                         try {
@@ -790,11 +886,18 @@ public class EqoaActivity extends NativeActivity {
                         nativeInstall(INSTALL_DONE, null);
                         break;
                     case PackageInstaller.STATUS_FAILURE_ABORTED:
-                        nativeInstall(INSTALL_CANCELLED, null);
-                        toast("The update is not installed: the game offers it again later.");
+                        // the player's Cancel or Back; or Android's own check of
+                        // the APK stopping it (Play Protect), which used to be
+                        // told as if they had cancelled it
+                        if (why == null || why.contains("User rejected")) {
+                            nativeInstall(INSTALL_CANCELLED, null);
+                            notInstalled(getString(R.string.update_later));
+                        } else {
+                            installFailed(why);
+                        }
                         break;
                     default:
-                        installFailed(i.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE));
+                        installFailed(why);
                         break;
                 }
             }
@@ -808,12 +911,41 @@ public class EqoaActivity extends NativeActivity {
         }
     }
 
-    private void installFailed(String why) {
-        nativeInstall(INSTALL_FAILED, why);
+    /**
+     * What else can stop an update on a Samsung: its Auto Blocker, on from the
+     * start, takes no app from outside the stores, and the installer then
+     * answers as if the player had cancelled (Live 7590). Null on another's.
+     */
+    private String autoBlocker() {
+        return "samsung".equalsIgnoreCase(Build.MANUFACTURER)
+                ? getString(R.string.auto_blocker)
+                : null;
+    }
+
+    /** The update is not installed, by the player's word or, on a Samsung, perhaps not. */
+    private void notInstalled(String what) {
+        String blocker = autoBlocker();
+        if (blocker == null) {
+            toast(what);
+            return;
+        }
         new AlertDialog.Builder(this)
                 .setTitle(TITLE)
-                .setMessage("The update could not be installed" + (why != null ? " (" + why + ")" : "") + ". The game offers it again later; the newest APK is also on the project's release page.")
-                .setPositiveButton("OK", null)
+                .setMessage(what + "\n\n" + blocker)
+                .setPositiveButton(R.string.ok, null)
+                .show();
+    }
+
+    /** Android refused the update: told with its own words, and the way round it, the APK by the browser. */
+    private void installFailed(String why) {
+        nativeInstall(INSTALL_FAILED, why);
+        String blocker = autoBlocker();
+        new AlertDialog.Builder(this)
+                .setTitle(TITLE)
+                .setMessage((why != null ? getString(R.string.update_failed_why, why) : getString(R.string.update_failed)) + (blocker != null ? "\n\n" + blocker : "")
+                        + "\n\n" + getString(R.string.update_browser))
+                .setPositiveButton(R.string.download, (d, w) -> openLink(NEWEST_APK))
+                .setNegativeButton(R.string.later, null)
                 .show();
     }
 

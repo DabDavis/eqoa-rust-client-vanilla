@@ -6,9 +6,9 @@
 //! passed them (its lava, slime, mud and disease left out):
 //!
 //! Only static, near-horizontal triangles whose first layer is alpha blended
-//! can be water. Seven points inside each must each be pure water below and
-//! dry above, at both 0.04 and 0.12 game units. Anything else (another
-//! liquid, a volume's border, a surface under the water or over it) is not.
+//! can be water. At seven points inside each, check for pure water below and
+//! dry air above at 0.04 and 0.12 game units. On a gently rising river the
+//! near check below can reach a little farther on part of the triangle.
 //! Every placement of a model must pass: a texture used again elsewhere
 //! never tags another model.
 //!
@@ -38,6 +38,9 @@ const MIN_UP: f32 = 0.995;
 /// The grade allowed to rise more than the nearest probe distance. Broad
 /// river triangles can span several height steps while staying nearly level.
 const MAX_RIVER_GRADE: f32 = 0.01;
+/// At Mayfly Glade the river mesh rises two height steps across a triangle
+/// and can sit almost that far above the water volume near its high edge.
+const RIVER_GAP: f32 = 2.0 / 32.0;
 /// The points inside a triangle probed, as weights of its corners.
 const SAMPLES: [[f32; 3]; 7] = [
     [1.0 / 3.0; 3],
@@ -80,10 +83,24 @@ fn water_triangle(p: [Vec3; 3], env: &mut impl FnMut(Vec3) -> u32) -> bool {
     if !area2.is_finite() || area2 <= 1e-12 || up2 < area2 * MIN_UP * MIN_UP || (high - low > PROBES[0] && !shallow) {
         return false;
     }
-    SAMPLES.iter().all(|w| {
+    // Allow a dry gap only on a river that rises at least that much. At
+    // least one sample must still touch water at the normal near distance,
+    // so a separate sheet floating above the river cannot qualify.
+    let river = shallow && high - low >= RIVER_GAP;
+    let [near, far] = PROBES;
+    let mut touches_water = false;
+    for w in SAMPLES {
         let at = p[0] * w[0] + p[1] * w[1] + p[2] * w[2];
-        PROBES.iter().all(|&d| env(at - Vec3::Y * d) == WATER && env(at + Vec3::Y * d) == DRY)
-    })
+        match env(at - Vec3::Y * near) {
+            WATER => touches_water = true,
+            DRY if river && env(at - Vec3::Y * RIVER_GAP) == WATER => {}
+            _ => return false,
+        }
+        if env(at + Vec3::Y * near) != DRY || env(at - Vec3::Y * far) != WATER || env(at + Vec3::Y * far) != DRY {
+            return false;
+        }
+    }
+    touches_water
 }
 
 /// The height of the water's top under or round `at` (Character Reflections'
@@ -256,6 +273,24 @@ mod tests {
         assert_eq!(annotate(&mut m, env), 2);
         assert_eq!(m.water_batches, [true], "both triangles draw with the same water shader");
         assert_eq!(m.batches[0].indices, [0, 1, 2, 3, 4, 5]);
+    }
+
+    #[test]
+    fn mayfly_glade_river_mesh_rises_above_the_collision_surface() {
+        // The visible sheet rises two height steps across the river. Near
+        // its high edge the first probe is still in air, even at midstream.
+        let river = [Vec3::ZERO, Vec3::new(125.0, 0.0625, 0.0), Vec3::new(0.0, 0.0625, 58.0)];
+        let volume = |p: Vec3| if p.y < 0.01 - p.x * 0.0001 { WATER } else { DRY };
+        assert!(water_triangle(river, &mut { volume }));
+        assert!(water_triangle([river[0], river[2], river[1]], &mut { volume }));
+
+        // A separate sheet hovering over the whole surface, a larger gap,
+        // a bank and a different liquid just beneath the mesh must all fail.
+        let depth = |p: Vec3| (p.x / 125.0 + p.z / 58.0) * 0.0625 - p.y;
+        assert!(!water_triangle(river, &mut |p| if depth(p) > 0.05 { WATER } else { DRY }));
+        assert!(!water_triangle(river, &mut |p| volume(p + Vec3::Y * 0.02)));
+        assert!(!water_triangle(river, &mut |p| if p.x > 90.0 { DRY } else { volume(p) }));
+        assert!(!water_triangle(river, &mut |p| if p.x > 90.0 && depth(p) < 0.05 && depth(p) > 0.0 { 4 } else { volume(p) }));
     }
 
     #[test]

@@ -2,6 +2,16 @@
   "name": "EverQuest Online Adventures",
   "short_name": "EQOA",
   "description": "EverQuest Online Adventures, from your own Frontiers disc image.",
+  "description_localized": {
+    "es": {
+      "value": "EverQuest Online Adventures, con tu propia imagen de disco de Frontiers.",
+      "lang": "es"
+    },
+    "zh-CN": {
+      "value": "EverQuest Online Adventures，使用你自己的Frontiers光盘镜像。",
+      "lang": "zh-CN"
+    }
+  },
   "start_url": "../../",
   "scope": "../../",
   "display": "fullscreen",

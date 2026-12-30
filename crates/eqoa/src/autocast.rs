@@ -70,16 +70,15 @@
 //! Auto targeting (Extended > Combat > Auto Target, off by default, or
 //! `/autotarget`): with no target, or a dead one, the nearest living creature
 //! that hit the player in the last [`FIGHT_MS`] is targeted, else the nearest
-//! that hit its pet or its group; a player, a pet (a charmed creature is one)
-//! or an NPC that hit none of them never. With Auto Target Swap (Extended >
+//! fighting its pet or group. This uses recent hits and the current enemy
+//! published for each NPC. With Auto Target Swap (Extended >
 //! Combat, off by default; Heirloom petition 3921, the server owner's call of
 //! 2026-12-03), a friendly target (the player, a group member, a merc, a pet,
 //! a merchant or another friendly NPC: no foe's plate) is left too, for the
 //! nearest living creature that hit the player itself lately ([`AutoCast::
 //! swap_target`]); one that hit only the pet or the group does not pull a
-//! healer off the friend it is healing. A server tells a client none of a
-//! creature's target (go-eqoa-server's NPC channels carry 0), so the hits
-//! the client is told of (0x00DB) are what says who fights whom.
+//! healer off the friend it is healing. Servers that omit NPC targets still
+//! provide any hits visible to this client through 0x00DB.
 //!
 //! What is auto is kept for each character (`autocast.opt`, a line a
 //! character, as the quest guide keeps its own), by the ability's id, so it
@@ -177,12 +176,16 @@ pub struct Mate {
     pub effects: Vec<String>,
 }
 
-/// Below `HEAL_PCT` of 255.
-fn mate_low(hp: u8) -> bool {
-    hp > 0 && i32::from(hp) * 100 < HEAL_PCT * 255
+/// Below `pct` of 255.
+fn mate_low(hp: u8, pct: i32) -> bool {
+    hp > 0 && i32::from(hp) * 100 < pct * 255
 }
 /// The same slot is not tried again sooner than this after it was tried.
 pub const RETRY_MS: i64 = 3000;
+/// At a press (the Smart Button, `onehand`) not sooner than this after its
+/// cast is over: enough for the server to refuse it or start its timer, and
+/// no longer, or one with a single attack would wait on nothing.
+pub const PRESS_RETRY_MS: i64 = 1000;
 /// A buff's effect, or a pet, not seen this long after the cast's time: a
 /// miss.
 pub const SEE_MS: i64 = 8000;
@@ -205,6 +208,28 @@ fn has(s: &str, words: &[&str]) -> bool {
     words.iter().any(|w| s.contains(w))
 }
 
+/// Whether the words name a heal. "Health" alone does not: a buff raises it
+/// (Live petition 6384: the wizard's Minor Shielding, "increasing armor class
+/// and maximum health", read "heal" in it, so it was auto as a heal, cast
+/// below half health and never as it ran out; the druid's Woodskin too).
+/// Health given or restored is a heal's: Riverwash's "health to the group",
+/// a pact's "some of your health to the target".
+fn heals(d: &str) -> bool {
+    has(d, &["restores health", "restore health", "health to the group", "health to the target"]) || has(&d.replace("health", " "), &["heal", "increase hitpoints by", "increase hp by", "mend"])
+}
+
+/// Whether ability `a` heals its target and is paid for in the caster's own
+/// health: the necromancer's pacts ("Transfer some of your health to the
+/// target": twice what they heal, on the server) and covenants (three times:
+/// "Target, Increase Hitpoints by 540, Decrease Hitpoints 1620 to Self"), the
+/// Sacrifice of the Combat Masteries. A heal at a friend, so Mouseover
+/// Casting's, and never auto: an auto heal goes to the player for being hurt,
+/// and the price is paid first and can kill.
+pub fn pays_own_health(a: &Ability) -> bool {
+    let d = a.desc.to_lowercase();
+    a.scope == 1 && (has(&d, &["your health to the target", "costs the caster", "heals the target. costs the target"]) || (d.starts_with("target, increase hitpoints by") && d.contains("decrease") && has(&d, &["to self", "self only"])))
+}
+
 /// Whether a "form of" ability is an illusion's form (no kind for auto-cast);
 /// one whose words name only a change kept up, no look, is a buff (Heirloom
 /// petition 3841: the monk's Form of the Master, "Increase STR/DEX/STA/AGI by
@@ -218,11 +243,25 @@ fn an_illusions_form(a: &Ability, d: &str) -> bool {
     d.contains("form of") && (!raises || has(d, &["illusion", "look like", "turns you", "transform"]) || (d.contains("appearance") && !has(d, &["raising your", "raises your"])))
 }
 
+/// A Glamour as the server's records have the line (Live petition 7921: the
+/// enchanter's Glamour: Gnome, "Group member, Gnome form, Faction Change, DEX
+/// 5 to 25, AGI 5 to 25, ... 60min"): a friend's stats raised for an hour,
+/// whatever body comes with it, so a buff kept up like any other. An illusion
+/// stays no kind (`guess`: only a look, wanted when the player wants it), and
+/// so does a Glamour whose words give no length ("CM: Illusion and faction
+/// change.").
+fn glamour(a: &Ability) -> bool {
+    (0..=2).contains(&a.scope) && a.name.to_ascii_lowercase().starts_with("glamour") && length(&a.desc).is_some()
+}
+
 /// Whether the words name a size change ("Grow", "growth"), which is no
 /// kind for auto-cast; a verb's "grows" is not one (Heirloom petition 3824:
-/// the kerran's Claw, "the harder as it grows", could not be made auto).
+/// the kerran's Claw, "the harder as it grows", could not be made auto), nor
+/// a change "growing with your level" (Live petition 8049: the cleric's
+/// Divine Wisdom and Minor Blessing; the Endures, Shadow Tunic), nor a growl
+/// (Growl of Battle).
 fn grows_size(s: &str) -> bool {
-    s.match_indices("grow").any(|(i, _)| !s[i + 4..].starts_with('s'))
+    s.match_indices("grow").any(|(i, _)| !["s", "l", "ing with"].iter().any(|w| s[i + 4..].starts_with(w)))
 }
 
 /// What a self-cast Alchemist recipe puts in the pack. The book gives us
@@ -250,11 +289,21 @@ fn potion_product(a: &Ability) -> Option<String> {
         "severupidus' cocktail of torment" => "severupidus' cocktail",
         _ => {
             // "SELF Summons Acidic Potion", "Summon Acidic Potion X3",
-            // "CM: Creates 1 Major Corrective", "Makes a Frosty Potion."
+            // "CM: Creates 1 Major Corrective", "Creates 3 Minor Tonics."
+            // (Live petition 8092), "Makes a Frosty Potion."
             let line = desc.strip_prefix("ascended (+10%): ").unwrap_or(&desc);
             let line = line.strip_prefix("self ").or_else(|| line.strip_prefix("cm: ")).unwrap_or(line);
-            let product = ["summon ", "summons ", "creates 1 ", "makes a ", "produces a "].iter().find_map(|verb| line.strip_prefix(verb))?;
+            let counted = line.strip_prefix("creates ").and_then(|l| l.split_once(' ')).filter(|(n, _)| n.parse::<u32>().is_ok());
+            let product = match counted {
+                Some((_, made)) => made,
+                None => ["summon ", "summons ", "makes a ", "produces a "].iter().find_map(|verb| line.strip_prefix(verb))?,
+            };
             let product = product.trim_end_matches('.').trim_end_matches(" x3");
+            // several are named together, the pack's record names one
+            let product = match counted {
+                Some((n, _)) if n != "1" => product.strip_suffix('s').unwrap_or(product),
+                _ => product,
+            };
             let product = product.strip_prefix("self ").unwrap_or(product);
             match product.split_ascii_whitespace().last()? {
                 "potion" | "draught" | "tonic" | "corrective" | "restorative" | "cocktail" | "vaccine" | "pill" => product,
@@ -305,13 +354,34 @@ pub fn guess(a: &Ability) -> Option<Kind> {
     if a.scope == 1 && !d.contains("proc") && has(&d, &["slashing attack", "increase hate by"]) {
         return Some(Kind::Attack);
     }
+    if glamour(a) {
+        return Some(Kind::Buff);
+    }
+    // a heal paid in the caster's own health: its price ("Decrease Hitpoints
+    // 1620 to Self") read as a harm, so a covenant was an attack, cast at the
+    // foe
+    if pays_own_health(a) {
+        return Some(Kind::Heal);
+    }
     // a target's damage or heal named outright goes past the words that
     // name no kind (Heirloom petition 4060's sweep: the rogue's Rush,
     // "Target, Pickpocket, Decrease HP via Backstab by 16", Lava Breath,
     // "Target, Decrease Hitpoints by 2000", Bind Wounds, "Target, Increase
     // Hitpoints by 250", Wild Growth's "Increase Hitpoints by 650")
+    // "succor" is the evacuation's word (Succor, Lesser Succor), save in a
+    // group spell that names a change: the bard's Dirge of Succor, "Group, Increase AGI by 50
+    // and Increase AC by 250, 2min", a group buff, read it and was no auto
+    // buff (Live petition 6314)
+    // "track" is a tracking's word, save in a spell that names a change: the
+    // ranger's Tracker's Instinct, "Target, Increase DEX by 25, 5min", and
+    // Tracker's Wisdom, two buffs, read it in their names and were no auto
+    // buffs (Live petition 8188)
     let named_outright = a.scope == 1 && has(&d, &["decrease hitpoints", "decrease hp", "dealing damage", "causing damage", "striking the target", "increase hitpoints by"]);
-    if !named_outright && (has(&d, &["gate", "teleport", "portal", "invis", "conceal", "hide", "illusion", "assume the form", "disguise", "resurrect", "ressurect", "revive", "rez ", "an item", "summon item", "creates", "draught", "charm", "lull", "pacify", "calm", "feign", "camouflage", "levitat", "breath", "shrink", "track", "forage", "bind", "evacuat", "succor", "pickpocket", "raiment", "experience", "familiar", "eye of"]) || grows_size(&d) || an_illusions_form(a, &d)) {
+    // breathing underwater is no kind, a spell merely named for a breath is
+    // what its words say (Heirloom petition 5103: the CM's Night Breath +,
+    // "Gives your attacks a chance to deal additional damage, and raises INT
+    // by 60.", a buff on oneself, could not be made auto)
+    if !named_outright && (has(&d, &["gate", "teleport", "portal", "invis", "conceal", "hide", "illusion", "assume the form", "disguise", "resurrect", "ressurect", "revive", "rez ", "an item", "summon item", "creates", "draught", "charm", "lull", "pacify", "calm", "feign", "camouflage", "levitat", "underwater", "breathe", "conjure's a stone", "shrink", "forage", "bind", "evacuat", "pickpocket", "raiment", "experience", "familiar", "eye of", "mana stone"]) || grows_size(&d) || an_illusions_form(a, &d) || (d.contains("succor") && !(a.scope == 2 && names_a_change(a))) || (d.contains("track") && !names_a_change(a))) {
         return None;
     }
     // a buff on the pet (scope 3: the server lands it on the pet whatever is
@@ -371,13 +441,21 @@ pub fn guess(a: &Ability) -> Option<Kind> {
     // a damage shield worn, kept up: its harm is what it does to those who
     // hit its wearer (Heirloom petition 4485: the CM's Bladecoat +, "A buff
     // that increases your armor. Damages those who strike you.", cast at a
-    // target, was guessed an attack and could not be an auto buff)
-    let shields_wearer = lasting && has(&d, &["damage shield", "who strike you", "who strikes you", "who hit you", "who hits you", "who attack you", "who attacks you", "when you are hit", "when you are struck"]);
+    // target, was guessed an attack and could not be an auto buff), or the
+    // friend it is cast at (Live petition 6142: the magician's Frigid Aura,
+    // "Damages those who strike the target.", started the auto-attack on a
+    // friend's pet with Attack With Abilities on)
+    let shields_wearer = lasting && has(&d, &["damage shield", "who strike you", "who strikes you", "who strike the target", "who hit you", "who hits you", "who attack you", "who attacks you", "when you are hit", "when you are struck"]);
     if a.scope == 1 && harmful && !on_own_hits && !shields_wearer && !(lasting && !has(&d, &["decrease", "drain", "steal", "siphon", "syphon", "curse", "diminish", "resisted by", "target, decrease", "strike", "injur", "debuff", "your enemy", "reducing your target", "reduces your target", "reduces a target", "reducing their", "lowers the target", "striking", "dealing damage", "causing damage"])) {
         return Some(Kind::Attack);
     }
-    let heal = has(&d, &["heal", "increase hitpoints by", "increase hp by", "restores health", "restore health", "mend"]) && !has(&d, &["pet heal"]);
-    let timed = has(&d, &["min", "buff", "30m", "hour"]);
+    let heal = heals(&d) && !has(&d, &["pet heal"]);
+    // its words less "minor" (Heirloom 5007: Minor Healing, "Heals the
+    // target 20 HP per tick for 24 seconds", read "min" in its own name as
+    // minutes and was guessed a buff)
+    // "steadily": the druid's Regenerative Aura, "steadily restores health
+    // over time", ten minutes of it
+    let timed = has(&w, &["min", "buff", "30m", "hour", "steadily"]);
     // a heal the player wears, set off by a hit on it (a damage shield, a
     // defensive proc): a buff, kept up, not cast at half health (petition
     // 5183: the paladin's Fervor, "A damage shield that heals you over time
@@ -408,7 +486,7 @@ pub fn mouseover(a: &Ability) -> bool {
 /// Boons), illusions and glamours, levitation, water breathing, shrink and
 /// grow, movement speed (Spirit of the Wolf), a cure (Antidote, Curative,
 /// Purity), and a "Target, Increase ..." heal or buff a word of `guess`'s
-/// list caught (Bind Wounds, Wild Growth, Forest's Succor, Tracker's Wisdom).
+/// list caught (Bind Wounds, Wild Growth, Forest's Succor).
 /// Never a harm, nor one that acts on a creature (charm, lull, calm, root,
 /// snare, tracking, pickpocketing), on the caster or the group whoever is
 /// targeted (a gate, a teleport, a portal, an evacuation, a "Self" record),
@@ -460,7 +538,7 @@ fn not_lasting_words(d: &str) -> String {
     // petition 5745, Warsloth: the warrior's shouts, "Target, Increase Hate by
     // 100 ; Increase 10% based on STR, AOE", were guessed buffs, cast at the
     // warrior and switched off)
-    let mut w = d.replace("debuff", " ").replace("mind", " ").replace("increase hate", " ").replace("increases hate", " ");
+    let mut w = d.replace("debuff", " ").replace("mind", " ").replace("minor", " ").replace("increase hate", " ").replace("increases hate", " ");
     // "% based" alone too: Baiting Shout's record has "Increase 10% based, AOE" (petition 5745)
     while let Some(at) = w.find("% based") {
         // back over the number to its word ("increase 30", "modified 15")
@@ -486,9 +564,11 @@ pub fn summons_pet(a: &Ability) -> bool {
         return false;
     }
     let named = n.starts_with("summon ");
-    let summoning = named || has(&d, &["summon", "summun", "calls "]);
+    // "comes to her aid": the mermaid's water pets, whose "to mend her" read as
+    // a heal
+    let summoning = named || has(&d, &["summon", "summun", "calls ", "comes to her aid"]);
     let of_a_pet = named
-        || has(&d, &["pet", "to aid you", "to your aid", "to your defense", "by your side", "to your side", "to fight", "familiar", "familar", "guardian", "golem", "animation", "elemental", "skeleton", "skeletal", "spectre", "zombie", "mummy"]);
+        || has(&d, &["pet", "to aid you", "to your aid", "to her aid", "to your defense", "by your side", "to your side", "to fight", "familiar", "familar", "guardian", "golem", "animation", "elemental", "skeleton", "skeletal", "spectre", "zombie", "mummy"]);
     let druids = d.trim().is_empty() && a.scope == 0 && (n.starts_with("spiritual ") || ["companion spirit", "feral spirit", "frenzied spirit", "kindred spirit", "vigilant spirit"].contains(&n.as_str()));
     (summoning && of_a_pet) || druids
 }
@@ -498,7 +578,11 @@ pub fn summons_pet(a: &Ability) -> bool {
 /// cast was followed by another pet is made a pet slot only without them
 /// (petition 1997: Ebonweave, a necromancer's AC buff, was).
 pub fn names_a_change(a: &Ability) -> bool {
-    has(&a.desc.to_lowercase(), &["increase", "decrease", "proc", "regenerat", "absorb", "shield", "per tic", "over time"])
+    // "raises"/"lowers" too (Heirloom 5018: the shaman's Deftness, "Raises the
+    // target's AGI and DEX by 25 for 30 minutes", cast as a pet came, was made
+    // a pet slot and never put back)
+    // "increasing" too (Minor Shielding, Woodskin)
+    has(&a.desc.to_lowercase(), &["increas", "decrease", "raise", "lower", "proc", "regenerat", "absorb", "shield", "per tic", "over time"])
 }
 
 /// A buff's length as its description gives it ("Pet, Increase STR & DEX by
@@ -625,6 +709,14 @@ pub struct Now<'a> {
     /// heals may go to (none: the player's alone)
     pub group_heals: bool,
     pub mates: Vec<Mate>,
+    /// Auto-Cast Take Turns (Heirloom petitions 4909, 4910): the ready
+    /// attacks take turns, the one sent longest ago first; off, the bars'
+    /// order, the first ready slot first
+    pub take_turns: bool,
+    /// The Smart Button's choice (`onehand`), made at a press: a friend is
+    /// healed below this percent, and the wait between two auto casts is the
+    /// player's own. None: auto-cast's.
+    pub pressed: Option<i32>,
 }
 
 /// An auto cast to send: the ability (its id), and whether at the player
@@ -673,12 +765,14 @@ pub struct Seen {
     pub id: u32,
     /// an NPC's plate (`m_p256` 0): not a player, not a pet
     pub npc: bool,
+    /// Its current combat target in the entity stream is a member of our side.
+    pub targeting_friend: bool,
     pub alive: bool,
     pub distance: f32,
 }
 
 /// The auto slots of the character played, and what they need between frames.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct AutoCast {
     /// by the ability's id
     pub on: BTreeMap<i64, Kind>,
@@ -705,6 +799,43 @@ pub struct AutoCast {
     /// Group Heals on for the character played (play sets it each frame),
     /// for what the chat box says of a heal
     pub group_heals: bool,
+    /// what the server lets the client cast by itself (play sets it each
+    /// frame); none, no limits
+    pub limits: Option<Limits>,
+}
+
+/// What the server lets this client cast by itself (`settings::automation`):
+/// what is off, and each spell's kind as the server reads what it does. The
+/// words a player sees do not say it (Roar's "increases your hit points" is a
+/// heal), nor does the kind `/autocast` gave it.
+#[derive(Clone, Debug, Default)]
+pub struct Limits {
+    pub off: u32,
+    pub kinds: std::sync::Arc<BTreeMap<i64, u8>>,
+}
+
+impl Limits {
+    /// The kind ability `id`, auto as `kind`, may be cast as, none where it may
+    /// not (go-eqoa-server's `entity.AutoKind`: 1 a buff on its caster alone, 2 on the
+    /// pet, 3 a recipe, 4 an attack, 5 a heal, 6 a group's, 7 a summoning).
+    fn allowed(&self, id: i64, kind: Kind) -> Option<Kind> {
+        use crate::settings::automation::{ATTACKS, GROUP_SPELLS, HEALS, PET_SUMMONS};
+        let on = |bit: u32| (self.off & bit == 0).then_some(kind);
+        match self.kinds.get(&id)? {
+            1 | 2 => Some(Kind::Buff),
+            3 => Some(Kind::Potion),
+            4 => on(ATTACKS),
+            5 => on(HEALS),
+            6 => on(GROUP_SPELLS),
+            7 => on(PET_SUMMONS),
+            _ => None,
+        }
+    }
+}
+
+/// What the chat box says of an ability the server keeps off auto-cast.
+pub fn not_here(name: &str) -> String {
+    format!("{name} can't be auto-cast on this server: only buffs on you alone or your pet, and Alchemist potions, can.")
 }
 
 /// The file the auto slots are kept in.
@@ -717,6 +848,23 @@ impl AutoCast {
             return;
         }
         *self = AutoCast { who: Some((server_id, name.to_string())), on: kept_of(&crate::settings::auto_cast_file(), server_id, name), ..Default::default() };
+    }
+
+    /// The wait between two auto casts over (the tests').
+    #[cfg(test)]
+    pub fn free_now(&mut self) {
+        self.last = None;
+    }
+
+    /// The kind an ability auto as `kind` is cast as here, none where the
+    /// server keeps it off (its mark is kept for a server that does not).
+    pub fn kind_here(&self, id: i64, kind: Kind) -> Option<Kind> {
+        self.limits.as_ref().map_or(Some(kind), |l| l.allowed(id, kind))
+    }
+
+    /// The auto slots that are cast here: the marks drawn on the bars.
+    pub fn on_here(&self) -> std::collections::BTreeSet<i64> {
+        self.on.iter().filter(|(id, k)| self.kind_here(**id, **k).is_some()).map(|(id, _)| *id).collect()
     }
 
     fn keep(&self) {
@@ -746,7 +894,14 @@ impl AutoCast {
             self.set(a.id, None);
             return format!("Auto-cast off: {}.", a.name);
         }
-        match guess(a) {
+        if pays_own_health(a) {
+            return format!("Auto-cast can't use {}: you pay for it with your own health, and it could kill you.", a.name);
+        }
+        let kind = guess(a);
+        if self.kind_here(a.id, kind.unwrap_or(Kind::Buff)).is_none() {
+            return not_here(&a.name);
+        }
+        match kind {
             Some(k) => {
                 self.set(a.id, Some(k));
                 format!("Auto-cast on: {} ({}, {}).", a.name, k.word(), k.when_for(a, self.group_heals))
@@ -837,13 +992,13 @@ impl AutoCast {
         let summons: Vec<(i64, String)> = self
             .on
             .iter()
-            .filter(|&(_, &k)| k == Kind::Buff)
-            .filter_map(|(id, _)| abilities.get(id))
-            .filter(|a| {
+            .filter(|&(_, &k)| matches!(k, Kind::Buff | Kind::Heal))
+            .filter_map(|(id, &k)| abilities.get(id).map(|a| (a, k)))
+            .filter(|&(a, k)| {
                 summons_pet(a)
-                    || (a.scope != 3 && !names_a_change(a) && !Self::shows(a, now) && now.pet.is_some() && self.tries.get(&a.id).is_some_and(|t| t.watch.is_some() && now.pet != t.pet))
+                    || (k == Kind::Buff && a.scope != 3 && !names_a_change(a) && !Self::shows(a, now) && now.pet.is_some() && self.tries.get(&a.id).is_some_and(|t| t.watch.is_some() && now.pet != t.pet))
             })
-            .map(|a| (a.id, a.name.clone()))
+            .map(|(a, _)| (a.id, a.name.clone()))
             .collect();
         for (id, name) in summons {
             self.on.insert(id, Kind::Pet);
@@ -853,20 +1008,28 @@ impl AutoCast {
         }
         // a slot made a pet slot by the pet its cast seemed to bring, though its
         // words name a change of the caster's own (petition 1997: Ebonweave,
-        // "Self, Increase AC by 320", kept as a pet): a buff again
+        // "Self, Increase AC by 320", kept as a pet): a buff again. So is one
+        // kept as a heal for the "health" it raises beside the armor class
+        // (Live petition 6384: Minor Shielding, Woodskin)
+        let raised = |a: &Ability| a.desc.to_lowercase().contains("increasing armor class") && !heals(&format!("{} {}", a.name, a.desc).to_lowercase());
         let buffs: Vec<(i64, String)> = self
             .on
             .iter()
-            .filter(|&(_, &k)| k == Kind::Pet)
-            .filter_map(|(id, _)| abilities.get(id))
-            .filter(|a| a.scope != 3 && !summons_pet(a) && names_a_change(a) && guess(a) == Some(Kind::Buff))
-            .map(|a| (a.id, a.name.clone()))
+            .filter_map(|(id, &k)| abilities.get(id).map(|a| (a, k)))
+            .filter(|&(a, k)| (k == Kind::Pet && a.scope != 3 && !summons_pet(a) && names_a_change(a) || k == Kind::Heal && raised(a)) && guess(a) == Some(Kind::Buff))
+            .map(|(a, _)| (a.id, a.name.clone()))
             .collect();
         for (id, name) in buffs {
             self.on.insert(id, Kind::Buff);
             self.tries.remove(&id);
             self.keep();
             self.said.push(format!("Auto-cast: {name} is a buff, so it is cast {}.", Kind::Buff.when()));
+        }
+        // a pact kept as a heal, a covenant as an attack
+        let paid: Vec<(i64, String)> = self.on.keys().filter_map(|id| abilities.get(id)).filter(|a| pays_own_health(a)).map(|a| (a.id, a.name.clone())).collect();
+        for (id, name) in paid {
+            self.set(id, None);
+            self.said.push(format!("Auto-cast off: {name} (you pay for it with your own health, and it could kill you)."));
         }
         if now.pet != self.pet {
             self.pet = now.pet;
@@ -935,7 +1098,7 @@ impl AutoCast {
         if now.dead || stale || now.casting || now.window || now.invisible || self.on.is_empty() {
             return None;
         }
-        if self.last.is_some_and(|t| now.ms - t < GAP_MS) {
+        if now.pressed.is_none() && self.last.is_some_and(|t| now.ms - t < GAP_MS) {
             return None;
         }
         let fighting = now.attacking || now.foe.is_some() && self.fights.values().any(|f| [f.on_me, f.on_friend, f.by_us].into_iter().flatten().any(|t| now.ms - t < FIGHT_MS));
@@ -943,7 +1106,7 @@ impl AutoCast {
         let mut ready: Vec<(&Ability, Kind)> = self
             .on
             .iter()
-            .filter_map(|(id, &k)| abilities.get(id).map(|a| (a, k)))
+            .filter_map(|(id, &k)| Some((abilities.get(id)?, self.kind_here(*id, k)?)))
             .filter(|(a, _)| Some(a.id) != now.carried && a.valid != 0 && shown(a.slot) && a.lockout <= 0 && (a.power_cost <= 0 || now.power >= a.power_cost as i32))
             .filter(|(a, _)| self.tries.get(&a.id).is_none_or(|t| now.ms >= t.next && t.watch.is_none()))
             .collect();
@@ -967,11 +1130,24 @@ impl AutoCast {
             Kind::Potion => now.alchemist_pack.is_some_and(|pack| can_brew(a, pack)),
         };
         let order: &[Kind] = if fighting { &[Kind::Heal, Kind::Pet, Kind::Attack, Kind::Buff, Kind::Potion] } else { &[Kind::Heal, Kind::Pet, Kind::Buff, Kind::Attack, Kind::Potion] };
-        let (a, kind) = order.iter().find_map(|&k| ready.iter().find(|(a, kk)| *kk == k && wanted(a, k)).copied())?;
+        // with Auto-Cast Take Turns, attacks take turns: of those ready, the
+        // one sent longest ago (never sent first), then the bars' order. By
+        // the bars' order alone, the first slots, back off their timers by
+        // the time their turn came round, keep a later one from ever firing
+        // (Heirloom petition 4909: a paladin's Taunt, Provoke, Bait and
+        // Incite, 1.5 s apart on slots 10-13, never let Goad on 14 go); some
+        // want just that, a later slot only when the first are on their
+        // timers (petition 4910), so it is an option, off by default
+        let sent = |a: &Ability| self.tries.get(&a.id).map_or(i64::MIN, |t| t.sent);
+        let pick = |k: Kind| {
+            let mut of_kind = ready.iter().filter(|(a, kk)| *kk == k && wanted(a, k));
+            if k == Kind::Attack && now.take_turns { of_kind.min_by_key(|(a, _)| (sent(a), a.slot)).copied() } else { of_kind.next().copied() }
+        };
+        let (a, kind) = order.iter().find_map(|&k| pick(k))?;
         let cast_ms = (a.cast_time.clamp(0, 30) * 1000).max(0);
         let watch = matches!(kind, Kind::Buff | Kind::Pet | Kind::Potion).then_some(now.ms + cast_ms + SEE_MS);
         let misses = self.tries.get(&a.id).map_or(0, |t| t.misses);
-        self.tries.insert(a.id, Try { next: now.ms + RETRY_MS, watch, misses, sent: now.ms, pet: now.pet, ..Default::default() });
+        self.tries.insert(a.id, Try { next: now.ms + if now.pressed.is_some() { cast_ms + PRESS_RETRY_MS } else { RETRY_MS }, watch, misses, sent: now.ms, pet: now.pet, ..Default::default() });
         // a buff cast again before its end begins again
         if kind == Kind::Buff
             && let Some(e) = now.effects.iter().find(|e| effect_is(e, &a.name))
@@ -990,13 +1166,14 @@ impl AutoCast {
     /// caster alone (scope 0) is the player's; a group heal (scope 2) is cast
     /// at the player when any of them is low.
     fn heal_at(a: &Ability, now: &Now) -> Option<Option<u32>> {
-        let me_low = now.hp_max > 0 && now.hp * 100 < HEAL_PCT * now.hp_max && !now.effects.iter().any(|e| effect_is(e, &a.name));
+        let pct = now.pressed.unwrap_or(HEAL_PCT);
+        let me_low = now.hp_max > 0 && now.hp * 100 < pct * now.hp_max && !now.effects.iter().any(|e| effect_is(e, &a.name));
         if !now.group_heals || a.scope == 0 {
             return me_low.then_some(None);
         }
         // the server's reach at a friend: the range, no allowance (`Foe`)
         let reach = |m: &Mate| a.range <= 0.0 || m.distance <= a.range;
-        let low = now.mates.iter().filter(|m| mate_low(m.hp) && reach(m) && !m.effects.iter().any(|e| effect_is(e, &a.name)));
+        let low = now.mates.iter().filter(|m| mate_low(m.hp, pct) && reach(m) && !m.effects.iter().any(|e| effect_is(e, &a.name)));
         if a.scope == 2 {
             return (me_low || low.count() > 0).then_some(None);
         }
@@ -1013,19 +1190,20 @@ impl AutoCast {
 
     /// Auto targeting: the creature to target now, if any: with `target`
     /// none or dead, of the creatures `seen` that hit the player lately, the
-    /// nearest, else of those that hit its pet or group, the nearest.
+    /// nearest, else the nearest fighting its pet or group.
     pub fn pick_target(&mut self, ms: i64, target_gone: bool, seen: &[Seen]) -> Option<u32> {
         if !target_gone || self.targeted.is_some_and(|t| ms - t < TARGET_GAP_MS) {
             return None;
         }
         let recent = |t: Option<i64>| t.is_some_and(|t| ms - t < FIGHT_MS);
-        let near = |pick: &dyn Fn(&Fight) -> bool| {
+        let near = |pick: &dyn Fn(&Seen) -> bool| {
             seen.iter()
-                .filter(|s| s.npc && s.alive && self.fights.get(&s.id).is_some_and(pick))
+                .filter(|s| s.npc && s.alive && pick(s))
                 .min_by(|a, b| a.distance.partial_cmp(&b.distance).unwrap_or(std::cmp::Ordering::Equal))
                 .map(|s| s.id)
         };
-        let id = near(&|f| recent(f.on_me)).or_else(|| near(&|f| recent(f.on_friend)))?;
+        let id = near(&|s| self.fights.get(&s.id).is_some_and(|f| recent(f.on_me)))
+            .or_else(|| near(&|s| s.targeting_friend || self.fights.get(&s.id).is_some_and(|f| recent(f.on_friend))))?;
         self.targeted = Some(ms);
         Some(id)
     }
@@ -1251,6 +1429,9 @@ mod tests {
             ("Neriak Cocktail", "SELF Summon Grobb Cocktail", "grobb cocktail"),
             ("Frosty Mixture", "Makes a Frosty Potion.", "frosty potion"),
             ("Major Distillation", "CM: Creates 1 Major Corrective.", "major corrective"),
+            ("Minor Infusion", "Creates 3 Minor Tonics.", "minor tonic"),
+            ("Distillation", "Creates 3 Correctives.", "corrective"),
+            ("Lesser Purification", "Creates 3 Lesser Restoratives.", "lesser restorative"),
             ("Ascended Freezing Mixture", "Ascended (+10%): SELF Summon Freezing Potion", "ascended freezing potion"),
         ] {
             let a = ab(9, 0, name, desc, 0);
@@ -1263,6 +1444,8 @@ mod tests {
             ("Alchemic Condensation", "SELF Summon Aqueous Potion (Breath Underwater)", 1),
             ("Bake", "CM: Creates 1 Halfling Pie.", 0),
             ("Brew", "CM: Creates 1 Dwarven Brew.", 0),
+            ("Bake", "Creates 3 Halfling Pies.", 0),
+            ("Summon: Weak Ale", "Creates drinks that give PoT out of Combat", 0),
             ("Hardening Agent", "Increases the armor class of the caster.", 0),
             ("Clay Golem", "Summons a clay golem to aid you.", 0),
         ] {
@@ -1388,6 +1571,17 @@ mod tests {
         assert_eq!(guess(&ab(1, 0, "Claw", claw, 1)), Some(Kind::Attack));
         assert_eq!(guess(&ab(1, 0, "Grow", "Increases the target's size", 1)), None);
         assert_eq!(guess(&ab(1, 0, "Shaman's Growth", "Makes the target larger", 1)), None);
+        // Live petition 8049: a buff "growing with your level" changes no size
+        for (name, desc, scope) in [
+            ("Divine Wisdom", "Raises your WIS, growing with your level to +30 at level 60. Lasts 30 min.", 0),
+            ("Minor Blessing", "Raises your CHA, growing with your level to +30 at level 60. Lasts 30 min.", 0),
+            ("Shadow Tunic", "Raises your AC and maximum HP by 15 each, growing with your level to 75 at level 60. Lasts 5 min.", 0),
+            ("Endure Fire", "Raises the target's fire resistance by 25, growing with your level to 40 at level 60, plus 5% of your AGI. Lasts 30 min.", 1),
+            ("Growl of Battle", "Your steady growl can be heard over the sounds of battle encouraging your companions to fight with more fervor.", 2),
+        ] {
+            assert_eq!(guess(&ab(1, 0, name, desc, scope)), Some(Kind::Buff), "{name}");
+        }
+        assert_eq!(guess(&ab(1, 0, "Giant's Blood", "Sends the target growing to twice its size", 1)), None);
     }
 
     #[test]
@@ -1413,9 +1607,22 @@ mod tests {
         assert_eq!(g("Spirit Blast", "", 1), Some(Kind::Attack));
         assert_eq!(g("Shock of Spirits", "", 1), Some(Kind::Attack));
         assert_eq!(g("Group Deftness", "", 2), Some(Kind::Buff));
+        assert_eq!(g("Dirge of Succor", "Group, Increase AGI by 50 and Increase AC by 250, 2min", 2), Some(Kind::Buff), "Live 6314: succor in a buff's name");
+        assert_eq!(g("Succor", "Group, Evacuate to a safe point", 2), None, "the evacuation stays no kind");
+        assert_eq!(g("Tracker's Instinct", "Target, Increase DEX by 25, 5min", 0), Some(Kind::Buff), "Live 8188: track in a buff's name");
+        assert_eq!(g("Tracker's Wisdom", "Target, Increase DEX by 25, 30min", 1), Some(Kind::Buff));
+        assert_eq!(g("Track", "Lets you track your prey.", 0), None, "a tracking stays no kind");
         assert_eq!(g("Deftness", "", 1), None, "a target's spell of no telling words: the player says");
         assert_eq!(g("Clay Golem", "Tank: Summons a clay golem that taunts enemies and restores its own health during battle.", 0), Some(Kind::Pet));
         // never guessed: travel, forms, invisibility, an item, a pet's own
+        // Heirloom petition 5103: named for a breath, a buff or a harm by its words
+        assert_eq!(g("Night Breath +", "CM: Gives your attacks a chance to deal additional damage, and raises INT by 60.", 0), Some(Kind::Buff));
+        assert_eq!(g("Enshrouding Breath", "Self, Add Offensive Proc: Decrease Hitpoints by 77 ; Increase 30% based on DEX when it hits, 3min", 0), Some(Kind::Buff));
+        assert_eq!(g("Frost Breath", "Self, aoe Decrease Hitpoints by 357, Radius 80", 1), Some(Kind::Attack));
+        assert_eq!(g("Stolen Breath", "Steals the target's power. Resisted by ARCANE.", 1), Some(Kind::Attack));
+        assert_eq!(g("Ballad of Breath", "Group, Underwater breath, 60sec", 2), None, "breathing underwater stays no kind");
+        assert_eq!(g("Hold Breath 1", "CM: Lets you breathe underwater.", 0), None);
+        assert_eq!(g("Teledic's Chilling Breath", "Level 60 Epic Stone path. Power cost: 601, Cast: 0, Recast: 1. Conjure's a stone that holds charges of Diamond shards. Lore, 4 charges", 0), None, "a stone made");
         assert_eq!(g("Gate", "Self, Gate to bind point", 0), None);
         assert_eq!(g("Lionesswere", "Assume the form of the lionesswere.", 0), None);
         assert_eq!(g("Fiery Pebble", "Summons an Item, 3 charges", 0), None);
@@ -1470,6 +1677,13 @@ mod tests {
         assert_eq!(g("Corrupt", "Takes a zombie's form; your strikes drain the enemy's health and power to you. Modified by INT. 5min", 1), Some(Kind::Buff));
         // Heirloom petition 4485: a damage shield cast at a target is a buff, not an attack
         assert_eq!(g("Bladecoat +", "CM: A buff that increases your armor. Damages those who strike you.", 1), Some(Kind::Buff));
+        // Live petition 6142: and one worn by the friend it is cast at
+        for (name, desc) in [("Chilly Aura", "Damages those who strike the target."), ("Frigid Aura", "CM: Damages those who strike the target."), ("Thistlecoat +", "CM: A buff that increases the target's armor. Damages those who strike the target.")] {
+            assert_eq!(g(name, desc, 1), Some(Kind::Buff), "{name}");
+            assert!(!crate::play::starts_attack(&ab(7, 0, name, desc, 1)), "{name}");
+        }
+        // a strike at the target itself is still an attack
+        assert_eq!(g("Frost Strike", "Strikes the target for cold damage.", 1), Some(Kind::Attack));
         // and the Attack it now is fires at the target in a fight
         let list = book(&[ab(7, 0, "Lightning Blast", "Target, ecrease Hitpoints by 708 ; Increase 30% based on DEX", 1)]);
         let mut c = auto(&[(7, guess(&list[&7]).unwrap())]);
@@ -1541,6 +1755,138 @@ mod tests {
         assert!(!cures(&ab(1, 0, "Christmas Rabies", "Enraged Gertrude's foaming bite: 5,000 disease damage at once and every 6 seconds for a minute. It cannot be cured.", 1)));
     }
 
+    /// Heirloom 5018: a buff whose words say "Raises" names a change, so a
+    /// pet that came as it was cast never makes it a pet slot.
+    #[test]
+    fn a_raise_is_a_change() {
+        let ab = Ability { scope: 1, name: "Deftness".into(), desc: "Raises the target's AGI and DEX by 25 for 30 minutes.".into(), ..Default::default() };
+        assert!(names_a_change(&ab));
+        assert!(!summons_pet(&ab));
+        assert_eq!(guess(&ab), Some(Kind::Buff));
+    }
+
+    /// Heirloom 5007: "Minor" in a heal's name is no minutes: Minor Healing,
+    /// a heal over seconds, is a heal; a heal kept up for minutes stays a buff.
+    #[test]
+    fn a_minor_heal_is_a_heal() {
+        let ab = |name: &str, desc: &str| Ability { scope: 1, name: name.into(), desc: desc.into(), ..Default::default() };
+        assert_eq!(guess(&ab("Minor Healing", "Heals the target 20 HP per tick for 24 seconds. Modified by CHA.")), Some(Kind::Heal));
+        assert_eq!(guess(&ab("Minor Healing", "Heals the target for 50 hit points")), Some(Kind::Heal));
+        assert_eq!(guess(&ab("Spirit Mending", "Heals the target 20 HP per tick for 10 min")), Some(Kind::Buff), "the control: minutes stay a buff");
+    }
+
+    /// Live petition 6384: "health" is no heal. Minor Shielding, Woodskin and
+    /// the songs of regeneration are buffs, cast again as they run out; health
+    /// given to the group is still a heal.
+    #[test]
+    fn health_raised_is_a_buff_health_given_a_heal() {
+        let g = |name: &str, desc: &str, scope: i64| guess(&ab(1, 0, name, desc, scope));
+        const SHIELDING: &str = "Provides a layer of magical protection, increasing armor class and maximum health.";
+        const WOODSKIN: &str = "Hardens the skin like sturdy bark, increasing armor class, health, and power.";
+        assert_eq!(g("Minor Shielding", SHIELDING, 0), Some(Kind::Buff));
+        assert_eq!(g("Woodskin", WOODSKIN, 1), Some(Kind::Buff));
+        assert_eq!(g("Regenerative Aura", "Surrounds the target with a restorative aura that steadily restores health over time. Modified by WIS.", 1), Some(Kind::Buff));
+        assert_eq!(g("Celebration of Health", "A glorious hymn that increases the regeneration of your party. Modified by CHA.", 2), Some(Kind::Buff));
+        assert_eq!(g("Marr's Blessing", "CM: Mithaniel Marr's light on the knight's companions: health over time and armour. Modified by WIS.", 2), Some(Kind::Buff));
+        assert_eq!(g("Superior Mana Stone", "Summons a Superior Mana Stone: three uses, each health for power.", 0), None, "an item made");
+        assert_eq!(g("Riverwash", "CM: The river in the kappa's bowl, poured over its companions: health to the group within 30. Modified by WIS.", 2), Some(Kind::Heal));
+        assert_eq!(g("Wave of Health", "A healing wave that washes over the caster's group. Modified by CHA.", 2), Some(Kind::Heal));
+        assert_eq!(g("Verdant Health", "Group, Increase Hitpoints by 166, HP per tic by 166 ; Increase 25% based on CHA, 12sec", 2), Some(Kind::Heal));
+        assert_eq!(g("Zarakiel's Touch", "CM: Heals you. Modified by CHA.", 0), Some(Kind::Heal));
+
+        // at full health it is cast when it is not on the player, and not again while it is
+        let list = book(&[ab(7, 0, "Minor Shielding", SHIELDING, 0), ab(8, 1, "Woodskin", WOODSKIN, 1), ab(9, 2, "Zarakiel's Touch", "CM: Heals you. Modified by CHA.", 0)]);
+        let mut c = auto(&[(7, guess(&list[&7]).unwrap())]);
+        assert_eq!(c.choose(&list, &calm(10_000)).map(|x| (x.id, x.kind, x.at_self)), Some((7, Kind::Buff, true)));
+        let mut c = auto(&[(7, Kind::Buff)]);
+        let mut now = calm(10_000);
+        now.effects = vec!["Minor Shielding".into()];
+        assert_eq!(c.choose(&list, &now), None);
+
+        // a mark kept as a heal is put right, the player told; a real heal's stays
+        let mut c = auto(&[(7, Kind::Heal), (8, Kind::Heal), (9, Kind::Heal)]);
+        assert_eq!(c.choose(&list, &calm(10_000)).map(|x| (x.id, x.kind)), Some((7, Kind::Buff)));
+        assert_eq!(c.on, [(7, Kind::Buff), (8, Kind::Buff), (9, Kind::Heal)].into_iter().collect());
+        assert_eq!(c.said.len(), 2, "{:?}", c.said);
+    }
+
+    /// A pact heals its target out of the caster's own health, twice what it
+    /// gives, and can kill: auto-cast never sends one at the player. It is
+    /// still Mouseover Casting's, at a friend.
+    #[test]
+    fn a_heal_paid_in_your_own_health_is_never_auto() {
+        let list = [
+            ("Dark Pact", "Transfer some of your health to the target. Modified by WIS."),
+            ("Infernal Pact", "Transfer some of your health to the target."),
+            ("Loathsome Pact", "Target, Increase Hitpoints by 680, Decrease Hitpoints 1360 to Self"),
+            ("Gloom Covenant", "Heals the target for 25 HP. Costs the caster 76 HP."),
+            ("Dark Covenant", "Target, Increase Hitpoints by 45, Decrease Hitpoints by 134 Self Only"),
+            ("Infernal Covenant", "Target, Increase Hitpoints by 540, Decrease Hitpoints 1620 to Self"),
+            ("Sacrifice", "CM: Heals the target. Costs the target hit points."),
+        ];
+        for (name, desc) in list {
+            let a = ab(7, 0, name, desc, 1);
+            assert_eq!(guess(&a), Some(Kind::Heal), "{name}");
+            assert!(mouseover(&a), "{name}: a heal at a friend");
+            assert!(!crate::play::starts_attack(&a), "{name}");
+            let mut c = AutoCast::default();
+            assert!(c.toggle(&a).starts_with("Auto-cast can't use"), "{name}");
+            assert!(c.on.is_empty());
+            let list = book(&[a]);
+            for kept in [Kind::Heal, Kind::Attack] {
+                let mut c = auto(&[(7, kept)]);
+                let mut now = calm(10_000);
+                (now.hp, now.attacking) = (30, true);
+                assert_eq!(c.choose(&list, &now), None, "{name}");
+                assert!(c.on.is_empty() && c.said.len() == 1, "{name}: off, and said: {:?}", c.said);
+            }
+        }
+        // the control: a heal that costs only power
+        let list = book(&[ab(7, 0, "Healing", "Heals the target. Modified by CHA.", 1)]);
+        let mut c = auto(&[(7, Kind::Heal)]);
+        let mut now = calm(10_000);
+        now.hp = 30;
+        assert_eq!(c.choose(&list, &now).map(|x| x.id), Some(7));
+    }
+
+    /// The mermaid's water pets come "to her aid, to mend her": pets, not heals.
+    #[test]
+    fn a_pet_that_mends_is_a_pet() {
+        let a = ab(7, 0, "Water Elementaling", "CM: The sea answers the mermaid: a Water Elementaling (level 4) of the magician's water comes to her aid, to mend her and strike with cold.", 0);
+        assert_eq!(guess(&a), Some(Kind::Pet));
+        let list = book(&[a]);
+        let mut c = auto(&[(7, Kind::Heal)]);
+        let mut now = calm(10_000);
+        now.has_pet = false;
+        assert_eq!(c.choose(&list, &now).map(|x| x.kind), Some(Kind::Pet), "a kept heal mark is put right");
+    }
+
+    /// Live petition 7921: the enchanter's Glamours (the server's records), an
+    /// hour of a friend's stats raised with whatever body, are buffs for
+    /// auto-cast without `/autocast`, whatever words their form brings
+    /// ("Dark Elf form", "SoW on the caster only"). The controls: an illusion
+    /// and a Glamour of no length are still no kind, and the same words under
+    /// another name read as they did.
+    #[test]
+    fn a_glamour_is_a_buff() {
+        let line = [
+            ("Glamour: Human", "Group member, Human form, Faction Change, Maximum HP 50 to 250, AC 50 to 150 (grows with the caster's level, 20 to 60), 60min"),
+            ("Glamour: Gnome", "Group member, Gnome form, Faction Change, DEX 5 to 25, AGI 5 to 25, INT 5 to 25, Maximum Power 25 to 125 (grows with the caster's level, 20 to 60), 60min"),
+            ("Glamour: Troll", "Group member, Troll form, Faction Change, STR 15 to 30, HP per tic 15 to 30, PR 30 to 60 (grows with the caster's level, 40 to 60), 60min"),
+            ("Glamour: Iron Golem", "Group member, Iron Golem form, STR 20 to 30, Maximum HP 150 to 350, DR 40 to 60 (grows with the caster's level, 50 to 60), 60min"),
+            ("Glamour: Brownie", "Group member, Brownie form, AGI 70, DEX 70, CHA 70, Maximum Power 250, SoW on the caster only, 60min"),
+        ];
+        for (name, desc) in line {
+            let a = ab(1, 0, name, desc, 1);
+            assert_eq!(guess(&a), Some(Kind::Buff), "{name}");
+            assert!(mouseover(&a), "{name}: the friend's under the mouse, as before");
+        }
+        assert_eq!(length(line[1].1), Some(3_600_000), "kept up by its hour");
+        assert_eq!(guess(&ab(1, 0, "Glamour: Elf", "CM: Illusion and faction change.", 1)), None, "no length: a look");
+        assert_eq!(guess(&ab(1, 0, "Illusion: Dwarf", "Target, Dwarf form, Faction Change, 10min", 1)), None, "the control: an illusion");
+        assert_eq!(guess(&ab(1, 0, "Wisp's Glamour", "CM: The pixie becomes a flicker of light: unseen and quicker for two minutes, until it acts or is touched.", 0)), Some(Kind::Buff), "a change to the caster by its own words, as it was: not of this line");
+    }
+
     /// Petition 3350: a friend's utility spell (the server's records, as
     /// eqoaclassic has them) is Mouseover Casting's, though `guess` still
     /// names it no kind, so auto-cast never starts one. The controls: what
@@ -1567,7 +1913,6 @@ mod tests {
             ("Bind Wounds", "Target, Increase Hitpoints by 250 ; Increase 25% based on CHA"),
             ("Wild Growth", "Target, Increase Hitpoints by 650, HP per tic by 325 ; Increase 25% based on CHA, 24sec"),
             ("Forest's Succor", "Target, Increase HP per tic by 180, 5min"),
-            ("Tracker's Wisdom", "Target, Increase DEX by 25, 30min"),
         ];
         for (name, desc) in yes {
             let a = ab(1, 0, name, desc, 1);
@@ -1637,6 +1982,50 @@ mod tests {
         // off it again: it fires
         list[0].lockout = 0;
         assert!(c.choose(&book(&list), &now).is_some());
+    }
+
+    #[test]
+    fn attacks_take_turns_so_a_later_slot_is_not_starved() {
+        // Heirloom petition 4909: four taunts on slots 10-13, each back off its
+        // timer before its turn came round again, and Goad on 14
+        let names = ["Taunt", "Provoke", "Bait", "Incite", "Goad"];
+        let mut list: Vec<Ability> = names.iter().enumerate().map(|(i, n)| ab(i as i64 + 1, 10 + i as i64, n, "Target, Increase Hate by 100", 1)).collect();
+        let mut c = auto(&names.iter().enumerate().map(|(i, _)| (i as i64 + 1, Kind::Attack)).collect::<Vec<_>>());
+        let mut now = calm(10_000);
+        now.bars = 3;
+        now.attacking = true;
+        now.foe = Some(Foe { distance: 5.0, reach: 0.0 });
+        // off (the default, petition 4910): the bars' order, the first ready
+        // slot every time
+        let mut off = auto(&names.iter().enumerate().map(|(i, _)| (i as i64 + 1, Kind::Attack)).collect::<Vec<_>>());
+        let mut fired_off = Vec::new();
+        for step in 0..10 {
+            now.ms = 10_000 + step * GAP_MS;
+            for a in list.iter_mut() {
+                a.lockout = 0;
+            }
+            if let Some(cast) = off.choose(&book(&list), &now) {
+                fired_off.push(cast.id);
+            }
+        }
+        assert!(!fired_off.contains(&5), "off: the first slots keep their turn: {fired_off:?}");
+        now.take_turns = true;
+        let mut fired = Vec::new();
+        for step in 0..10 {
+            now.ms = 10_000 + step * GAP_MS;
+            // each comes off its timer before the gap's next turn
+            for a in list.iter_mut() {
+                a.lockout = 0;
+            }
+            if let Some(cast) = c.choose(&book(&list), &now) {
+                fired.push(cast.id);
+            }
+        }
+        assert!(fired.contains(&5), "Goad fired: {fired:?}");
+        // the bars' order for the first round
+        assert_eq!(&fired[..5], &[1, 2, 3, 4, 5]);
+        // and every one takes a turn in each round after
+        assert_eq!(&fired[5..], &[1, 2, 3, 4, 5]);
     }
 
     #[test]
@@ -2147,11 +2536,11 @@ mod tests {
         c.hit(0x53, 0x10, 1000, me, &[0x20]);
         c.hit(0x54, 0x10, 1000, me, &[0x20]);
         let seen = [
-            Seen { id: 0x50, npc: true, alive: true, distance: 3.0 },
-            Seen { id: 0x51, npc: true, alive: true, distance: 9.0 },
-            Seen { id: 0x52, npc: true, alive: true, distance: 1.0 },
-            Seen { id: 0x53, npc: false, alive: true, distance: 2.0 },
-            Seen { id: 0x54, npc: true, alive: false, distance: 1.0 },
+            Seen { id: 0x50, npc: true, targeting_friend: false, alive: true, distance: 3.0 },
+            Seen { id: 0x51, npc: true, targeting_friend: false, alive: true, distance: 9.0 },
+            Seen { id: 0x52, npc: true, targeting_friend: false, alive: true, distance: 1.0 },
+            Seen { id: 0x53, npc: false, targeting_friend: false, alive: true, distance: 2.0 },
+            Seen { id: 0x54, npc: true, targeting_friend: false, alive: false, distance: 1.0 },
         ];
         assert_eq!(c.pick_target(2000, false, &seen), None, "a target held: none");
         assert_eq!(c.pick_target(2000, true, &seen), Some(0x51), "the one on the player, over the nearer one on the pet");
@@ -2182,12 +2571,12 @@ mod tests {
         c.hit(0x53, 0x10, 1000, me, &[0x20]);
         c.hit(0x54, 0x10, 1000, me, &[0x20]);
         let seen = [
-            Seen { id: 0x50, npc: true, alive: true, distance: 1.0 },
-            Seen { id: 0x51, npc: true, alive: true, distance: 9.0 },
-            Seen { id: 0x55, npc: true, alive: true, distance: 6.0 },
-            Seen { id: 0x52, npc: true, alive: true, distance: 1.0 },
-            Seen { id: 0x53, npc: false, alive: true, distance: 2.0 },
-            Seen { id: 0x54, npc: true, alive: false, distance: 1.0 },
+            Seen { id: 0x50, npc: true, targeting_friend: false, alive: true, distance: 1.0 },
+            Seen { id: 0x51, npc: true, targeting_friend: false, alive: true, distance: 9.0 },
+            Seen { id: 0x55, npc: true, targeting_friend: false, alive: true, distance: 6.0 },
+            Seen { id: 0x52, npc: true, targeting_friend: false, alive: true, distance: 1.0 },
+            Seen { id: 0x53, npc: false, targeting_friend: false, alive: true, distance: 2.0 },
+            Seen { id: 0x54, npc: true, targeting_friend: false, alive: false, distance: 1.0 },
         ];
         assert_eq!(c.swap_target(2000, &seen), Some(0x55), "the nearer of the two on the player");
         assert_eq!(c.swap_target(2500, &seen), None, "one a second");
@@ -2234,4 +2623,3 @@ mod tests {
         assert!(!effect_is("", "x"));
     }
 }
-

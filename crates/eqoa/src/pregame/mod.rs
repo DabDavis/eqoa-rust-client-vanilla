@@ -31,7 +31,9 @@
 //! codes (the pad's 128.. in `VIConsolePad`'s order, the keyboard's own:
 //! 13 Enter, 27 Escape, 8 Backspace, 17-20 the cursor keys, a character as
 //! itself) and plays its sounds as `Cue`s. What the game counts in frames
-//! steps on `frames.rs`'s clock (`Ctx::game_frame`).
+//! steps on `frames.rs`'s clock (`Ctx::game_frame`); the character and the
+//! camera behind character select's and creation's windows move on every
+//! frame drawn (`Pregame::between`, `stage::Turn`).
 
 pub mod bodytrace;
 pub mod boot;
@@ -395,10 +397,13 @@ impl Pregame {
             match s {
                 Stage::Setup => self.setup.start(&mut self.res, &mut self.shared),
                 Stage::Station => self.station.start(&mut self.res, &mut self.shared),
-                Stage::Client => match self.back.take() {
-                    Some(disconnect) => self.client.back_from_world(&mut self.res, &mut self.shared, disconnect),
-                    None => self.client.start(&mut self.res, &mut self.shared),
-                },
+                Stage::Client => {
+                    self.res.server_art();
+                    match self.back.take() {
+                        Some(disconnect) => self.client.back_from_world(&mut self.res, &mut self.shared, disconnect),
+                        None => self.client.start(&mut self.res, &mut self.shared),
+                    }
+                }
                 Stage::Boot => {}
             }
         }
@@ -436,6 +441,15 @@ impl Pregame {
         bodytrace::frame_begin();
         self.frame_work(cx_now, game_frame, r, cues, music, gpu);
         bodytrace::frame_end();
+    }
+
+    /// A frame of the display's between two of the game's: the 3D of CLIENT's
+    /// screens alone moved on (character select's and creation's:
+    /// `client::Client::between`).
+    pub fn between(&mut self, now: i64, gpu: &crate::play::Gpu) {
+        if self.stage == Stage::Client && self.entering.is_none() {
+            self.client.between(&self.res.lib, gpu, now);
+        }
     }
 
     /// `frame`'s work.

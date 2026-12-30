@@ -48,6 +48,12 @@ pub fn is_face(id: u32) -> bool {
     id != 0 && RACE.iter().flatten().flatten().any(|&f| f == id)
 }
 
+/// The four face options of the race and sex whose face `id` is one of
+/// (`$Race`'s own order), or none for a texture that is no race's face.
+pub fn faces_beside(id: u32) -> Option<[u32; 4]> {
+    RACE.iter().find_map(|race| (0..2).map(|sex| [race[0][sex], race[1][sex], race[2][sex], race[3][sex]]).find(|f| id != 0 && f.contains(&id)))
+}
+
 /// Whether `id` is one of the armour sets' or robes' textures (`$Armor`,
 /// `$Robe`, set 9's [`ORNATE`]): a garment a body wears.
 pub fn is_garment(id: u32) -> bool {

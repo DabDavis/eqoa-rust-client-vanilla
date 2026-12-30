@@ -80,8 +80,9 @@
 //! and sticks' ways it presses together, Press To Toggle, a Frequency, a
 //! Pressure and a Deadzone; set on the Options window's Macros page
 //! (`macropage`). Every input stays in one place: a key in a trigger is no
-//! row's (a row's key is refused; a row moved onto it takes it back, and
-//! with it every trigger it was in); a button in a trigger leaves the field
+//! row's (a row's key is taken, the row left with none until no trigger has
+//! it, Heirloom petition 4852; a row moved onto it takes it back, and with it
+//! every trigger it was in); a button in a trigger leaves the field
 //! or row it was on (a field or row given it back takes it, and every
 //! trigger it was in goes); a stick's way in a trigger is no longer the
 //! game's (`mask_ways`). Several macros may share an input, as chords with
@@ -109,7 +110,7 @@ pub enum Pad {
     /// a stick's way (the right stick when set); not rebound
     Stick(bool, Dir),
     /// none, and none may be given: a row of the keyboard's alone (an ability
-    /// bar's slot, `bar_slot`)
+    /// bar's slot, `bar_slot`, or a start menu window, `menu_of`)
     KeysOnly,
 }
 
@@ -214,13 +215,20 @@ pub const ROWS: &[Row] = &[
     row("pcbar4_slot10", "PC spell row 4: slot 10", &[], Pad::KeysOnly, PC_ACTION_HELP),
     row("cycle_target", "Target: {1405}, group, {418}", &["`", "~"], b(bit::L1), "Each press the next of the player, the group and the pet; held, aim as with Tab. On the map |7 zooms out."),
     row("quick_chat", "Quick chat", &["z"], b(bit::L2), "Again, it closes the quick chat."),
-    row("next_target", "Target: the next (hold: aim)", &["tab"], b(bit::R1), "Tap to cycle to the next creature the camera looks at, nearest the center first: from the camera, as the PS2 did, or in the PC interface from your character, so zooming does not change it. Hold to aim with the crosshair. In a window Tab is |8. On the map |8 zooms in."),
+    row("next_target", "Target: the next (hold: aim)", &["tab"], b(bit::R1), "Tap to cycle to the next creature the camera looks at, nearest the center first: from the camera, as the PS2 did, or in the PC interface from your character, so zooming does not change it. Those on your own level come before those on a floor above or below. Hold to aim with the crosshair. In a window Tab is |8. On the map |8 zooms in."),
     row("history", "{424} {1694} (hold)", &["c"], b(bit::R2), "Up and down scroll a line. Tap Tab to cycle chat tabs and panes. In PC, Left and Right page through chat, and Shift with either keeps its link or channel action. Z (L2) gives the buff bar the arrows: Enter (|x) selects a buff, Backspace (|s) removes it, Escape (|t) or Z again lets go. With the mouse, left-click a buff to select it, right-click (long-press on touch) to remove it. In a window C is |c (the factions' next page)."),
     row("autorun", "Autorun", &["x"], b(bit::L3), "A stick pushed past the run's edge ends it."),
     row("jump", "Jump", &["space", "v"], Pad::None, "In play, on a server that has jumps (its own, not the game's); V too. Wherever it makes no jump (any other server, a window up) Space is {1018}'s key, as it was before it jumped. A controller's button can take it here: every button of the pad is the game's, so none has it till given. On the map Space is |x."),
     row("chat", "{424}", &["enter"], b(bit::R3), "In a window Enter is |x {212}; in a trade, its chat line (/, T and R too). Over the quick chat, the chat line. On the map: |x."),
     row("start_menu", "Start menu", &["escape"], b(bit::START), "In a window Escape is |t {217}. Escape also cancels a key being chosen here."),
     row("camera_style", "Camera style", &["p"], b(bit::SELECT), "First person, and back."),
+    row("menu_inventory", "Open {416}", &[], Pad::KeysOnly, MENU_HELP),
+    row("menu_abilities", "Open {417}", &[], Pad::KeysOnly, MENU_HELP),
+    row("menu_quests", "Open {419}", &[], Pad::KeysOnly, MENU_HELP),
+    row("menu_cm", "Open {1652}", &[], Pad::KeysOnly, MENU_HELP),
+    row("menu_factions", "Open {1770}", &[], Pad::KeysOnly, MENU_HELP),
+    row("menu_summary", "Open {415}: {1772}", &[], Pad::KeysOnly, MENU_HELP),
+    row("menu_mail", "Open {515}", &[], Pad::KeysOnly, MENU_HELP),
     row("back", "{217} (in a window)", &["backspace"], Pad::None, "In a window it is |t {217}. On the map it closes it."),
     row("command", "{927}: /", &["/"], Pad::None, "Opens the chat line with / begun."),
     row("reply", "{534}", &["r"], Pad::None, "Opens the chat line with /reply to the last tell."),
@@ -249,16 +257,42 @@ pub const ROWS: &[Row] = &[
     row("art", "Art: Frontiers' or 2002's", &["f9"], Pad::None, "Everything drawn swaps between Frontiers' art and the 2002 disc's (EverQuest Online Adventures, USA, SLUS-20470), at once; the first time, it asks for that disc."),
     row("settings", "Settings", &["f10"], Pad::None, "Opens Settings from play."),
     row("hide_ui", "Hide UI", &["h"], Pad::None, "Hides everything over the world: the HUD, the chat, the names over heads, the damage numbers and the target's rings. Again, or any window coming up, shows them."),
-    row("freecam", "Freecam", &["f2"], Pad::None, "For videos and screenshots: the camera leaves your character and flies on its own, up to 28 away (16 bodies) and never through a wall. WASD and the left stick move it along the look, the mouse, I/J/K/L and the right stick look round, Page Up and Page Down rise and fall, Shift slows it. Your character stands where it is and can still be attacked. Again, or /freecam, brings the camera back; a notice at the top says so, which H hides."),
+    row("freecam", "Freecam", &["f2"], Pad::None, "For videos and screenshots: the camera leaves your character and flies on its own, up to 56 away (31 bodies) and never through a wall. WASD and the left stick move it along the look, the mouse, I/J/K/L and the right stick look round, Page Up and Page Down rise and fall, Shift slows it. Your character stands where it is and can still be attacked. Again, or /freecam, brings the camera back; a notice at the top says so, which H hides."),
+    row("vr_recentre", "VR: recentre", &["."], Pad::None, "In a VR headset (Windows, Extended > System > VR (Early Alpha)): where you look now becomes straight ahead, for the world and the HUD together, level with the ground. The headset's own recentring does it too."),
+    row("vr_lock", "VR: View Lock", &[","], Pad::None, "In a VR headset: lets go of View Lock at once, or puts it back on. It is first turned on in Extended > System > VR (Early Alpha). With it on, moving your head moves nothing, and the stick or the mouse does all the turning: it can cause nausea. Holding the camera's button (Select, or the stick you point with pressed in) does the same."),
+    row("vr_talk", "VR: voice (hold)", &[";"], Pad::None, "In a VR headset with Extended > System > VR (Early Alpha) > Voice Commands on: hold it and say one command, such as \"next target\" or \"use slot one\". \"Voice help\" lists them in the chat. The microphone is open only while you hold it, and what you say stays on this PC. On motion controllers, hold the walking stick pressed in."),
     row("minimap", "Minimap", &["n"], Pad::None, "Shows or hides the minimap, as Extended's Map page does, and keeps it. On the map: a community marker suggested."),
     row("quest_helper", "Quest Helper", &["u"], Pad::None, "Shows or hides the Quest Helper (the quests' marks on the map and the minimap, and the quest tracker), as Extended's Quests page does, and keeps it."),
     row("stat_window", "Stat Window", &["f4"], Pad::None, "Shows or hides the Stat Window (health, power, HoT, PoT, AC, the stats and the resists), as Extended's Status Windows page and /stats do, and keeps it."),
     row("controls", "Controls", &["f1"], Pad::None, "This page, from play."),
+    // One-Handed Mode's (`onehand`): each one's own key is a name no keyboard
+    // has, so it does nothing until a layout or the player gives it one
+    row("smart_button", "Smart Button", &[crate::onehand::SMART], Pad::None, "One press uses the next ability that is ready on your bars, at the target you picked. Extended > Accessibility > One-Handed sets it up."),
+    row("action_menu", "Action Menu", &[crate::onehand::ACTIONS], Pad::None, "Opens large buttons for everything else: jump, map, chat, your group, your spells and your items. Again, it closes."),
+    row("go_to_target", "Go To Target", &[crate::onehand::GO], Pad::None, "Walks straight to your target and stops within reach. Any step of your own ends it."),
+    row("steering_lock", "Steering Lock", &[crate::onehand::STEER], Pad::None, "The mouse steers with no button held. Again, or Escape, gives the pointer back."),
 ];
 
 /// What a key on an ability bar's slot row does (`bar_slot`).
 const BAR_HELP: &str = "Uses the equipped spell in this slot. PC mode defaults 1 through 0 to Bar 1. Bind other gems to keys or combinations such as Shift+1 or Ctrl+2. Spell Bar Rows controls the PC rows.";
 const PC_ACTION_HELP: &str = "Uses the equipped spell in this slot. Memorize it in the spell book and wait for server confirmation. Bind a key or combination such as Shift+1 or Ctrl+2 here.";
+
+/// What a start menu window's row does (`menu_of`).
+const MENU_HELP: &str = "Opens this window straight from play, past the Start menu, and closes it again. No key until you give it one.";
+
+/// The start menu window a row opens: the message its menu entry sends.
+pub fn menu_of(row: usize) -> Option<u32> {
+    Some(match ROWS.get(row)?.id {
+        "menu_inventory" => 0x0200_0000,
+        "menu_abilities" => 0x0801_0000,
+        "menu_quests" => 0x0B0A_0000,
+        "menu_cm" => 0x0208_0000,
+        "menu_factions" => 0xAA00_0001,
+        "menu_summary" => 0x0302_0000,
+        "menu_mail" => 0x0B0B_0002,
+        _ => return None,
+    })
+}
 
 /// What a key on an item quick slot's row does (`bar_slot`).
 const ITEM_HELP: &str = "Uses the item on this quick slot, as clicking it on the Utility Bars does (Extended > HUD > Action Bars > Stacked Spell Bars shows them). No key until you give it one.";
@@ -326,6 +360,12 @@ pub fn reserved(name: &str) -> bool {
     matches!(name, "f3" | "f11" | "f12")
 }
 
+/// The keys no macro's trigger takes: `reserved`'s, and Escape and Enter
+/// (the windows' and the chat line's, which a player must always have).
+pub fn macro_reserved(name: &str) -> bool {
+    reserved(name) || matches!(name, "escape" | "enter")
+}
+
 /// The 16 buttons by their bit (`input::bit`): their names in `keys.opt` and
 /// `EQOA_PAD` and their glyphs as the windows write them.
 pub const BUTTONS: [(&str, &str); 16] = [
@@ -382,6 +422,8 @@ pub enum Alias {
     Macro,
     /// an ability bar's slot row put on it (`bar_slot`): the bar and slot
     Slot(usize, usize),
+    /// a start menu window's row put on it (`menu_of`): its message
+    Open(u32),
 }
 
 /// A field whose button went to a row of the client's keys (`Binds::button`).
@@ -581,8 +623,6 @@ impl Macro {
 pub enum MacroKey {
     /// a key of the page's and the window's own (its name)
     Reserved(String),
-    /// a key a row is on now: its name, the row's index
-    Row(String, usize),
     /// no input at all, or the macro has as many triggers as it keeps
     Nothing,
 }
@@ -598,6 +638,9 @@ pub struct Taken {
     pub rows: Vec<(u8, usize)>,
     /// the buttons given back, each now on a field
     pub freed: Vec<u8>,
+    /// (the key, the row) for each key taken off a row of the Controls page,
+    /// which has no key now (Heirloom petition 4852)
+    pub keys: Vec<(String, usize)>,
 }
 
 /// The player's bindings.
@@ -688,6 +731,7 @@ impl Binds {
         if self.pc_keys.iter().all(|k| k.as_deref() != Some(name)) && self.key_in_macros(name) { return Alias::Macro; }
         if let Some(r) = self.profile_row_on(name, true) {
             if let Some((bar, slot)) = bar_slot(r) { return Alias::Slot(bar, slot); }
+            if let Some(msg) = menu_of(r) { return Alias::Open(msg); }
             return match (ROWS[r].keys.first(), ROWS[r].pad) {
                 (Some(k), _) if *k == name => Alias::Same,
                 (Some(k), _) => Alias::To(k),
@@ -695,7 +739,29 @@ impl Binds {
                 _ => Alias::Nothing,
             };
         }
-        if matches!(name, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "0") || self.row_on(name).is_some_and(|r| self.pc_keys[r].is_some()) { Alias::Nothing } else { self.alias(name) }
+        // An override also replaces the row's alternate defaults (e.g. V
+        // for Jump or Shift+Minus for Map zoom out).
+        if matches!(name, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "0")
+            || self.row_on(name).or_else(|| default_row(name)).is_some_and(|r| self.pc_keys[r].is_some())
+        {
+            Alias::Nothing
+        } else {
+            self.alias(name)
+        }
+    }
+
+    /// Leave just this keyboard cell empty. An empty PC override masks the
+    /// shared binding and PC defaults without changing either one.
+    pub fn clear_key_profile(&mut self, row: usize, pc: bool) -> bool {
+        if self.profile_key(row, pc).is_none_or(str::is_empty) {
+            return false;
+        }
+        if pc {
+            self.pc_keys[row] = Some(String::new());
+        } else {
+            self.clear_key(row);
+        }
+        true
     }
 
     pub fn bind_key_profile(&mut self, row: usize, name: &str, pc: bool) -> Moved {
@@ -747,7 +813,7 @@ impl Binds {
             return match (ROWS[r].keys.first(), ROWS[r].pad) {
                 (Some(k), _) => Alias::To(k),
                 (None, Pad::Button(b)) => Alias::Button(b),
-                (None, _) => bar_slot(r).map_or(Alias::Nothing, |(bar, slot)| Alias::Slot(bar, slot)),
+                (None, _) => bar_slot(r).map(|(bar, slot)| Alias::Slot(bar, slot)).or_else(|| menu_of(r).map(Alias::Open)).unwrap_or(Alias::Nothing),
             };
         }
         match default_row(name) {
@@ -761,7 +827,7 @@ impl Binds {
     /// key); else that key is free.
     pub fn bind_key(&mut self, row: usize, name: &str) -> Moved {
         let old = self.key(row).map(str::to_string);
-        if old.as_deref() == Some(name) || (ROWS[row].keys.is_empty() && !matches!(ROWS[row].pad, Pad::Button(_)) && bar_slot(row).is_none()) {
+        if old.as_deref() == Some(name) || (ROWS[row].keys.is_empty() && !matches!(ROWS[row].pad, Pad::Button(_)) && bar_slot(row).is_none() && menu_of(row).is_none()) {
             return Moved::Already;
         }
         // the macros' triggers with the key give it up: the row takes it
@@ -996,13 +1062,14 @@ impl Binds {
         if chord.is_empty() {
             return Err(MacroKey::Nothing);
         }
+        // a key a row of the Controls page is on is the trigger's too: the row is
+        // left with no key (`put_trigger`). Until Heirloom petition 4852 (the
+        // owner, 2026-12-17: "yes open macro triggers to most keys") such a key
+        // was refused, and the default rows hold nearly every letter.
         for i in chord {
             if let Input::Key(k) = i {
-                if reserved(k) {
+                if macro_reserved(k) {
                     return Err(MacroKey::Reserved(k.clone()));
-                }
-                if let Some(r) = self.row_on(k).or_else(|| default_row(k).filter(|&r| !self.moved(r))) {
-                    return Err(MacroKey::Row(k.clone(), r));
                 }
             }
         }
@@ -1043,6 +1110,23 @@ impl Binds {
             return taken;
         }
         for i in &c {
+            if let Input::Key(k) = i {
+                // a row on the key gives it up: no key on it now (the page says
+                // so; the Controls page gives it another, and taking the key
+                // back there takes it out of the trigger: `bind_key`)
+                if let Some(r) = self.row_on(k) {
+                    self.set_key(r, None);
+                    taken.keys.push((k.clone(), r));
+                }
+                for r in 0..ROWS.len() {
+                    if self.pc_keys[r].as_deref() == Some(k.as_str()) {
+                        self.pc_keys[r] = Some(String::new());
+                        if !taken.keys.iter().any(|(_, t)| *t == r) {
+                            taken.keys.push((k.clone(), r));
+                        }
+                    }
+                }
+            }
             if let Input::Button(b) = *i {
                 if let Some(f) = self.field_of(b) {
                     self.pad[f as usize] = NO_BUTTON;
@@ -1105,6 +1189,27 @@ impl Binds {
             {
                 out.push(*b);
             }
+            // a key no trigger has any more goes back to the row it is the
+            // default of, if that row was left with none by a trigger
+            // (`put_trigger`) and no other row took it since
+            if let Input::Key(k) = i
+                && !self.key_in_macros(k)
+            {
+                if let Some(r) = ROWS.iter().position(|r| r.keys.first() == Some(&k.as_str()))
+                    && self.keys[r].as_deref() == Some("")
+                    && self.row_on(k).is_none()
+                {
+                    self.keys[r] = None;
+                }
+                for r in 0..ROWS.len() {
+                    if self.pc_keys[r].as_deref() == Some("")
+                        && Self::profile_default(r, true) == Some(k.as_str())
+                        && self.pc_keys.iter().all(|p| p.as_deref() != Some(k.as_str()))
+                    {
+                        self.pc_keys[r] = None;
+                    }
+                }
+            }
         }
         out
     }
@@ -1151,6 +1256,31 @@ impl Binds {
             }
         }
         out
+    }
+
+    /// The d-pad's ways (`input::bit`) that no button gives: each one's own
+    /// button is on a row of the client's keys or in a macro's trigger. A
+    /// window has them all the same (`PadEdge::frame`): with one gone its
+    /// lists could not be gone through at all (Slagbreath 7663, a player
+    /// whose → was on a key's row and whose windows went only left). A way
+    /// put on another button is that button's, and a way's own button put on
+    /// another of the game's fields stays that field's.
+    pub fn ways_lost(&self) -> u16 {
+        use crate::input::bit;
+        [bit::UP, bit::DOWN, bit::LEFT, bit::RIGHT]
+            .into_iter()
+            .filter(|w| {
+                let f = w.trailing_zeros() as u8;
+                self.pad[f as usize] == NO_BUTTON && self.field_of(f).is_none()
+            })
+            .fold(0, |all, w| all | w)
+    }
+
+    /// Whether the arrow key `name` is, in a window, the arrow it is: its row
+    /// ("Quick menu: up" and the rest) still on it, or on no key at all (as
+    /// `ways_lost`). Moved to another key, that one is the arrow.
+    pub fn window_arrow(&self, name: &str) -> bool {
+        matches!(name, "up" | "down" | "left" | "right") && default_row(name).and_then(|r| self.key(r)).is_none_or(|k| k.is_empty() || k == name)
     }
 
     /// `keys.opt`: a line for each row moved (`key.<row>=<key>`, an empty
@@ -1220,7 +1350,15 @@ impl Binds {
                 if v.is_empty() {
                     b.clear_key(r);
                 } else if valid_name(v) {
-                    b.bind_key(r, v);
+                    // a file from before these rows gives a key of theirs to
+                    // another row: as then, nothing is given back for it
+                    // (a macro's trigger may be on that row's old key)
+                    let new = ["vr_recentre", "vr_lock", "vr_talk"].map(|n| row_named(n).filter(|&o| !b.moved(o)));
+                    if let Moved::Swapped(o) = b.bind_key(r, v)
+                        && new.contains(&Some(o))
+                    {
+                        b.clear_key(o);
+                    }
                 }
             } else if let Some(f) = k.strip_prefix("pad.")
                 && let (Some(f), Some(p)) = (button(f), button(v))
@@ -1330,11 +1468,18 @@ impl Binds {
         !chord.is_empty()
     }
 
-    /// Takes a row's key away (a hand-written `key.<row>=`): its key does
-    /// nothing.
+    /// An empty `key.<row>=` or a macro taking a default key.
     fn clear_key(&mut self, row: usize) {
-        if !ROWS[row].keys.is_empty() {
-            self.keys[row] = Some(String::new());
+        self.set_key(row, None);
+    }
+
+    /// The rows left on a One-Handed row's own key by a swap have none: no
+    /// keyboard has that key (`onehand::inner`).
+    pub fn drop_inner_keys(&mut self) {
+        for keys in [&mut self.keys, &mut self.pc_keys] {
+            for k in keys.iter_mut().flatten().filter(|k| crate::onehand::inner(k)) {
+                k.clear();
+            }
         }
     }
 
@@ -1347,6 +1492,11 @@ impl Binds {
         for (r, k) in self.keys.iter().enumerate() {
             if let Some(k) = k {
                 parts.push(format!("{} on {}", ROWS[r].id, if k.is_empty() { "nothing" } else { k }));
+            }
+        }
+        for (r, k) in self.pc_keys.iter().enumerate() {
+            if let Some(k) = k {
+                parts.push(format!("{} on {} in the PC interface", ROWS[r].id, if k.is_empty() { "nothing" } else { k }));
             }
         }
         for (r, b) in self.rows.iter().enumerate() {
@@ -1397,6 +1547,8 @@ pub struct PadEdge {
     swallow: u16,
     /// the buttons down as rows' keys: (button, row)
     rows: Vec<(u8, usize)>,
+    /// the d-pad's ways down as themselves in a window (`Binds::ways_lost`)
+    ways: u16,
 }
 
 /// A frame of the controllers' buttons (`PadEdge::frame`).
@@ -1422,8 +1574,12 @@ pub struct PadFrame {
 
 impl PadEdge {
     /// One frame: `raw` the controllers' buttons, `capturing` whether a
-    /// button is awaited.
-    pub fn frame(&mut self, raw: u16, capturing: bool, b: &Binds) -> PadFrame {
+    /// button is awaited, `window` whether a window has the pad: the d-pad's
+    /// ways that no button gives are its own there (`Binds::ways_lost`), and
+    /// neither a row's key nor a macro's. One pressed before the window came
+    /// up stays what it was pressed as (the window can be the one its row
+    /// opened); one still down as the window goes is nothing until let go.
+    pub fn frame(&mut self, raw: u16, capturing: bool, window: bool, b: &Binds) -> PadFrame {
         let fresh = raw & !self.last;
         self.last = raw;
         let mut took = None;
@@ -1443,15 +1599,20 @@ impl PadEdge {
             }
             held
         });
+        self.ways &= raw;
+        if window {
+            self.ways |= fresh & !self.swallow & b.ways_lost();
+        }
         for phys in 0..16u8 {
-            if fresh & !self.swallow & (1 << phys) != 0
+            if fresh & !self.swallow & !self.ways & (1 << phys) != 0
                 && let Some(row) = b.row_of_button(phys)
             {
                 self.rows.push((phys, row));
                 rows.push((row, true));
             }
         }
-        PadFrame { fields: b.remap(raw & !self.swallow), took, caught, let_go, held: raw & !self.swallow, rows }
+        let own = raw & !self.swallow & !self.ways;
+        PadFrame { fields: b.remap(own) | if window { self.ways } else { 0 }, took, caught, let_go, held: own, rows }
     }
 }
 
@@ -1467,6 +1628,9 @@ pub enum Sent {
     /// a key on an ability bar's slot row: the bar and the slot, to play
     /// (`Play::bar_slot_key`)
     Slot(usize, usize),
+    /// a key on a start menu window's row: its message, to play
+    /// (`Play::menu_key`)
+    Open(u32),
 }
 
 /// The keys from press to release through the bindings: what each key
@@ -1482,6 +1646,11 @@ pub struct KeyEdge {
     pub space_attacks: bool,
     /// Apply the computer profile's number-row defaults.
     pub pc_mode: bool,
+    /// The computer profile is the player's: its menu keys (`menu_of`) work
+    /// in windows too, where `pc_mode` is off.
+    pub pc_menus: bool,
+    /// A window has the keys: the arrows are its (`Binds::window_arrow`).
+    pub window: bool,
 }
 
 impl KeyEdge {
@@ -1491,13 +1660,20 @@ impl KeyEdge {
     pub fn key(&mut self, name: &str, down: bool, repeat: bool, typing: bool, b: &Binds) -> Option<Sent> {
         let same = |name: &str| Some(Sent::Key(name.to_string()));
         let pc = self.pc_mode;
-        let now = |name: &str| match b.profile_alias(name, pc) {
+        let menu_pc = self.pc_menus && !pc;
+        let arrows = self.window;
+        let now = |name: &str| match menu_pc.then(|| b.profile_alias(name, true)) {
+            _ if arrows && b.window_arrow(name) => same(name),
+            Some(Alias::Open(msg)) => Some(Sent::Open(msg)),
+            _ => match b.profile_alias(name, pc) {
             Alias::Same => same(name),
             Alias::To(k) => same(k),
             Alias::Button(k) => Some(Sent::Button(k)),
             Alias::Macro => Some(Sent::Macro(name.to_string())),
             Alias::Slot(bar, slot) => Some(Sent::Slot(bar, slot)),
+            Alias::Open(msg) => Some(Sent::Open(msg)),
             Alias::Nothing => None,
+            },
         };
         if !down {
             return self.pressed.remove(name).unwrap_or_else(|| if typing { same(name) } else { now(name) });
@@ -1518,6 +1694,12 @@ impl KeyEdge {
         };
         self.pressed.insert(name.to_string(), out.clone());
         out
+    }
+
+    /// Key `name` pressed as the default layout's `to`, and so let go of (a
+    /// one-handed layout's key in a window, `onehand::window_key`).
+    pub fn press_as(&mut self, name: &str, to: &str) {
+        self.pressed.insert(name.to_string(), Some(Sent::Key(to.to_string())));
     }
 
     /// A key a capture took: its release is nothing.
@@ -1761,6 +1943,9 @@ fn modifiers((ctrl, alt, shift): (bool, bool, bool), names: [&str; 3], join: &st
 fn display_key(name: &str) -> String {
     match name {
         "" => "-".into(),
+        n if crate::onehand::inner(n) => "-".into(),
+        "numenter" => "Num Enter".into(),
+        n if n.starts_with("num") && n.chars().count() == 4 => format!("Num {}", &n[3..]),
         "space" => "Space".into(),
         "enter" => "Enter".into(),
         "escape" => "Esc".into(),
@@ -1971,6 +2156,45 @@ mod tests {
         assert_eq!(Binds::from_text(&old.to_text()), old);
     }
     #[test]
+    fn clear_one_key_survives_reload_in_both_profiles() {
+        use super::*;
+        let slot = row_named("bar3_slot1").unwrap();
+        let zoom = row_named("map_out").unwrap();
+        for pc in [false, true] {
+            let mut b = Binds::from_text("macro.1.key=y\n");
+            b.bind_row_button(zoom, bit::L3.trailing_zeros() as u8);
+            assert!(!b.clear_key_profile(slot, pc), "already empty");
+            b.bind_key_profile(slot, "-", pc);
+            assert_eq!(b.profile_alias("-", pc), Alias::Slot(2, 0));
+            let before = b.clone();
+            assert!(b.clear_key_profile(slot, pc));
+            assert!(!b.clear_key_profile(slot, pc));
+            assert_eq!(b.profile_alias("-", pc), Alias::Nothing);
+            assert_eq!(b.profile_key(zoom, pc), before.profile_key(zoom, pc));
+            assert_eq!((&b.pad, &b.rows, &b.macros), (&before.pad, &before.rows, &before.macros));
+            assert_eq!(Binds::from_text(&b.to_text()), b);
+            b.bind_key_profile(slot, "delete", pc);
+            assert_eq!(b.profile_alias("delete", pc), Alias::Slot(2, 0));
+        }
+    }
+
+    #[test]
+    fn clearing_pc_defaults_masks_all_their_keys_only_in_pc_mode() {
+        use super::*;
+        let mut b = Binds::default();
+        for id in ["jump", "map_out", "bar1_slot1"] {
+            assert!(b.clear_key_profile(row_named(id).unwrap(), true));
+        }
+        let b = Binds::from_text(&b.to_text());
+        for name in ["space", "v", "-", "_", "1"] {
+            assert_eq!(b.profile_alias(name, true), Alias::Nothing, "{name}");
+            assert_eq!(b.profile_alias(name, false), Alias::Same, "{name}");
+        }
+        assert_eq!(b.profile_alias("2", true), Alias::Slot(0, 1));
+        assert_eq!(b.controls_defaults_profile(true), Binds::default());
+    }
+
+    #[test]
     fn pc_number_defaults_preserve_overrides_and_typing() {
         use super::*;
         let mut b = Binds::default();
@@ -2029,6 +2253,25 @@ mod tests {
         assert_eq!(with_macro.profile_alias("1", true), Alias::Slot(0, 0));
         assert_eq!(with_macro.alias("1"), Alias::Macro);
     }
+
+    /// Heirloom 4989: on the PC profile, group 2, 3 and 4 moved to 9, 8 and 7
+    /// (off the second quick bar's slots) are each their own row's key, sent
+    /// on as the row's own 2, 3 and 4, before and after a restart.
+    #[test]
+    fn pc_group_targets_on_the_second_bars_keys_stay_apart() {
+        let mut b = Binds::default();
+        for (row, key) in [("target_2", "9"), ("target_3", "8"), ("target_4", "7")] {
+            b.bind_key_profile(row_named(row).unwrap(), key, true);
+        }
+        for b in [b.clone(), Binds::from_text(&b.to_text())] {
+            let mut edge = KeyEdge { pc_mode: true, ..Default::default() };
+            for (key, sent) in [("9", "2"), ("8", "3"), ("7", "4")] {
+                assert_eq!(edge.key(key, true, false, false, &b), Some(Sent::Key(sent.into())), "{key}");
+                assert_eq!(edge.key(key, false, false, false, &b), Some(Sent::Key(sent.into())), "{key} let go");
+            }
+            assert_eq!(edge.key("6", true, false, false, &b), Some(Sent::Slot(1, 0)), "the second bar keeps its untouched slots");
+        }
+    }
     use super::*;
 
     /// Set Focus and Target Focus (petition 3038) are on `[` and `]` by
@@ -2047,6 +2290,27 @@ mod tests {
         b.bind_row_button(tgt, bit::L3.trailing_zeros() as u8);
         let back = Binds::from_text(&b.to_text());
         assert_eq!(back.row_of_button(bit::L3.trailing_zeros() as u8), Some(tgt));
+    }
+
+    /// A file kept before the VR recentre row had `.`: a row moved there and
+    /// a macro on the key it left both load, and VR: recentre has none. The
+    /// control: a file kept since, the keys swapped, loads as it was kept.
+    #[test]
+    fn a_file_from_before_the_vr_recentre_row_loads_whole() {
+        let (set, vr) = (row_named("focus_set").unwrap(), row_named("vr_recentre").unwrap());
+        let b = Binds::from_text("key.focus_set=.\nmacro.1.trigger=key:[\n");
+        assert_eq!((b.key(set), b.key(vr)), (Some("."), Some("")));
+        assert_eq!((b.alias("."), b.alias("[")), (Alias::To("["), Alias::Macro), "the trigger kept");
+        assert_eq!(Binds::from_text(&b.to_text()), b);
+        let mut b = Binds::default();
+        assert!(matches!(b.bind_key(set, "."), Moved::Swapped(o) if o == vr));
+        assert_eq!((b.key(set), b.key(vr)), (Some("."), Some("[")), "the control");
+        assert_eq!(Binds::from_text(&b.to_text()), b, "the control");
+        for (id, key) in [("vr_lock", ","), ("vr_talk", ";")] {
+            let row = row_named(id).unwrap();
+            let b = Binds::from_text(&format!("key.focus_set={key}\nmacro.1.trigger=key:[\n"));
+            assert_eq!((b.key(set), b.key(row), b.alias("[")), (Some(key), Some(""), Alias::Macro), "{id}");
+        }
     }
 
     /// The default table is today's layout: every key the client's keyboard
@@ -2187,6 +2451,24 @@ mod tests {
         assert!(text.contains("key.map=y\n") && text.contains("button.map=r3\n"), "{text}");
     }
 
+    #[test]
+    fn f2_rebound_to_group_cycle_does_not_also_toggle_freecam() {
+        let cycle = row_named("cycle_target").unwrap();
+        let camera = row_named("freecam").unwrap();
+        for pc in [false, true] {
+            let mut b = Binds::default();
+            assert_eq!(b.bind_key_profile(cycle, "f2", pc), Moved::Swapped(camera));
+            let b = Binds::from_text(&b.to_text());
+            let mut edge = KeyEdge { pc_mode: pc, ..Default::default() };
+            for (row, key, action) in [(cycle, "f2", "`"), (camera, "`", "f2")] {
+                assert_eq!(b.profile_key(row, pc), Some(key));
+                for (down, repeat) in [(true, false), (true, true), (false, false)] {
+                    assert_eq!(edge.key(key, down, repeat, false, &b), Some(Sent::Key(action.into())));
+                }
+            }
+        }
+    }
+
     /// Moving a row: to a free key it goes there and its key is free; to
     /// another row's it swaps; onto itself nothing. A shifted alternate goes
     /// with its row.
@@ -2238,7 +2520,33 @@ mod tests {
         assert_eq!(t.key(use_), Some("y"));
         // a stick's row has keys; no row without keys or a button exists to
         // refuse but the bars' slots, which take a key
-        assert!(ROWS.iter().enumerate().all(|(k, r)| !r.keys.is_empty() || matches!(r.pad, Pad::Button(_)) || bar_slot(k).is_some()));
+        assert!(ROWS.iter().enumerate().all(|(k, r)| !r.keys.is_empty() || matches!(r.pad, Pad::Button(_)) || bar_slot(k).is_some() || menu_of(k).is_some()));
+    }
+
+    /// A start menu window's row (petition 7361): no key until given one;
+    /// the key put on it sends the window's message (and Camera up, whose key
+    /// it was, takes none), in the computer profile too where a window is up
+    /// (`pc_menus` without `pc_mode`).
+    #[test]
+    fn a_menu_takes_a_key() {
+        let inv = row_named("menu_inventory").unwrap();
+        let up = row_named("look_up").unwrap();
+        let mut b = Binds::default();
+        assert_eq!((b.key(inv), b.alias("i")), (None, Alias::Same));
+        assert_eq!(b.bind_key(inv, "i"), Moved::Swapped(up));
+        assert_eq!((b.key(inv), b.key(up)), (Some("i"), Some("")));
+        assert_eq!(b.alias("i"), Alias::Open(0x0200_0000));
+        assert_eq!(KeyEdge::default().key("i", true, false, false, &b), Some(Sent::Open(0x0200_0000)));
+        assert_eq!(Binds::from_text(&b.to_text()), b);
+        let mut pc = Binds::default();
+        assert_eq!(pc.bind_key_profile(inv, "i", true), Moved::Swapped(up));
+        assert_eq!(Binds::from_text(&pc.to_text()), pc);
+        let mut in_window = KeyEdge { pc_menus: true, ..Default::default() };
+        assert_eq!(in_window.key("i", true, false, false, &pc), Some(Sent::Open(0x0200_0000)));
+        assert_eq!(KeyEdge::default().key("i", true, false, false, &pc), Some(Sent::Key("i".into())), "the controller profile's i is Camera up still");
+        for r in ["menu_inventory", "menu_abilities", "menu_quests", "menu_cm", "menu_factions", "menu_summary", "menu_mail"] {
+            assert!(menu_of(row_named(r).unwrap()).is_some(), "{r}");
+        }
     }
 
     /// The bars' slots (ticket 1913; bars 3 and 4, the server owner's of
@@ -2321,7 +2629,7 @@ mod tests {
         b.bind_button(bit_index(bit::CROSS).unwrap(), bit_index(bit::CIRCLE).unwrap());
         let mut e = PadEdge::default();
         let frame = |e: &mut PadEdge, raw, capturing| {
-            let f = e.frame(raw, capturing, &b);
+            let f = e.frame(raw, capturing, false, &b);
             assert!(f.rows.is_empty(), "no row has a button");
             (f.fields, f.took)
         };
@@ -2472,6 +2780,72 @@ mod tests {
         assert!(lossy > 300, "the control: {lossy}");
     }
 
+    /// A window has the d-pad's four ways and the arrow keys whatever the
+    /// Controls page made of them (Slagbreath 7663: → on a row of the
+    /// client's keys, and every window went only left). The control: out of
+    /// a window they are what the page says.
+    #[test]
+    fn a_window_keeps_its_ways() {
+        let (right, r3) = (bit_index(bit::RIGHT).unwrap(), bit_index(bit::R3).unwrap());
+        let map = row_named("map").unwrap();
+        let stock = Binds::default();
+        assert_eq!(stock.ways_lost(), 0);
+        let mut b = Binds::default();
+        b.bind_row_button(map, right);
+        assert_eq!((b.button(right), b.ways_lost()), (NO_BUTTON, bit::RIGHT));
+        let mut e = PadEdge::default();
+        // in play: the map's key
+        assert_eq!(e.frame(bit::RIGHT, false, false, &b).rows, vec![(map, true)]);
+        // (a window came up under it: still the map's until let go)
+        let f = e.frame(bit::RIGHT, false, true, &b);
+        assert_eq!((f.fields, f.rows), (0, vec![]));
+        assert_eq!(e.frame(0, false, true, &b).rows, vec![(map, false)]);
+        // in the window: →, held and let go, no row's, and no macro's
+        let f = e.frame(bit::RIGHT | bit::LEFT, false, true, &b);
+        assert_eq!((f.fields, f.rows, f.held), (bit::RIGHT | bit::LEFT, vec![], bit::LEFT));
+        assert_eq!(e.frame(bit::RIGHT, false, true, &b).fields, bit::RIGHT, "held");
+        // the window goes with it down: nothing, until pressed again
+        let f = e.frame(bit::RIGHT, false, false, &b);
+        assert_eq!((f.fields, f.rows, f.held), (0, vec![], 0));
+        assert_eq!(e.frame(0, false, false, &b), PadFrame::default());
+        assert_eq!(e.frame(bit::RIGHT, false, false, &b).rows, vec![(map, true)]);
+        // a macro's trigger took it: the window's all the same
+        let mut m = Binds::default();
+        m.set_trigger(0, None, vec![Input::Button(right)]).unwrap();
+        assert_eq!(m.ways_lost(), bit::RIGHT);
+        let f = PadEdge::default().frame(bit::RIGHT, false, true, &m);
+        assert_eq!((f.fields, f.held), (bit::RIGHT, 0));
+        assert_eq!(PadEdge::default().frame(bit::RIGHT, false, false, &m).held, bit::RIGHT, "the macro's in play");
+        // put on another button: that one is →, and the d-pad's own that
+        // button's field, in a window too
+        let mut s = Binds::default();
+        s.bind_button(right, r3);
+        assert_eq!(s.ways_lost(), 0);
+        assert_eq!(PadEdge::default().frame(bit::R3, false, true, &s).fields, bit::RIGHT);
+        assert_eq!(PadEdge::default().frame(bit::RIGHT, false, true, &s).fields, bit::R3);
+
+        // the keyboard's: → on the turn's row, the menus' left with none
+        let turn = row_named("walk_right").unwrap();
+        let next = row_named("menu_next").unwrap();
+        let mut k = Binds::default();
+        k.set_key(turn, Some("right".into()));
+        k.set_key(next, Some(String::new()));
+        let key = |window, name: &str, b: &Binds| KeyEdge { window, ..Default::default() }.key(name, true, false, false, b);
+        assert_eq!(key(true, "right", &k), Some(Sent::Key("right".into())));
+        assert_ne!(key(false, "right", &k), Some(Sent::Key("right".into())), "in play the turn's");
+        assert_eq!(key(true, "up", &k), Some(Sent::Key("up".into())));
+        // the menus' → moved to another key: that one's, not the arrow
+        let mut v = Binds::default();
+        v.bind_key(next, "9");
+        assert_eq!(key(true, "9", &v), Some(Sent::Key("right".into())));
+        assert_ne!(key(true, "right", &v), Some(Sent::Key("right".into())));
+        // let go as what it was pressed as, though the window went meanwhile
+        let mut e = KeyEdge { window: true, ..Default::default() };
+        assert_eq!(e.key("right", true, false, false, &k), Some(Sent::Key("right".into())));
+        e.window = false;
+        assert_eq!(e.key("right", false, false, false, &k), Some(Sent::Key("right".into())));
+    }
+
     /// A button on a row presses the row's key and lets it go as the row it
     /// was pressed as, though the row moved meanwhile; one a capture takes
     /// presses nothing. The control: the same presses with nothing moved
@@ -2483,22 +2857,22 @@ mod tests {
         let mut b = Binds::default();
         b.bind_row_button(hide, r3);
         let mut e = PadEdge::default();
-        let f = e.frame(bit::R3 | bit::CROSS, false, &b);
+        let f = e.frame(bit::R3 | bit::CROSS, false, false, &b);
         assert_eq!((f.fields, f.took, f.rows), (bit::CROSS, None, vec![(hide, true)]));
-        assert_eq!(e.frame(bit::R3, false, &b).rows, vec![], "held: once");
+        assert_eq!(e.frame(bit::R3, false, false, &b).rows, vec![], "held: once");
         // moved while held (Hide UI to L3, the art onto R3): let go as Hide UI
         b.bind_row_button(hide, l3);
         b.bind_row_button(art, r3);
-        assert_eq!(e.frame(0, false, &b).rows, vec![(hide, false)]);
-        assert_eq!(e.frame(bit::R3 | bit::L3, false, &b).rows, vec![(hide, true), (art, true)], "in the buttons' order");
-        assert_eq!(e.frame(0, false, &b).rows, vec![(hide, false), (art, false)]);
+        assert_eq!(e.frame(0, false, false, &b).rows, vec![(hide, false)]);
+        assert_eq!(e.frame(bit::R3 | bit::L3, false, false, &b).rows, vec![(hide, true), (art, true)], "in the buttons' order");
+        assert_eq!(e.frame(0, false, false, &b).rows, vec![(hide, false), (art, false)]);
         // a capture's press is the capture's
-        let f = e.frame(bit::R3, true, &b);
+        let f = e.frame(bit::R3, true, false, &b);
         assert_eq!((f.took, f.rows), (Some(r3), vec![]));
-        assert_eq!(e.frame(0, false, &b).rows, vec![], "nothing to let go");
+        assert_eq!(e.frame(0, false, false, &b).rows, vec![], "nothing to let go");
         // the control
         let mut c = PadEdge::default();
-        let f = c.frame(bit::R3 | bit::L3, false, &Binds::default());
+        let f = c.frame(bit::R3 | bit::L3, false, false, &Binds::default());
         assert_eq!((f.fields, f.rows), (bit::R3 | bit::L3, vec![]));
     }
 
@@ -2626,9 +3000,9 @@ mod tests {
         assert_eq!(pad_key(0), None);
     }
 
-    /// A macro's triggers (PCSX2's list of bindings, each a chord): a key a
-    /// row is on is refused (its other key too, the attack's G, the page's
-    /// own), a free key taken (its alias the macros'); a chord of a key and
+    /// A macro's triggers (PCSX2's list of bindings, each a chord): the
+    /// page's own keys are refused (F12, Enter, Escape), a free key taken (its
+    /// alias the macros'); a chord of a key and
     /// a button takes the button off its field (the game no longer sees it
     /// there, `PadEdge` gives it to the triggers); a second macro shares the
     /// button in a chord of its own; a stick's way leaves the game's stick;
@@ -2645,17 +3019,36 @@ mod tests {
         let key = |k: &str| Input::Key(k.to_string());
         let mut b = Binds::default();
         let (talk, cycle, attack) = (row_named("talk").unwrap(), row_named("cycle_target").unwrap(), row_named("attack").unwrap());
-        assert_eq!(b.set_trigger(0, None, vec![key("q")]), Err(MacroKey::Row("q".into(), talk)));
-        assert_eq!(b.set_trigger(0, None, vec![key("y"), key("~")]), Err(MacroKey::Row("~".into(), cycle)), "a row's other key, in a chord");
         assert_eq!(b.set_trigger(0, None, vec![key("f12")]), Err(MacroKey::Reserved("f12".into())));
-        assert_eq!(b.set_trigger(0, None, vec![key("g")]), Err(MacroKey::Row("g".into(), attack)), "the attack's");
+        assert_eq!(b.set_trigger(0, None, vec![key("enter")]), Err(MacroKey::Reserved("enter".into())), "the chat line's");
+        assert_eq!(b.set_trigger(0, None, vec![key("escape")]), Err(MacroKey::Reserved("escape".into())));
         assert_eq!(b.set_trigger(0, None, vec![]), Err(MacroKey::Nothing));
         assert!(b.is_default(), "nothing refused was kept");
+        // Heirloom petition 4852: a key a row is on is the trigger's, the row
+        // left with no key; the Controls page giving the row the key back
+        // takes it out of the trigger. The control: a row on another key
+        // keeps it.
+        {
+            let mut r = Binds::default();
+            let t = r.set_trigger(0, None, vec![key("q")]).unwrap();
+            assert_eq!(t.keys, vec![("q".to_string(), talk)]);
+            assert_eq!((r.alias("q"), r.key(talk)), (Alias::Macro, Some("")), "Q the macro's, Talk keyless");
+            assert_eq!(r.key(attack), Some("g"), "the control: the attack keeps G");
+            let t = r.set_trigger(1, None, vec![key("g"), key("~")]).unwrap();
+            assert_eq!(t.keys, vec![("g".to_string(), attack)], "the attack's G; ~ is no row's own");
+            assert_eq!((r.alias("g"), r.alias("~"), r.key(cycle)), (Alias::Macro, Alias::Macro, ROWS[cycle].keys.first().copied()));
+            r.bind_key(talk, "q");
+            assert_eq!((r.alias("q"), r.key(talk), r.macros[0].triggers.len()), (Alias::Same, Some("q"), 0), "Talk takes Q back");
+            let back = Binds::from_text(&r.to_text());
+            assert_eq!((back.key(attack), back.alias("g")), (Some(""), Alias::Macro), "keys.opt keeps it");            r.clear_macros();
+            assert_eq!((r.key(attack), r.alias("g")), (Some("g"), Alias::Same), "no trigger has G: the attack's again");
+            assert!(r.is_default(), "every key back where it began");
+        }
         let (l1, cross, l3) = (bit_index(bit::L1).unwrap(), bit_index(bit::CROSS).unwrap(), bit_index(bit::L3).unwrap());
         let t = b.set_trigger(0, None, vec![key("y"), Input::Button(l1)]).unwrap();
         assert_eq!(t, Taken { fields: vec![(l1, l1)], ..Taken::default() });
         assert_eq!((b.alias("y"), b.remap(bit::L1), b.button(l1)), (Alias::Macro, 0, NO_BUTTON), "L1 is the triggers' now");
-        let f = PadEdge::default().frame(bit::L1 | bit::CROSS, false, &b);
+        let f = PadEdge::default().frame(bit::L1 | bit::CROSS, false, false, &b);
         assert_eq!((f.fields, f.held), (bit::CROSS, bit::L1 | bit::CROSS));
         // a second macro: L1 and ✕ together, and Y alone as another trigger
         b.set_trigger(1, None, vec![Input::Button(l1), Input::Button(cross)]).unwrap();

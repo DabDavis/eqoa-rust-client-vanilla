@@ -29,7 +29,7 @@
 //!   each update that changes a shader leaves the old pipelines in it.
 
 #[cfg(not(target_arch = "wasm32"))]
-pub use native::{flush, how, of, open, set_folder, settle, MOST, QUIET};
+pub use native::{flush, how, keeps, of, open, set_folder, settle, MOST, QUIET};
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use native::wanted;
 
@@ -191,6 +191,11 @@ mod native {
             // one (`fallback`)
             unsafe { device.create_pipeline_cache(&wgpu::PipelineCacheDescriptor { label: Some("pipelines"), data, fallback: true }) }
         })
+    }
+
+    /// Whether what is compiled on `device` is kept: the cache is open for it.
+    pub fn keeps(device: &wgpu::Device) -> bool {
+        OPEN.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|o| o.device == *device)
     }
 
     /// The cache for a pipeline made on `device` now (`cache:` of its

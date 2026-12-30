@@ -468,7 +468,7 @@ struct CascadeUniform {
 /// The sun's line of lit.wgsl, and a radial flora plant's return, as the
 /// receivers change them (`receivers_wgsl`).
 const SUN_LINE: &str = "    light += frame.sun.rgb * sunlight * i.base.w;\n";
-const SUN_LINE_SHADOWED: &str = "    light += frame.sun.rgb * sunlight * min(i.base.w, sun_shadow(i, n));\n";
+const SUN_LINE_SHADOWED: &str = "    light = sun_taken(light, frame.sun.rgb * sunlight, i.base.w, min(i.base.w, sun_shadow(i, n)));\n";
 const PLANT_RETURN: &str = "        return min(light, vec3<f32>(1.0));\n";
 const PLANT_RETURN_SHADOWED: &str = "        return min(light - frame.sun.rgb * (0.15 * (1.0 - sun_shadow(i, vec3<f32>(0.0, 1.0, 0.0)))), vec3<f32>(1.0));\n";
 
@@ -482,8 +482,8 @@ pub(crate) fn receivers_wgsl() -> Option<String> {
     Some([include_str!("shader.wgsl"), &lit, include_str!("sunshadow.wgsl")].join("\n"))
 }
 
-/// lit.wgsl's text `lit` with its sun line and a plant's return taking the
-/// map's visibility, as the receivers have them (Light Shadows' with the
+/// lit.wgsl's text `lit` with its sun line (`SUN_TAKEN`) and a plant's return
+/// taking the map's visibility, as the receivers have them (Light Shadows' with the
 /// sun's too, `lightshadow::receivers_wgsl`, change this further).
 pub(crate) fn shadowed_lit(lit: &str) -> Option<String> {
     // its lines as the patterns end them, whatever the checkout's (`lf`)
@@ -491,8 +491,29 @@ pub(crate) fn shadowed_lit(lit: &str) -> Option<String> {
     if lit.matches(SUN_LINE).count() != 1 || lit.matches(PLANT_RETURN).count() != 1 {
         return None;
     }
-    Some(lit.replace(SUN_LINE, SUN_LINE_SHADOWED).replace(PLANT_RETURN, PLANT_RETURN_SHADOWED))
+    Some(lit.replace(SUN_LINE, SUN_LINE_SHADOWED).replace(PLANT_RETURN, PLANT_RETURN_SHADOWED) + SUN_TAKEN)
 }
+
+/// The light where a shadow takes the sun's away (`SUN_LINE_SHADOWED`): as
+/// dark as with the sun's light gone, its hue drawn most of the way to the lit
+/// surface's. What stays there is the game's sky light alone, which the console
+/// never showed on a sunlit ground, and over the snow it is blue: a shadow on it
+/// was 57, 68, 152 where the snow round it is 169, 184, 184 (Live petition 7858,
+/// "shadows from the sun appearing blue"). In step with the map's visibility: a
+/// surface no shadow is on keeps its light to the bit.
+const SUN_TAKEN: &str = "
+fn sun_taken(rest: vec3<f32>, sun: vec3<f32>, all: f32, seen: f32) -> vec3<f32> {
+    let left = rest + sun * seen;
+    if (seen >= all) {
+        return left;
+    }
+    let one = vec3<f32>(1.0);
+    let luma = vec3<f32>(0.299, 0.587, 0.114);
+    let lit = min(rest + sun * all, one);
+    let dark = dot(min(left, one), luma) / max(dot(lit, luma), 1e-4);
+    return mix(left, lit * dark, 0.85);
+}
+";
 
 /// The models' vertex buffers as `model_pipeline` lays them out: the
 /// vertex, its instance's matrix, its instance's static light.
@@ -500,7 +521,7 @@ const VERTEX: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![0 => Float32
 const INSTANCE: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4];
 const STATIC: [wgpu::VertexAttribute; 1] = wgpu::vertex_attr_array![10 => Float32x4];
 
-fn vertex_buffers() -> [Option<wgpu::VertexBufferLayout<'static>>; 3] {
+pub(crate) fn vertex_buffers() -> [Option<wgpu::VertexBufferLayout<'static>>; 3] {
     let layout = |stride: usize, step_mode, attributes| Some(wgpu::VertexBufferLayout { array_stride: stride as u64, step_mode, attributes });
     [
         layout(size_of::<crate::Vertex>(), wgpu::VertexStepMode::Vertex, &VERTEX[..]),
@@ -614,7 +635,7 @@ pub(crate) struct Sun {
 impl Sun {
     pub(crate) fn new(device: &wgpu::Device, layouts: [&wgpu::BindGroupLayout; 3], frame_buf: &wgpu::Buffer, lit: &lit::Lit, format: wgpu::TextureFormat, traced: bool) -> Option<Sun> {
         let rt = if traced { Some(rt::Rt::new(device)?) } else { None };
-        let size = if traced { 1 } else { map_size(device) };
+        let size = if traced || crate::ahead::dry() { 1 } else { map_size(device) };
         let map = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("sun shadows"),
             size: wgpu::Extent3d { width: size, height: size, depth_or_array_layers: CASCADES as u32 },
@@ -657,7 +678,7 @@ impl Sun {
         let mut entries = vec![crate::uniform_entry(0, fs)];
         // traced, the top level in group 0 (`rt::frame_entries`)
         entries.extend(if rt.is_some() { rt::group3_entries() } else { Self::entries_for(false) });
-        let recv_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("lights and sun shadows"), entries: &entries });
+        let recv_layout = crate::kept::bind_group_layout(device, &wgpu::BindGroupLayoutDescriptor { label: Some("lights and sun shadows"), entries: &entries });
         let mut bound = vec![wgpu::BindGroupEntry { binding: 0, resource: lit.buf.as_entire_binding() }];
         let tlas = rt.as_ref().map(|rt| rt.tlas.borrow());
         let mut frame = None;
@@ -668,13 +689,13 @@ impl Sun {
             (Some(rt), Some(tlas)) => {
                 let mut w = vec![crate::uniform_entry(0, fs)];
                 w.extend(rt::water_entries(water_rf));
-                let wl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("lights and sun shadows, water's"), entries: &w });
+                let wl = crate::kept::bind_group_layout(device, &wgpu::BindGroupLayoutDescriptor { label: Some("lights and sun shadows, water's"), entries: &w });
                 let mut wb = vec![wgpu::BindGroupEntry { binding: 0, resource: lit.buf.as_entire_binding() }];
                 wb.extend(rt.bind_entries(tlas, &buf));
                 let wg = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("lights and sun shadows, water's"), layout: &wl, entries: &wb });
                 water3 = Some((wl, wg));
                 bound.extend(rt.group3_bind_entries(&buf));
-                let l = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("frame, traced"), entries: &rt::frame_entries() });
+                let l = crate::kept::bind_group_layout(device, &wgpu::BindGroupLayoutDescriptor { label: Some("frame, traced"), entries: &rt::frame_entries() });
                 frame = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("frame, traced"),
                     layout: &l,
@@ -692,8 +713,8 @@ impl Sun {
         drop(bound);
         drop(tlas);
         let text = if rt.is_some() { rt::receivers_wgsl()? } else { receivers_wgsl()? };
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("sun shadows"), source: wgpu::ShaderSource::Wgsl(text.into()) });
-        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        let module = crate::kept::shader_module(device, wgpu::ShaderModuleDescriptor { label: Some("sun shadows"), source: wgpu::ShaderSource::Wgsl(text.into()) });
+        let layout = crate::kept::pipeline_layout(device, &wgpu::PipelineLayoutDescriptor {
             label: Some("sun shadowed model"),
             bind_group_layouts: &[Some(frame_layout.as_ref().unwrap_or(layouts[0])), Some(layouts[1]), Some(layouts[2]), Some(&recv_layout)],
             immediate_size: 0,
@@ -708,7 +729,7 @@ impl Sun {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let cascade_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        let cascade_layout = crate::kept::bind_group_layout(device, &wgpu::BindGroupLayoutDescriptor {
             label: Some("sun shadow cascade"),
             entries: &[crate::uniform_entry(0, wgpu::ShaderStages::VERTEX_FRAGMENT)],
         });
@@ -724,14 +745,14 @@ impl Sun {
                 })
             })
             .collect();
-        let cast_module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("sun shadow casters"), source: wgpu::ShaderSource::Wgsl(CAST_WGSL.into()) });
-        let cast_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        let cast_module = crate::kept::shader_module(device, wgpu::ShaderModuleDescriptor { label: Some("sun shadow casters"), source: wgpu::ShaderSource::Wgsl(CAST_WGSL.into()) });
+        let cast_layout = crate::kept::pipeline_layout(device, &wgpu::PipelineLayoutDescriptor {
             label: Some("sun shadow casters"),
             bind_group_layouts: &[Some(layouts[0]), Some(layouts[1]), Some(layouts[2]), Some(&cascade_layout)],
             immediate_size: 0,
         });
         let cast_pipeline = |vs: &str, fs: Option<&str>| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            crate::kept::render_pipeline(device, &wgpu::RenderPipelineDescriptor {
                 label: Some("sun shadow casters"),
                 layout: Some(&cast_layout),
                 vertex: wgpu::VertexState { module: &cast_module, entry_point: Some(vs), compilation_options: Default::default(), buffers: &vertex_buffers() },
@@ -797,6 +818,11 @@ impl Sun {
     /// Whether the sun's term is traced (`rt`), for the receivers' WGSL.
     pub(crate) fn traced(&self) -> bool {
         self.rt.is_some()
+    }
+
+    /// Traced casters as they are: nothing of theirs is a texture's.
+    pub(crate) fn kept_casters(&self, rt: rt::GroupRt) -> GroupSun {
+        GroupSun { chunked: Vec::new(), clusters: Vec::new(), rt: Some(rt) }
     }
 
     /// A group's casters, in clusters: its members that draw an opaque
@@ -869,8 +895,12 @@ impl Sun {
                                 e.set_vertex_buffer(1, g.instances.slice(i0 * 64..(i0 + n) * 64));
                                 e.set_vertex_buffer(2, g.statics.slice(i0 * 16..(i0 + n) * 16));
                                 for (range, p) in layers {
-                                    if !solid || draws == 0 {
+                                    // (a solid one's reads no layer: not one of
+                                    // the group's, whose texture it would keep)
+                                    if !solid {
                                         e.set_bind_group(1, &p.bg, &[]);
+                                    } else if draws == 0 {
+                                        e.set_bind_group(1, &r.plain_bg, &[]);
                                     }
                                     e.draw_indexed(range.clone(), 0, 0..m.instances);
                                     draws += 1;
@@ -959,7 +989,9 @@ impl Sun {
         let lamps = self.rt.is_some() && r.lamps_traced() && view.lights.is_some();
         // and Improved Water's reflections traced (`waterrt.wgsl`)
         let reflect = self.water_rf && r.water();
-        if (k <= 0.0 || view.sun.max_element() < 0.5 / 255.0) && !look && !gi && !lamps && !reflect {
+        // and Advanced Weather's puddles (`tempest`)
+        let storm = self.rt.is_some() && r.tempest.wants_rays();
+        if (k <= 0.0 || view.sun.max_element() < 0.5 / 255.0) && !look && !gi && !lamps && !reflect && !storm {
             // traced, the structure Light Shadows' receivers still bind is
             // built once, if empty
             if let Some(rt) = &self.rt {
@@ -978,11 +1010,15 @@ impl Sun {
             if lamps {
                 // the fixed lamps' shadows Traced Light made last frame (`rtgi`)
                 let made = rt.gi.as_ref().is_some_and(|g| g.lamps_made());
-                u.lamps = [1, inside, 0, made as u32];
+                u.lamps = [1, inside | (rt::near_personal(view, items) as u32) << 16, 0, made as u32];
+                (u.own, u.own_box) = rt::own(view, items);
+            }
+            if !rt.faces {
+                u.lamps[1] |= rt::NO_FACES;
             }
             // Traced Reflections' debug view (`rt::reflect_debug`)
             u.lamps[2] = rt::reflect_debug();
-            queue.write_buffer(&self.buf, 0, bytemuck::bytes_of(&u));
+            crate::pieces::write(queue, &self.buf, 0, bytemuck::bytes_of(&u));
             let t = rt.traced.get();
             let _ = t;
             self.drawn.set((0, 0));
@@ -990,16 +1026,17 @@ impl Sun {
         }
         let mut grid = self.grid.get();
         let ends = ends(r.shadow_scale);
-        let cascades = fit_to(view.view_proj, view.eye, dir, self.size, &mut grid, ends);
+        let cascades = fit_to(r.eyes_see.unwrap_or(view.view_proj), view.eye, dir, self.size, &mut grid, ends);
         self.grid.set(grid);
-        queue.write_buffer(&self.buf, 0, bytemuck::bytes_of(&ShadowUniform::new(&cascades, k, self.size, ends)));
+        crate::pieces::write(queue, &self.buf, 0, bytemuck::bytes_of(&ShadowUniform::new(&cascades, k, self.size, ends)));
         for (c, cascade) in cascades.iter().enumerate() {
             let push = [(BACK_PUSH / cascade.depth as f64) as f32, 0.0, 0.0, 0.0];
             let u = CascadeUniform { m: cascade.m.to_cols_array_2d(), push };
-            queue.write_buffer(&self.cascade_buf, c as u64 * self.stride, bytemuck::bytes_of(&u));
+            crate::pieces::write(queue, &self.cascade_buf, c as u64 * self.stride, bytemuck::bytes_of(&u));
         }
         let (mut runs, mut draws) = (0u32, 0u32);
         for (c, cascade) in cascades.iter().enumerate() {
+            let before = draws;
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("sun shadow cascade"),
                 color_attachments: &[],
@@ -1068,6 +1105,8 @@ impl Sun {
                     Draw::Instances(..) => {}
                 }
             }
+            drop(pass);
+            crate::pieces::cut(encoder, draws - before);
         }
         self.drawn.set((runs, draws));
         true
@@ -1079,12 +1118,12 @@ impl Sun {
     /// then the strip programs' alone.
     pub(crate) fn unshadowed(&self, queue: &wgpu::Queue) {
         if self.rt.is_some() {
-            queue.write_buffer(&self.buf, 0, bytemuck::bytes_of(&rt::Uniform::zeroed()));
+            crate::pieces::write(queue, &self.buf, 0, bytemuck::bytes_of(&rt::Uniform::zeroed()));
             return;
         }
         let mut u = ShadowUniform::zeroed();
         u.params = [0.0, FADE_FROM, RANGE, 1.0 / self.size as f32];
-        queue.write_buffer(&self.buf, 0, bytemuck::bytes_of(&u));
+        crate::pieces::write(queue, &self.buf, 0, bytemuck::bytes_of(&u));
     }
 
     /// One model's opaque layers into a cascade (groups 0 and 3 set; the
@@ -1118,7 +1157,7 @@ impl Sun {
                     *current = Some(solid);
                 }
                 if !solid || !*layer {
-                    pass.set_bind_group(1, p.bind_group(), &[]);
+                    pass.set_bind_group(1, &p.bind_group(), &[]);
                     *layer = true;
                 }
                 pass.draw_indexed(0..*count, 0, 0..m.instance_count);
@@ -1130,22 +1169,26 @@ impl Sun {
 }
 
 /// The frame's lights (a bit each, in the order the receivers take them:
-/// `lit::listed`) inside a drawn model's box, whose traced shadows the
-/// zones' groups alone cast (`rt::Uniform::lamps`): a spell's light in its
-/// target, a big body's lantern, a lamp model's flame; as Light Shadows'
-/// maps leave out a body that holds its light.
+/// `lit::listed`) inside a drawn model's box (`rt::Uniform::lamps`). A
+/// light of the moment's (a spell's in its target, a held weapon's glow),
+/// in the box a body may move in: the zones' groups alone shadow it, as in
+/// Light Shadows' maps. A fixed light's (a lamp model's flame), in the
+/// model's own box: only such models (`rt::ROUND`) cast nothing for it, as
+/// the maps leave out a body that holds its light; in the box a body may
+/// move in, a fire near anyone lost every model's shadow. Never the personal light,
+/// which every body but the one under it shadows (`rt::own`).
 fn lamps_inside(view: &View, items: &[Draw]) -> u32 {
     let Some(l) = view.lights.as_ref() else { return 0 };
-    let boxes: Vec<(Vec3, Vec3)> = items
+    let boxes: Vec<(&crate::GpuModel, (Vec3, Vec3))> = items
         .iter()
         .filter_map(|i| match i {
-            Draw::Model(m) if m.casts && m.visible => m.world.get(),
+            Draw::Model(m) if m.casts && m.visible => m.world.get().map(|b| (*m, b)),
             _ => None,
         })
         .collect();
     let mut inside = 0u32;
     for (j, p) in lit::listed(view.point, l).as_slice().iter().enumerate().take(32) {
-        if boxes.iter().any(|&(lo, hi)| p.at.cmpge(lo).all() && p.at.cmple(hi).all()) {
+        if p.key != lit::PERSONAL_KEY && boxes.iter().any(|&(m, (lo, hi))| if p.fixed { m.holds(p.at) } else { p.at.cmpge(lo).all() && p.at.cmple(hi).all() }) {
             inside |= 1 << j;
         }
     }
@@ -1207,6 +1250,7 @@ mod tests {
         let s = receivers_wgsl().expect("lit.wgsl's sun line and plant return");
         assert!(s.contains("min(i.base.w, sun_shadow(i, n))") && s.contains(PLANT_RETURN_SHADOWED));
         assert!(!s.contains(SUN_LINE), "the unshadowed line gone");
+        assert!(s.contains(SUN_LINE_SHADOWED) && s.matches("fn sun_taken(").count() == 1, "a shadow keeps the ground's hue");
         assert!(s.contains("fn fs_lit_baked") && s.contains("fn sun_shadow") && CAST_WGSL.contains("fn fs_cast"));
     }
 

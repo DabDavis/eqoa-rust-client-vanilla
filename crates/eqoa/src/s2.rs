@@ -1344,18 +1344,27 @@ impl Rules {
 
     /// Load the selected server's patch art in disc order. Servers may also
     /// supply an encounter library for native and browser dungeon clients.
-    pub fn load_patch_art(&self, lib: &mut esf::Library, mut warn: impl FnMut(String)) {
+    pub fn load_patch_art(&self, lib: &mut esf::Library, warn: impl FnMut(String)) {
+        for (name, art) in self.patch_art(warn) {
+            lib.add(name, art);
+        }
+    }
+
+    /// The containers `load_patch_art` adds, by name, in its order.
+    pub fn patch_art(&self, mut warn: impl FnMut(String)) -> Vec<(String, esf::Container)> {
+        let mut out = Vec::new();
         let encounter = "dungeon-art.csf";
         let names = std::iter::once(self.art_file.as_str())
             .chain((!self.art_file.eq_ignore_ascii_case(encounter)).then_some(encounter));
         for name in names {
             if let Some(bytes) = self.folder_bytes(name) {
                 match esf::Container::open(bytes) {
-                    Ok(art) => { lib.add(name.to_ascii_uppercase(), art); }
+                    Ok(art) => out.push((name.to_ascii_uppercase(), art)),
                     Err(e) => warn(format!("s2: {name}: {e:?}")),
                 }
             }
         }
+        out
     }
 
     /// The game's words as the patcher left them in the server's folder
@@ -1676,7 +1685,7 @@ mod tests {
     #[test]
     fn the_other_builds() {
         if let Some(r) = rules("july") {
-            assert_eq!((r.auction_max_level, r.armor_set_limit, r.tints.as_ref().map(Vec::len), r.worlds.as_ref().map(Vec::len)), (50, 10, Some(30), Some(8)));
+            assert_eq!((r.auction_max_level, r.armor_set_limit, r.tints.as_ref().map(Vec::len), r.worlds.as_ref().map(Vec::len)), (60, 10, Some(30), Some(8)));
             assert_eq!((r.sell_stack, r.guild_cap), (StackTest::Plus(1), 255));
         }
         if let Some(r) = rules("ours") {

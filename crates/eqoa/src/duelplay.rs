@@ -536,14 +536,14 @@ mod tests {
         let vp = proj * glam::camera::rh::view::look_to_mat4(glam::Vec3::ZERO, glam::Vec3::NEG_Z, glam::Vec3::Y);
         let mut seen = std::collections::BTreeSet::new();
         for _ in 0..3 {
-            p.cycle_target(false, glam::Vec3::ZERO, glam::Vec3::NEG_Z, vp, vp);
+            p.cycle_target(false, glam::Vec3::ZERO, glam::Vec3::NEG_Z, 0.0, vp, vp, &mut |_| true);
             seen.insert(p.target);
         }
         assert_eq!(seen.into_iter().collect::<Vec<_>>(), vec![0x70], "the control: the pet passed over");
         let mut w = Writer::default();
         w.u8(1).u8(1).u32(0x55).u32(0x56);
         p.duel_opcode(0x1502, &down(7, 9, &w.data), None);
-        p.cycle_target(false, glam::Vec3::ZERO, glam::Vec3::NEG_Z, vp, vp);
+        p.cycle_target(false, glam::Vec3::ZERO, glam::Vec3::NEG_Z, 0.0, vp, vp, &mut |_| true);
         assert_eq!(p.target, 0x56, "the duel's pet, nearer, first");
     }
 
@@ -578,6 +578,8 @@ mod tests {
         let live = community(&p);
         assert_eq!(live.len(), 12);
         assert_eq!(disc[4].0, 530, "Chat Modes fifth");
+        let modes = disc[4].1.as_ref().unwrap();
+        assert_eq!(modes.iter().map(|m| m.1).collect::<Vec<_>>(), [0x0B01_0000, 0x0B03_0000, 0x0B03_0001, 0x0B03_0002, crate::chat::MSG_LFG], "the game's four, then LFG, once");
         assert_eq!(live[5], (1864, Some(vec![(86, crate::duel::MSG_INVITE), (1865, crate::duel::MSG_SURRENDER)])), "Duel sixth");
         assert_eq!([&live[..5], &live[6..]].concat(), disc, "the rest as the disc's");
         let s = p.start.as_mut().unwrap();

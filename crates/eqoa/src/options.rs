@@ -176,11 +176,18 @@
 //!   (the sizes, the edge and every move back, by ✕, left or right). Since
 //!   2026-11-14 they are all Touch Controls' (Size & Look, Layout);
 //! - Camera: Camera Distance (a slider: the follow orbit's zoom-out ceiling,
-//!   8 to 50, `camstyle`), Camera Turn Speed (a slider: how fast the stick
-//!   and the keys turn the view, half to three times the game's,
+//!   8 to 50, `camstyle`), 3rd Person Turn Speed and 1st Person Turn Speed
+//!   (stick and keyboard, each 25% to 300% of the game's speed,
 //!   `camstyle::turn_speed`), Screen Shake and First Person Body (Off by
 //!   default; On: the player's own arms, weapon and lower body drawn in
 //!   first person, `play::fp_body_geometry`, Heirloom ticket 4021);
+//! - VR (Early Alpha), on Windows, a warning always under its rows:
+//!   VR Headset (Off by default; On, at a second press: the game in a VR
+//!   headset from its next start, `vr`) and Snap Turn (Smooth, 30 Degrees by
+//!   default, 45 Degrees: how far a push turns in it, `vr::snap`) and Motion
+//!   Controllers (Right Hand by default, Left Hand, Off: the hand that
+//!   points, `vr::hands`) and Fill Window (On by default: the desktop window
+//!   filled with the left eye's picture; Off: all of it, between black bars);
 //! - Characters: Level of Detail (On: the game's levels of an LOD body; Off:
 //!   its near level out to its off distance, `lod.rs`), NPC/PC Display (a
 //!   slider and its number: the NPCs and players kept in view, the game's 24
@@ -198,7 +205,9 @@
 //!   World until Ground Fog took its row, 2026-10-30) and Feet on Slopes
 //!   (On, by default since the owner's of 2026-11-26: a biped's legs fitted
 //!   to the ground under each foot as drawn, `feet`; Off, the game's: the
-//!   uphill foot in the hill);
+//!   uphill foot in the hill) and Footprints (Off, the game's, by default;
+//!   On: prints in sand and snow where the characters near walk,
+//!   `footprints`);
 //! - Sound: Sound in Background (one setting for every window: off, a window
 //!   not in front is not heard, `audio::set_heard`) and natively Output
 //!   Device (Default, the system's, followed when it changes, or a device
@@ -332,6 +341,7 @@
 
 use crate::bindpage::ControlsPage;
 use crate::macropage::MacrosPage;
+use crate::pc_cursor;
 use crate::pointer::{Hits, key, rows_rect};
 use crate::settings::{BRIGHTNESS_STEPS, CAMERA_MAX, CAMERA_MIN, CAMERA_STEP, ClientOptions, ENTITY_SLOTS_GAME, ENTITY_SLOTS_MAX, ENTITY_SLOTS_STEP, ENTITY_VIEW_GAME, ENTITY_VIEW_MAX, ENTITY_VIEW_STEP, Focus, FrameRate, HUD_SCALE_MAX, HUD_SCALE_MIN, NAME_DISTANCE_GAME, NAME_DISTANCE_MAX, NAMEPLATE_MIN, SHADOW_DISTANCE_GAME, SHADOW_DISTANCE_MAX, SHADOW_DISTANCE_STEP, TOUCH_EDGE_MAX, TOUCH_EDGE_STEP, TOUCH_OPACITY_MAX, TOUCH_OPACITY_MIN, TOUCH_OPACITY_STEP, TOUCH_SIZE_MAX, TOUCH_SIZE_MIN, TOUCH_SIZE_STEP, TURN_MAX, TURN_MIN, TURN_STEP};
 use vi::fpu::{Ee, F};
@@ -679,7 +689,7 @@ fn search_lines(results: &[(usize, i32)]) -> Vec<String> {
     if results.is_empty() {
         return vec!["Nothing matches: try other words".to_string()];
     }
-    let mut out: Vec<String> = results.iter().take(SEARCH_MOST).map(|&(c, i)| format!("{} - {}", label_of(i), category(c).name)).collect();
+    let mut out: Vec<String> = results.iter().take(SEARCH_MOST).map(|&(c, i)| format!("{} - {}", lang::text(label_of(i)), lang::text(category(c).name))).collect();
     if results.len() > SEARCH_MOST {
         out.push(format!("{} more: add a word", results.len() - SEARCH_MOST));
     }
@@ -690,7 +700,7 @@ impl WndOptions {
     /// Search's edit box has the keys: typed characters are its
     /// (`viewer`: Backspace 8, Enter 13, Escape 27, the arrows 17 and 18).
     pub fn typing(&self) -> bool {
-        self.page == 3 && self.search.editing
+        (self.page == 3 && self.search.editing) || (self.page == 5 && self.macros.typing)
     }
 
     /// Search's edit box opened over Extended's first menu, on the words
@@ -719,7 +729,7 @@ impl WndOptions {
         self.search.sel = 0;
         self.search.open = true;
         let lines = search_lines(&self.search.results).len();
-        Self::extended_window(vui, r, &self.window, &mut self.search.window, 440, lines, &format!("{SEARCH}: {q}"));
+        Self::extended_window(vui, r, &self.window, &mut self.search.window, 440, lines, &format!("{}: {q}", lang::text(SEARCH)));
     }
 
     /// Row `item` of page `c` opened as the folders would open it: its
@@ -770,6 +780,9 @@ impl WndOptions {
             return self.controls.point(p);
         }
         if self.page == 5 {
+            if self.macros.typing {
+                return self.macros.edit_point(p);
+            }
             return self.macros.point(p);
         }
         if self.typing() {
@@ -798,6 +811,11 @@ impl WndOptions {
             return vec![key::CROSS];
         }
         let mut keys = crate::pointer::steps(self.row, k, key::UP, key::DOWN);
+        if self.cursor_row(k).is_some() {
+            // Both the label and the whole Select button activate this row.
+            keys.push(key::CROSS);
+            return keys;
+        }
         match h / HIT_ROWS {
             1 if keys.is_empty() => keys.push(key::RIGHT),
             2 => keys.push(key::LEFT),
@@ -874,6 +892,10 @@ impl WndOptions {
 
     /// A key let go: the Controls or Macros page's held direction ends.
     pub fn release(&mut self, key: i32) {
+        if self.page == 5 && self.macros.typing {
+            self.macros.edit_key_up(key);
+            return;
+        }
         if self.typing() {
             self.search.edit.key_up(key);
             return;
@@ -968,6 +990,10 @@ impl WndOptions {
         if self.save_count != 0 {
             return;
         }
+        if self.page == 5 && self.macros.typing {
+            self.macros.edit_key(vui, &*r, key, now, cues);
+            return;
+        }
         if self.typing() {
             match self.search.edit.key(vui, &*r, key, now, cues) {
                 crate::editbox::EditUp::Done(_) => {
@@ -1031,6 +1057,7 @@ impl WndOptions {
                 o.compact = s.compact;
                 o.no_damage = s.no_damage;
                 crate::settings::set_client(self.saved_client);
+                crate::settings::drop_one_hand_changes();
                 crate::settings::set_binds(self.saved_binds.clone());
                 if self.spell_bar_scale_edited {
                     crate::hudlayout::set_piece_scale_percent(crate::hudlayout::Piece::SpellBars, self.saved_spell_bar_scale);
@@ -1141,8 +1168,8 @@ impl WndOptions {
     /// stops at its end with sound 9. Items from 12 on are the client's
     /// Extended rows (`EXTENDED_ITEMS`): Level of Detail, Screen Shake (18),
     /// Capture Controller (19) and Sound in Background (21) turn over,
-    /// Brightness (13), Fog (20), Camera Distance (15) and Camera Turn Speed
-    /// (17) step as a volume does (stopping at their ends with sound 9),
+    /// Brightness (13), Fog (20), Camera Distance (15) and both turn speeds
+    /// step as a volume does (stopping at their ends with sound 9),
     /// Frame Rate (14) goes round 30, 60 and the display's, Controller Focus
     /// (16) round its seven and Ability Bars (22) round 2, 3 and 4 as Battle
     /// Music goes round its tracks; NPC/PC Display (23) steps by eights from
@@ -1246,6 +1273,12 @@ impl WndOptions {
                     }
                 };
                 match self.item {
+                    item if crate::accessibility::Vision::item(item) => {
+                        c.vision.change(item, d);
+                    }
+                    item if crate::onehand::Settings::item(item) => cues.push(if c.onehand.change(item, d) { 11 } else { 9 }),
+                    pc_cursor::SYSTEM..=pc_cursor::ARROW => c.pc_cursor.select(self.item),
+                    CURSOR_SIZE => cues.push(if c.pc_cursor.step_size(d) { 11 } else { 9 }),
                     12 => c.lod = !c.lod,
                     18 => c.screen_shake = !c.screen_shake,
                     // A/D Keys (petition 2909): Strafe or Turn, the keyboard's
@@ -1265,6 +1298,17 @@ impl WndOptions {
                     SHOW_FPS => c.show_fps = !c.show_fps,
                     // Update Notices (`update::asks`)
                     29 => c.update_notices = !c.update_notices,
+                    // Language (`language`): the words read at the next start,
+                    // their file downloaded now if it is not here (`langpack`)
+                    LANGUAGE => match crate::language::step(c.language, d) {
+                        Some(l) => {
+                            c.language = l;
+                            crate::langpack::pick(l);
+                        }
+                        None => cues.push(9),
+                    },
+                    // Auto Download (`langpack::open`)
+                    LANGUAGE_AUTO => c.language_auto = !c.language_auto,
                     // Overlapping Names: the plates kept from the next
                     // frame (`play::labels`)
                     34 => c.overlapping_names = !c.overlapping_names,
@@ -1303,12 +1347,18 @@ impl WndOptions {
                     // on the Buff Window's icons from the next frame
                     // (`buffwnd::timers`)
                     BUFF_TIMERS => c.buff_timers = !c.buff_timers,
+                    BLOOD_COUNT => c.blood_count = !c.blood_count,
                     // Stat Window (petition 2925): the panel drawn or not
                     // from the next frame (`statwnd`)
                     STAT_WINDOW => c.stat_window = !c.stat_window,
+                    // Stat Maximums (petition 6972): Summary's caps drawn or
+                    // not from the next frame (`trainer::stat_text`)
+                    STAT_MAXES => c.stat_maxes = !c.stat_maxes,
                     // Item Slot Icons (petitions 2926, 2928): Item or Slot,
                     // the quick slots drawn so from the next frame (`hudmenu`)
                     ITEM_ICONS => c.item_icons = !c.item_icons,
+                    // Bar Counts (Heirloom petition 4928): the next frame
+                    BAR_COUNTS => c.bar_counts = !c.bar_counts,
                     // Inventory (petition 3118): the item menu's grid or the
                     // game's list, its order and the comparison, from the
                     // next frame (`itemmenu`)
@@ -1360,6 +1410,9 @@ impl WndOptions {
                     // Strafe Speed: Retail or Match Forward, the walk's from
                     // the next frame (`walker::move_stick_matched`)
                     STRAFE_SPEED => c.strafe_match = !c.strafe_match,
+                    // Stick Dead Zone: Default, then 5% to 60%, round; the
+                    // pads' from the next frame (`input::Gamepads::poll`)
+                    STICK_DEAD_ZONE_ROW => c.stick_dead_zone = crate::input::step_dead_zone(c.stick_dead_zone, d),
                     // Foliage Density: Retail, 2x, 3x round (the swatches
                     // grown again at the next frame, `flora::Flora::frame`)
                     FOLIAGE_DENSITY => {
@@ -1391,6 +1444,7 @@ impl WndOptions {
                     crate::minimapcolor::SPELLS_SHOWN_ITEM => c.minimap_spells_mine = !c.minimap_spells_mine,
                     // Loading Tips: from the next loading screen (`tips`)
                     84 => c.loading_tips = !c.loading_tips,
+                    POINT_POPUPS => c.point_popups = !c.point_popups,
                     // the Map: the map, the minimap and the waypoints from
                     // the next frame (`Play::map_frame`; off, an open map
                     // closes)
@@ -1408,6 +1462,8 @@ impl WndOptions {
                     // Minimap Scroll Frame: the scroll or the window's frame
                     // round the minimap from the next frame (`map::mini`)
                     91 => c.minimap_scroll = !c.minimap_scroll,
+                    // Group Finder Button: in the minimap's corner or not
+                    FINDER_BUTTON => c.finder_button = !c.finder_button,
                     // Map Markers: the map's camps and coaches from its next
                     // frame (`map::markers`)
                     43 => c.map_markers = !c.map_markers,
@@ -1472,6 +1528,12 @@ impl WndOptions {
                     // Feet on Slopes: the legs fitted or not from the next
                     // frame (`feet`)
                     FEET_ON_SLOPES => c.feet_on_slopes = !c.feet_on_slopes,
+                    // Were Form Armor: each were form made anew at once
+                    // (`play::bare_were`)
+                    WERE_FORM_ARMOR => c.were_form_armor = !c.were_form_armor,
+                    // Footprints: laid from the next frame, or all let go
+                    // (`viewer`, `footprints`)
+                    FOOTPRINTS => c.footprints = !c.footprints,
                     // Improved Water: the water drawn so from the next frame
                     // (`viewer`, `render::water`)
                     IMPROVED_WATER => c.improved_water = !c.improved_water,
@@ -1512,6 +1574,44 @@ impl WndOptions {
                     // next frame, nothing made again (`render::rt::Dark`)
                     DARK_PLACES => c.dark_places = (c.dark_places as i32 + d.signum()).rem_euclid(2) as u8,
                     TRACED_REFLECTIONS => c.traced_reflections = !c.traced_reflections,
+                    // VR Headset: read as the game starts (`vr::headset::open`)
+                    // off at once, on at a second press: the page's warning
+                    // (`VR_WARNING`) taken first (`arm`)
+                    VR_HEADSET => {
+                        if c.vr_headset {
+                            c.vr_headset = false;
+                        } else if self.arm(cues) {
+                            c.vr_headset = true;
+                            cues.push(8);
+                        }
+                    }
+                    // Snap Turn: from the next push (`viewer::App::sticks`)
+                    SNAP_TURN => {
+                        let all = crate::settings::SNAP_TURNS;
+                        let at = all.iter().position(|&v| v == c.snap_turn).unwrap_or(0) as i32;
+                        c.snap_turn = all[(at + d.signum()).rem_euclid(all.len() as i32) as usize];
+                    }
+                    // Motion Controllers: from the next frame (`viewer::App::vr_hands`)
+                    VR_HAND => {
+                        use crate::vr::hands::Main;
+                        let all = [Main::Right, Main::Left, Main::Off];
+                        let at = all.iter().position(|&v| v == c.vr_hand).unwrap_or(0) as i32;
+                        c.vr_hand = all[(at + d.signum()).rem_euclid(3) as usize];
+                    }
+                    // View Lock: off at once, on at a second press, as it can
+                    // make one sick; from the next frame (`vr::lock`)
+                    VR_LOCK => {
+                        if c.vr_lock {
+                            c.vr_lock = false;
+                        } else if self.arm(cues) {
+                            c.vr_lock = true;
+                            cues.push(8);
+                        }
+                    }
+                    // Voice Commands: from the next hold (`vr::voice`)
+                    VR_VOICE => c.vr_voice = !c.vr_voice,
+                    // Fill Window: from the next frame (`vr::headset`)
+                    VR_FILL => c.vr_fill = !c.vr_fill,
                     // Shadow Distance: a step of 125 from the game's 250 to
                     // 1000, the shadows' reach from the next frame (`viewer`)
                     57 => {
@@ -1552,6 +1652,9 @@ impl WndOptions {
                     TERRAIN_BLENDING => c.terrain_blending = !c.terrain_blending,
                     PROCEDURAL_GRASS => c.procedural_grass = !c.procedural_grass,
                     WET_SURFACES => c.wet_surfaces = !c.wet_surfaces,
+                    // Advanced Weather: Off, On, Ultra, from the next frame
+                    // (`tempest`)
+                    ADVANCED_WEATHER => c.advanced_weather = (c.advanced_weather as i32 + d.signum()).rem_euclid(3) as u8,
                     MATERIAL_DETAIL => c.material_detail = !c.material_detail,
                     // HDR Lighting: Dynamic Lighting's range from the next
                     // frame (`viewer`, `render::set_hdr`)
@@ -1662,6 +1765,9 @@ impl WndOptions {
                     // Spell Bar Opacity (ticket 1953): the stacked bars' frames
                     // from the next frame (`hudmenu::HudMenus::draw_stacked`)
                     SPELL_BAR_OPACITY => slide(&mut c.spell_bar_opacity, 0, 100, 10),
+                    // Slot Highlight (petition 7366): the chosen slot's outline
+                    // from the next frame (`hudmenu::slot_highlight`)
+                    SLOT_HIGHLIGHT => c.slot_highlight = crate::numcolor::step(c.slot_highlight, d),
                     // Spell Bar Layout (2026-11-18): Stacked or 2 Columns, the
                     // stacked bars from the next frame
                     // (`hudmenu::HudMenus::draw_stacked`)
@@ -1685,12 +1791,16 @@ impl WndOptions {
                     // back (`WndOptions::keep`)
                     AUTO_SAVE => c.auto_save = !c.auto_save,
                     // the Chat Tabs rows (ticket 1951): the kind's lines to
-                    // Main or a tab, round Main and the three, from the next
+                    // Main or a tab, round Main and the four (LFG's closed too,
+                    // after the last), from the next
                     // line (`chat::WndChat::set_tabs`)
                     item if chat_tab_kind(item).is_some() => {
                         let k = chat_tab_kind(item).unwrap_or(0);
-                        let n = crate::chat::TABS as i32 + 1;
-                        c.chat_tabs[k] = (c.chat_tabs[k] as i32 + if d < 0 { n - 1 } else { 1 }).rem_euclid(n) as u8;
+                        let closed = crate::chat::TABS as i32 + 1;
+                        let n = closed + i32::from(item == CHAT_TAB_LFG);
+                        let at = if c.chat_tabs[k] == crate::chat::LFG_CLOSED { closed } else { c.chat_tabs[k] as i32 };
+                        let to = (at + if d < 0 { n - 1 } else { 1 }).rem_euclid(n);
+                        c.chat_tabs[k] = if to == closed { crate::chat::LFG_CLOSED } else { to as u8 };
                     }
                     // Auto-Cast and Auto Target (`autocast`): from the next
                     // game frame
@@ -1700,6 +1810,23 @@ impl WndOptions {
                     AUTO_HEAL_GROUP => c.auto_heal_group = !c.auto_heal_group,
                     // Auto Target Swap (petition 3921): the next game frame
                     AUTO_TARGET_SWAP => c.auto_target_swap = !c.auto_target_swap,
+                    // Auto-Cast Take Turns (petitions 4909, 4910): the next
+                    // auto cast
+                    AUTO_TAKE_TURNS => c.auto_take_turns = !c.auto_take_turns,
+                    // the Music Player (`jukebox`): on or off at the next
+                    // frame (`Play`'s `Sound::jukebox`); with no disc tracks
+                    // it stays off
+                    MUSIC_PLAYER => {
+                        crate::jukebox::set_playing(!crate::jukebox::playing());
+                        if crate::jukebox::count() == 0 {
+                            cues.push(9);
+                        }
+                    }
+                    // Music Track: round the disc's list, the new one started
+                    // while the player is on
+                    MUSIC_TRACK => c.music_track = crate::jukebox::step(d).min(255) as u8,
+                    MUSIC_SHUFFLE => c.music_shuffle = !c.music_shuffle,
+                    MUSIC_REPEAT => c.music_repeat = crate::jukebox::repeat_step(c.music_repeat, d),
                     // Weapon Swap Back (work board 1581): a weapon set's next
                     // 0x0022 (`gear::use_message`)
                     WEAPON_SWAP_BACK => c.weapon_swap_back = !c.weapon_swap_back,
@@ -1714,6 +1841,7 @@ impl WndOptions {
                     ATTACK_ABILITIES => c.attack_abilities = !c.attack_abilities,
                     // R2 Channel Switch: R2's next hold (`Play::chat_channel_step`)
                     R2_CHANNELS => c.r2_channels = !c.r2_channels,
+                    HOLD_SCROLL => c.hold_scroll = !c.hold_scroll,
                     // Move Touch Pad: the pad's parts dragged and pinched once
                     // the menu is left (`touch::editing`); a mode, not kept
                     MOVE_TOUCH => crate::touch::set_editing(!crate::touch::editing()),
@@ -1787,8 +1915,8 @@ impl WndOptions {
                     61 => slide(&mut c.touch_opacity, TOUCH_OPACITY_MIN, TOUCH_OPACITY_MAX, TOUCH_OPACITY_STEP),
                     62 => slide(&mut c.touch_edge, 0, TOUCH_EDGE_MAX, TOUCH_EDGE_STEP),
                     15 => slide(&mut c.camera_distance, CAMERA_MIN, CAMERA_MAX, CAMERA_STEP),
-                    17 => {
-                        let t = &mut c.camera_turn;
+                    THIRD_PERSON_TURN | FIRST_PERSON_TURN => {
+                        let t = if self.item == FIRST_PERSON_TURN { &mut c.first_person_turn } else { &mut c.third_person_turn };
                         if (d < 0 && *t > TURN_MIN) || (d > 0 && *t < TURN_MAX) {
                             *t = (*t as i32 + d.signum() * TURN_STEP as i32).clamp(TURN_MIN as i32, TURN_MAX as i32) as u16;
                             cues.push(11);
@@ -1919,6 +2047,14 @@ impl WndOptions {
                     }
                 }
             }
+            return false;
+        }
+        // A click may move the highlight and confirm before the next draw.
+        if let Some(item) = self.cursor_row(self.row) {
+            let mut c = crate::settings::client();
+            c.pc_cursor.select(item);
+            crate::settings::set_client(c);
+            cues.push(11);
             return false;
         }
         // ✕ on Texture Folder shows it, as left and right do (`change`); on
@@ -2097,13 +2233,14 @@ impl WndOptions {
         self.armed = None;
         let cat = category(c);
         let path = self.path();
-        let long = cat.items.len() > STANDARD_PAGE_ITEMS;
+        let entries = page_entries(cat);
+        let long = entries > STANDARD_PAGE_ITEMS;
         // the Preset page's its menu entry's, "Graphics: High"
         let title = if cat.name == PRESET_PAGE { preset_label(&crate::settings::client()) } else { titled(&path, cat.name) };
         if long {
-            Self::extended_window(vui, r, &self.window, &mut self.window2, 440, cat.items.len(), &title);
+            Self::extended_window(vui, r, &self.window, &mut self.window2, 440, entries, &title);
         } else {
-            self.page_window(vui, r, menu_rows(cat.items.len()));
+            self.page_window(vui, r, menu_rows(entries));
             self.window2.set_title(Some(&wide(&title)));
         }
     }
@@ -2251,7 +2388,7 @@ impl WndOptions {
             2 => self.draw_sound(vui, r, o),
             3 => {
                 // A long page has its own title and takes the menu's place.
-                if self.cat.is_none_or(|c| category(c).items.len() <= STANDARD_PAGE_ITEMS) {
+                if self.cat.is_none_or(|c| page_entries(category(c)) <= STANDARD_PAGE_ITEMS) {
                     let p = self.path();
                     // the deepest menu open, a folder's one page over the menu above it
                     if self.grp.is_none() || p.get(..1).is_some_and(|f| lone(f).is_some()) {
@@ -2270,7 +2407,10 @@ impl WndOptions {
                 }
             }
             4 => self.controls.draw(vui, r, &mut self.window2, &mut self.controls_cues),
-            5 => self.macros.draw(vui, r, &mut self.window2, &mut self.controls_cues),
+            5 => {
+                self.macros.draw(vui, r, &mut self.window2, &mut self.controls_cues);
+                self.macros.draw_edit(vui, r, &mut self.controls_cues);
+            }
             _ => {}
         }
         let w = |id: i32| wide(vui.words.get(id, vui.language));
@@ -2394,25 +2534,46 @@ impl WndOptions {
         self.draw_rows_painted(vui, r, labels, values, &[]);
     }
 
+    fn cursor_row(&self, row: i32) -> Option<i32> {
+        if self.page != 3 { return None; }
+        let &item = category(self.cat?).items.get(row as usize)?;
+        matches!(item, pc_cursor::SYSTEM..=pc_cursor::ARROW).then_some(item)
+    }
+
+    /// The rows over the open page's first item (`page_lead`).
+    fn lead(&self) -> i32 {
+        if self.page != 3 { return 0; }
+        self.cat.map_or(0, |c| page_lead(category(c)))
+    }
+
     /// `draw_rows` with a value drawn in its own colour where `paints` gives
     /// one (a Number Colors row's, `numcolor::swatch`), shadowed so a light
     /// one reads on the window; every other as the game's pages draw them.
     fn draw_rows_painted(&mut self, vui: &Vui, r: &mut dyn Raster, labels: &[Vec<u16>], values: &[Option<Vec<u16>>], paints: &[Option<[f32; 4]>]) {
         self.window2.draw(vui, r);
         let width = self.window2.size[0];
+        let first = self.lead() + 1;
         for (k, label) in labels.iter().enumerate() {
             let c = UI_COLORS[(self.row == k as i32) as usize];
-            self.window2.text_box(vui, r, label, 40, k as i32 + 1, width - 80, 1, c, 0);
-            self.hits.push(rows_rect(&self.window2, vui, r, 40, k as i32 + 1, width - 176 - 48, 1), LABEL + k as i32);
+            self.window2.text_box(vui, r, label, 40, k as i32 + first, width - 80, 1, c, 0);
+            self.hits.push(rows_rect(&self.window2, vui, r, 40, k as i32 + first, width - 176 - 48, 1), LABEL + k as i32);
         }
         if (0..labels.len() as i32).contains(&self.row) {
-            self.window2.tick_r(vui, r, 36, self.row + 1, true);
+            self.window2.tick_r(vui, r, 36, self.row + first, true);
         }
         for (k, v) in values.iter().enumerate() {
             let Some(v) = v else { continue };
-            let row = k as i32 + 1;
-            self.window2.draw_frame(vui, r, width - 176, row, 132, 1, if self.row == k as i32 { 96 } else { 64 });
+            let row = k as i32 + first;
+            let arrows = self.row == k as i32 && self.cursor_row(self.row).is_none();
+            self.window2.draw_frame(vui, r, width - 176, row, 132, 1, if arrows { 96 } else { 64 });
             let (c, shadow) = paints.get(k).copied().flatten().map_or((UI_COLORS[0], 0), |c| (c, 1));
+            if shadow != 0 && crate::accessibility::Vision::item(self.item) {
+                // A pale sample needs a dark field on the parchment.
+                let x = self.window2.top_left()[0] + width - 176;
+                let y = self.window2.row_center(vui, r, row)[1] - 5;
+                let height = vui.font_height(r) - 7;
+                vui.fill_rectangle(r, [[x,y],[x+132,y+height]], [0.0,0.0,0.0,1.0]);
+            }
             self.window2.text_box(vui, r, v, width - 176, row, 132, 1, c, 8 | 2 | shadow);
             // the frame's two halves (its side arrows are glyphs)
             let at = self.window2.top_left()[0] + width - 176;
@@ -2582,12 +2743,20 @@ impl WndOptions {
             self.armed = None;
         }
         let labels: Vec<Vec<u16>> = cat.items.iter().map(|&i| {
+            // ("Track" is also the quest journal's, to follow a quest)
+            if i == MUSIC_TRACK && lang::on() {
+                return wide(&lang::text("Music track"));
+            }
             wide(if i == 22 && crate::settings::pc_mode() { "Spell Bar Rows" } else { label_of(i) })
         }).collect();
         let values: Vec<Option<Vec<u16>>> = cat.items.iter().map(|&i| transfer_row(i).map_or_else(|| value_text(vui, i), |row| Some(wide(&self.transfer.value(row))))).collect();
         let paints: Vec<Option<[f32; 4]>> = cat.items.iter().map(|&i| value_paint(i)).collect();
         self.draw_rows_painted(vui, r, &labels, &values, &paints);
         let width = self.window2.size[0];
+        let first = page_lead(cat) + 1;
+        if first > 1 {
+            self.window2.text_box(vui, r, &wide(PACK_WARNING), 40, 1, width - 80, PACK_WARNING_ROWS, PACK_WARNING_COLOR, 8);
+        }
         let knob = vui.entry(166).uv1[0];
         let at = self.window2.top_left()[0] + width - 180;
         // a number ends before its slider's left arrow, two units off it:
@@ -2597,9 +2766,9 @@ impl WndOptions {
         for (k, &item) in cat.items.iter().enumerate() {
             let Some((t, number)) = slider_at(item) else { continue };
             let k = k as i32;
-            self.window2.draw_hscroll(vui, r, width - 180, k + 1, 140, t, if self.row == k { 32 } else { 0 });
+            self.window2.draw_hscroll(vui, r, width - 180, k + first, 140, t, if self.row == k { 32 } else { 0 });
             let mid = at + (t * (140 - knob) as f32) as i32 + knob / 2;
-            self.halves(rows_rect(&self.window2, vui, r, width - 180, k + 1, 140, 1), at - 4, mid, at + 144, k);
+            self.halves(rows_rect(&self.window2, vui, r, width - 180, k + first, 140, 1), at - 4, mid, at + 144, k);
             if let Some(n) = number {
                 // with its unit where that stands clear of the label, bare
                 // where it would not (a long label's: F3 20261025-071119, a
@@ -2607,10 +2776,15 @@ impl WndOptions {
                 let with = wide(&format!("{n}{}", slider_unit(item)));
                 let clear = 40 + self.window2.text_width(vui, r, &labels[k as usize]) + 6;
                 let s = if end - self.window2.text_width(vui, r, &with) >= clear { with } else { wide(&n.to_string()) };
-                self.window2.text_box(vui, r, &s, 40, k + 1, end - 40, 1, UI_COLORS[(self.row == k) as usize], 0x10);
+                self.window2.text_box(vui, r, &s, 40, k + first, end - 40, 1, UI_COLORS[(self.row == k) as usize], 0x10);
             }
         }
-        let legend = cat.items.len() as i32 + 2;
+        if cat.note == Note::Vr {
+            let at = cat.items.len() as i32 + 2;
+            self.window2.text_box(vui, r, &wide(VR_WARNING_HEAD), 40, at, width - 80, 1, VR_WARNING_COLOR, 8);
+            self.window2.text_box(vui, r, &wide(VR_WARNING), 40, at + 1, width - 80, VR_WARNING_ROWS, UI_COLORS[0], 0);
+        }
+        let legend = page_entries(cat) as i32 + 2;
         self.back_legend(vui, r, legend);
         if let Some(note) = self.page_note(c) {
             self.legend_note(vui, r, legend, &note);
@@ -2639,13 +2813,29 @@ impl WndOptions {
                 "Press again to rebuild"
             } else if preset_of_row(self.item).is_some() {
                 "Press again to apply"
+            } else if self.item == VR_HEADSET {
+                "Press again if you accept"
+            } else if self.item == VR_LOCK {
+                "Can cause nausea: press again"
             } else {
                 "Press again to reset"
             }
             .to_string());
         }
         match CATEGORIES[c].note {
-            Note::Movement => (self.item == PLAYERS_PASS).then(|| "Always on in Heroic Raids".to_string()),
+            Note::Vr => Some(match self.item {
+                VR_HEADSET => "Takes effect at next start",
+                VR_HAND => "The hand that points",
+                VR_LOCK => "Moving your head moves nothing",
+                VR_VOICE => "Say \"voice help\" for the list",
+                VR_FILL => "No black bars on the PC screen",
+                _ => "Turning in the headset",
+            }.to_string()),
+            Note::Movement => match self.item {
+                PLAYERS_PASS => Some("Always on in Heroic Raids".to_string()),
+                STICK_DEAD_ZONE_ROW => Some("Raise it if a stick drifts".to_string()),
+                _ => None,
+            },
             Note::Reads => Some(touch_note(self.item, &crate::settings::client().touch_opts(), crate::touch::drawn_here).unwrap_or_else(crate::input::reads)),
             Note::Server => self.server_note.clone().filter(|_| matches!(self.item, 23 | 24)),
             Note::Scale => match self.item {
@@ -2663,6 +2853,7 @@ impl WndOptions {
                 DARK_PLACES => Some(dark_note(&crate::settings::client())),
                 TRACED_REFLECTIONS => Some(reflect_note(&crate::settings::client(), tracer(true))),
                 SPELL_EFFECTS => Some(spell_effects_note(crate::settings::client().spell_effects)),
+                ADVANCED_WEATHER => Some(advanced_weather_note(&crate::settings::client()).to_string()),
                 MATERIAL_DETAIL => {
                     let c = crate::settings::client();
                     Some(if c.material_detail && !c.dynamic_lighting { "Needs Dynamic Lighting" } else { "Relief and highlights" }.to_string())
@@ -2714,8 +2905,11 @@ impl WndOptions {
                 HUD_SAVE => Some("Saves the HUD as it is now".to_string()),
                 HUD_PROFILE if crate::hudlayout::picked().is_some() => Some("Puts this layout on the HUD".to_string()),
                 76 if crate::hudlayout::unlocked() => Some(if crate::settings::pc_mode() { "Drag, pin or unpin each piece" } else { "Leave the menu and drag the pieces; the minimap's corner resizes it" }.to_string()),
+                pc_cursor::SYSTEM => Some("Uses your usual pointer and size".to_string()),
+                pc_cursor::ARROW => Some("The blue menu arrow, pointing up and left".to_string()),
+                CURSOR_SIZE if crate::settings::client().pc_cursor.is_system() => Some("Size applies to custom cursors".to_string()),
                 SPELL_BAR_SIZE => Some("Also adjustable by dragging in Move HUD".to_string()),
-                ITEM_QUICKBARS if !crate::settings::pc_mode() => Some("Shown with Stacked Spell Bars".to_string()),
+                ITEM_QUICKBARS if !crate::settings::pc_mode() => Some("Unstacked, a page after the items".to_string()),
                 _ => None,
             },
             Note::ChatTabs => Some("Name a tab in chat: /tabname 1 Loot".to_string()),
@@ -2725,7 +2919,11 @@ impl WndOptions {
                 AUTO_SAVE => Some("Back saves your changes".to_string()),
                 item => transfer_row(item).map(|row| self.transfer.note(row)),
             },
+            Note::ColorVision => Some(if self.item == SLOT_HIGHLIGHT { "The chosen slot on the bars" } else { "Auto follows mode or contrast" }.to_string()),
+            Note::CustomColors => Some("Editing enables Custom".to_string()),
+            Note::OneHand => Some("Controls page changes its keys".to_string()),
             Note::None => None,
+            Note::Language => Some(crate::language::note(crate::settings::language())),
             Note::World => (self.item == CHARACTER_REFLECTIONS).then(|| mirror_note(&crate::settings::client())),
         }
     }
@@ -2890,6 +3088,17 @@ fn ray_note(c: &ClientOptions, t: Tracer) -> String {
     .to_string()
 }
 
+/// Advanced Weather's note: what it is, and whose light the storm takes.
+fn advanced_weather_note(c: &crate::settings::ClientOptions) -> &'static str {
+    match c.advanced_weather {
+        0 => "Puddles, lit fog, lying snow",
+        _ if c.weather == 0 => "Needs Weather above 0",
+        _ if !(c.dynamic_lighting && c.sun_shadows) => "Best with Sun Shadows",
+        _ if c.ray_tracing => "Ray traced storms",
+        _ => "Storms lit by the world",
+    }
+}
+
 /// And while Traced Light is chosen: what its way does, or what it needs
 /// (`t` as Ray Tracing's, with a ray's hit given back).
 fn traced_note(c: &ClientOptions, t: Tracer) -> String {
@@ -2985,13 +3194,72 @@ const CENTER: [i32; 2] = [320, 246];
 /// A row is drawn by its item (`value_text`, or `slider_at` for a slider)
 /// and shown on the page of the category that lists it (`CATEGORIES`).
 const EXTENDED_ITEMS: &[(i32, &str)] = &[
+    (600, "Colorblind Mode"),
+    (crate::onehand::LAYOUT, "One-Handed Mode"),
+    (crate::onehand::BUTTON, "Smart Button"),
+    (crate::onehand::BARS, "Smart Button Uses"),
+    (crate::onehand::HEAL, "Heal Below"),
+    (crate::onehand::ATTACK, "Starts the Attack"),
+    (crate::onehand::REACH, "Go To Target Stops"),
+    (crate::onehand::STRIP, "On-Screen Buttons"),
+    (crate::onehand::SIZE, "On-Screen Button Size"),
+    (crate::onehand::HISTORY, "Chat History Key"),
+    (601, "High Contrast"),
+    (602, "Con labels"),
+    (603, "Combat signs"),
+    (604, "Bar markers"),
+    (605, "Map symbols"),
+    (607, "Effect marks"),
+    (608, "Chat tags"),
+    (610, "Red con"),
+    (611, "Yellow con"),
+    (612, "White con"),
+    (613, "Dark blue con"),
+    (614, "Light blue con"),
+    (615, "Green con"),
+    (616, "Damage dealt"),
+    (617, "Damage received"),
+    (618, "Healing"),
+    (619, "Health"),
+    (620, "Power"),
+    (621, "Active effect"),
+    (622, "Debuff"),
+    (623, "NPC"),
+    (624, "Player"),
+    (625, "Pet"),
+    (626, "Mercenary"),
+    (627, "PvP"),
+    (628, "Spell merchant"),
+    (629, "Smith"),
+    (630, "Merchant"),
+    (631, "Banker"),
+    (632, "Trainer"),
+    (633, "Coach"),
+    (634, "Quest giver"),
+    (635, "Say"),
+    (636, "Tells"),
+    (637, "Group"),
+    (638, "Guild"),
+    (639, "Shouts"),
+    (640, "Combat"),
+    (641, "Loot"),
+    (642, "Rolls"),
+    (643, "Experience"),
+    (644, "System"),
+    (645, "Raid"),
+    (646, "Show [PC]"),
+    (647, "Show [NPC]"),
+    (648, "Show [Pet]"),
+    (649, "Show [Merc]"),
+    (650, "Show [PvP]"),
     (12, "Level of Detail"),
     (13, "Brightness"),
     (14, "Frame Rate Limit"),
     (SHOW_FPS, "Show FPS"),
     (15, "Camera Distance"),
     (16, "Controller Focus"),
-    (17, "Camera Turn Speed"),
+    (THIRD_PERSON_TURN, "3rd Person Turn Speed"),
+    (FIRST_PERSON_TURN, "1st Person Turn Speed"),
     (18, "Screen Shake"),
     (19, "Capture Controller"),
     (20, "Fog"),
@@ -3003,6 +3271,8 @@ const EXTENDED_ITEMS: &[(i32, &str)] = &[
     (26, "VSync"),
     (27, "Name Distance"),
     (29, "Update Notices"),
+    (LANGUAGE, "Language"),
+    (LANGUAGE_AUTO, "Auto Download"),
     (30, "Text Filter"),
     (32, "Playback Device"),
     (33, "Display Mode"),
@@ -3071,6 +3341,7 @@ const EXTENDED_ITEMS: &[(i32, &str)] = &[
     (100, "Experience"),
     (101, "System"),
     (SPELL_BAR_OPACITY, "Spell Bar Opacity"),
+    (SLOT_HIGHLIGHT, "Slot Highlight"),
     (PETS_PASS, "Walk Through Pets"),
     (PLAYERS_PASS, "Walk Through Players"),
     (SHARED_SHORTCUTS, "Shared Shortcuts"),
@@ -3079,10 +3350,13 @@ const EXTENDED_ITEMS: &[(i32, &str)] = &[
     (RESET_TOUCH, "Reset Touch Layout"),
     (TOUCH_LAYOUT, "Button Layout"),
     (CHAT_TAB_RAID, "Raid"),
+    (CHAT_TAB_LFG, "LFG"),
     (TARGET_LEVEL, "Target Level"),
     (WEATHER, "Weather"),
+    (ADVANCED_WEATHER, "Advanced Weather"),
     (WEAPON_SWAP_BACK, "Weapon Swap Back"),
     (R2_CHANNELS, "R2 Changes Channel"),
+    (HOLD_SCROLL, "Hold to Scroll"),
     (PACK_MEMORY, "Pack Memory"),
     (PACK_PRECACHE, "Precache Textures"),
     (PACK_COMPRESS, "Pack Compression"),
@@ -3090,8 +3364,15 @@ const EXTENDED_ITEMS: &[(i32, &str)] = &[
     (SPELL_BAR_LAYOUT, "Spell Bar Layout"),
     (UTILITY_LAYOUT, "Utility Bar Layout"),
     (HEALTH_NUMBERS, "Health Numbers"),
+    (POINT_POPUPS, "Point Popups"),
     (GROUP_EFFECTS, "Group Buffs"),
     (HUD_SCALE, "HUD Size"),
+    (pc_cursor::SYSTEM, pc_cursor::label(pc_cursor::SYSTEM)),
+    (pc_cursor::CREST, pc_cursor::label(pc_cursor::CREST)),
+    (pc_cursor::LEAF, pc_cursor::label(pc_cursor::LEAF)),
+    (pc_cursor::FANG, pc_cursor::label(pc_cursor::FANG)),
+    (pc_cursor::ARROW, pc_cursor::label(pc_cursor::ARROW)),
+    (CURSOR_SIZE, "Cursor Size"),
     (NAMEPLATE_SCALE, "Name Plate Size"),
     (CHAT_WIDTH, "Chat Width"),
     (CHAT_ROWS, "Chat Rows"),
@@ -3103,8 +3384,11 @@ const EXTENDED_ITEMS: &[(i32, &str)] = &[
     (CHAT_TEXT_SIZE, "Chat Text Size"),
     (AD_KEYS, "A/D Keys"),
     (BUFF_TIMERS, "Buff Timers"),
+    (BLOOD_COUNT, "Blood Count"),
     (STAT_WINDOW, "Stat Window"),
+    (STAT_MAXES, "Stat Maximums"),
     (ITEM_ICONS, "Item Slot Icons"),
+    (BAR_COUNTS, "Bar Counts"),
     (HOTKEY_LABEL, "Hotkey Label Size"),
     (SPELL_COOLDOWNS, "Spell Cooldowns"),
     (HUD_PROFILE, "Load HUD Layout"),
@@ -3126,6 +3410,7 @@ const EXTENDED_ITEMS: &[(i32, &str)] = &[
     (OWN_PLATE, "Own Name Plate"),
     (COACH_TALK, "Coach Talk on Arrival"),
     (STRAFE_SPEED, "Strafe Speed"),
+    (STICK_DEAD_ZONE_ROW, "Stick Dead Zone"),
     (TARGET_OF_TARGET, "Target of Target"),
     (300, crate::minimapcolor::LABELS[0]),
     (301, crate::minimapcolor::LABELS[1]),
@@ -3144,7 +3429,10 @@ const EXTENDED_ITEMS: &[(i32, &str)] = &[
     (HUD_SAVE, "Save HUD Layout"),
     (TOWN_MAP, "Town Map First"),
     (MAP_HD, "HD Map"),
+    (FINDER_BUTTON, "Group Finder Button"),
     (FEET_ON_SLOPES, "Feet on Slopes"),
+    (FOOTPRINTS, "Footprints"),
+    (WERE_FORM_ARMOR, "Were Form Armor"),
     (FIELD_OF_VIEW, "Field of View"),
     (MAX_BRIGHTNESS, "Max Brightness"),
     (SATURATION, "Saturation"),
@@ -3160,6 +3448,11 @@ const EXTENDED_ITEMS: &[(i32, &str)] = &[
     (COMBAT_TEXT, "Combat Text"),
     (AUTO_HEAL_GROUP, "Auto-Cast Group Heals"),
     (AUTO_TARGET_SWAP, "Auto-Target Swap"),
+    (AUTO_TAKE_TURNS, "Auto-Cast Take Turns"),
+    (MUSIC_PLAYER, "Music Player"),
+    (MUSIC_TRACK, "Track"),
+    (MUSIC_SHUFFLE, "Shuffle"),
+    (MUSIC_REPEAT, "Repeat"),
     (SPELL_EFFECTS, "Spell Effect Limit"),
     (IMPROVED_WATER, "Improved Water"),
     (CHARACTER_REFLECTIONS, "Character Reflections"),
@@ -3181,6 +3474,18 @@ const EXTENDED_ITEMS: &[(i32, &str)] = &[
     (RAY_TRACING, "Ray Tracing"),
     (TRACED_LIGHT, "Traced Light"),
     (TRACED_REFLECTIONS, "Traced Reflections"),
+    #[cfg(windows)]
+    (VR_HEADSET, "VR Headset"),
+    #[cfg(windows)]
+    (SNAP_TURN, "Snap Turn"),
+    #[cfg(windows)]
+    (VR_HAND, "Motion Controllers"),
+    #[cfg(windows)]
+    (VR_LOCK, "View Lock"),
+    #[cfg(windows)]
+    (VR_VOICE, "Voice Commands"),
+    #[cfg(windows)]
+    (VR_FILL, "Fill Window"),
     (DARK_PLACES, "Dark Places"),
     (AUTO_WEAPON_SWAP, "Auto Weapon Swap"),
     (TRANSFER_SAVE, "Save to Account"),
@@ -3200,8 +3505,9 @@ const OFF_HERE: &str = "Off on this server";
 const DEFAULT_OFF_HERE: &str = "Off by default on this server";
 
 const CHAT_TAB_RAID: i32 = 109;
+const CHAT_TAB_LFG: i32 = 510;
 /// One Chat Tabs row for each kind, in `chat::Kind::ALL`'s order.
-const CHAT_TAB_ITEMS: [i32; crate::chat::KINDS] = [92, 93, 94, 95, 96, 97, 98, 99, 100, 101, CHAT_TAB_RAID];
+const CHAT_TAB_ITEMS: [i32; crate::chat::KINDS] = [92, 93, 94, 95, 96, 97, 98, 99, 100, 101, CHAT_TAB_RAID, CHAT_TAB_LFG];
 
 /// The kind (`chat::Kind::ALL`'s index) a Chat Tabs row sends to a tab.
 fn chat_tab_kind(item: i32) -> Option<usize> {
@@ -3210,6 +3516,8 @@ fn chat_tab_kind(item: i32) -> Option<usize> {
 
 /// Spell Bar Opacity's item (a player's ticket 1953).
 const SPELL_BAR_OPACITY: i32 = 102;
+/// Slot Highlight's (petition 7366).
+const SLOT_HIGHLIGHT: i32 = 296;
 /// Pets Pass Through's item (Thorinoak's ticket 1977).
 const PETS_PASS: i32 = 103;
 const PLAYERS_PASS: i32 = 441;
@@ -3289,6 +3597,9 @@ pub(crate) const UTILITY_LAYOUT: i32 = 210;
 /// pets."). 220, as Utility Bar Layout's 210; the server's `qol::POWER_BARS`
 /// turns it off with Power Bars.
 pub(crate) const HEALTH_NUMBERS: i32 = 220;
+/// Point Popups' item (Heirloom petition 4583): the training and mastery
+/// points' windows, or their words in the chat.
+pub(crate) const POINT_POPUPS: i32 = 499;
 /// Group Effects' item (jibrish, 2026-11-22: "add very small / tiny icon
 /// versions for the buffs group members have"). 230, as Health Numbers' 220;
 /// the server's `qol::PET_EFFECTS` turns it off with Pet Effects.
@@ -3313,6 +3624,16 @@ pub(crate) const AUTO_HEAL_GROUP: i32 = 380;
 /// Combat's page (a long page since); off with Auto-Cast. 381, not the next
 /// free, as Debuff Icons' 260 (380 is Auto-Cast Group Heals', built beside it).
 pub(crate) const AUTO_TARGET_SWAP: i32 = 381;
+/// Auto-Cast Take Turns' item (Heirloom petitions 4909, 4910), after Auto
+/// Target Swap on Combat's page; off with Auto-Cast. 382, beside 380 and 381.
+pub(crate) const AUTO_TAKE_TURNS: i32 = 382;
+/// The Music Player's rows (the owner, 2026-12-19: "a mp3 player that plays
+/// the discs songs", `jukebox`), a page of Gameplay's: the player on or off,
+/// the track by name, Shuffle, Repeat. 502-505.
+pub(crate) const MUSIC_PLAYER: i32 = 502;
+pub(crate) const MUSIC_TRACK: i32 = 503;
+pub(crate) const MUSIC_SHUFFLE: i32 = 504;
+pub(crate) const MUSIC_REPEAT: i32 = 505;
 /// Spell Effects' item (jibrish, 2026-12-06: "make this adjustable ... default
 /// PC is 64 but they can turn it down to 24 and maybe increase it to 96"): how
 /// many spell visuals play at once (`settings::ClientOptions::spell_effects`),
@@ -3333,6 +3654,9 @@ const MATERIAL_DETAIL: i32 = 489;
 const TERRAIN_BLENDING: i32 = 490;
 const PROCEDURAL_GRASS: i32 = 491;
 const WET_SURFACES: i32 = 492;
+/// Advanced Weather's item (2026-12-26; `ClientOptions::advanced_weather`),
+/// under Weather.
+const ADVANCED_WEATHER: i32 = 540;
 
 /// Ray Tracing's item (Extended > Graphics > Ray Tracing, 2026-12-07): Sun Shadows traced
 /// on a card that traces rays (`render::rt`). 403, not the next free: 395
@@ -3348,6 +3672,31 @@ pub(crate) const TRACED_LIGHT: i32 = 404;
 /// (`render::rt::reflect`), after Traced Light's row. 405, the next free
 /// (420 and 430 to 433 are other branches').
 pub(crate) const TRACED_REFLECTIONS: i32 = 405;
+/// The VR Headset page's items (Extended > System, on Windows): the game in a
+/// VR headset from its next start (`vr`), and how far a push turns in it
+/// (`vr::snap`). 530 to 533: 507 is Were Form Armor's, and others below are open branches'.
+const VR_HEADSET: i32 = 530;
+const SNAP_TURN: i32 = 531;
+/// The hand that points (`vr::hands`).
+const VR_HAND: i32 = 532;
+/// The desktop window filled with an eye's picture (`vr::headset`).
+const VR_FILL: i32 = 533;
+/// The picture held to the head (`vr::lock`), and `vr::voice`. (534 to 540 are
+/// near other open branches'.)
+const VR_LOCK: i32 = 550;
+const VR_VOICE: i32 = 551;
+/// VR Headset's page's warning, always on it (Jibrish, 2026-12-26: "the menus
+/// need to CLEARLY say this is an early alpha"): its heading, and its words in
+/// `VR_WARNING_ROWS` rows. VR Headset turns on at a second press under it.
+const VR_WARNING_HEAD: &str = "EARLY ALPHA: USE WITH CARE";
+const VR_WARNING: &str = "VR is unfinished and may have bugs, freezes or flicker. It may cause nausea, dizziness or eye strain: stop at once if you feel unwell. You can't see the room around you: clear your play area and be aware of your surroundings.";
+const VR_WARNING_ROWS: i32 = 7;
+const VR_WARNING_COLOR: [f32; 4] = [0.6, 0.05, 0.02, 1.0];
+/// Texture Packs' page's warning, in red over its rows (Jibrish,
+/// 2026-12-28), in `PACK_WARNING_ROWS` rows with a row clear under them.
+const PACK_WARNING: &str = "WARNING: CAUSES LAG. An 8gb graphics card is the recommended minimum, 12gb is recommended. With 12gb+, set pack memory to 8gb. Under 8gb, use at your own risk: it will lag.";
+const PACK_WARNING_ROWS: i32 = 6;
+const PACK_WARNING_COLOR: [f32; 4] = [0.75, 0.03, 0.02, 1.0];
 /// Dark Places' item (Extended > Graphics > Ray Tracing, 2026-12-07): how Traced Light's
 /// Bounce Light draws caves, dungeons and rooms (`render::rt::Dark`), after
 /// Traced Light's row. 406, the next free.
@@ -3361,6 +3710,12 @@ pub(crate) const DARK_PLACES: i32 = 406;
 pub(crate) const DPS_COLUMNS: i32 = 272;
 pub(crate) const DPS_SORT: i32 = 273;
 const SHOW_FPS: i32 = 274;
+/// Language's item (Extended > System > Language, 2026-12-25). 520, clear of
+/// the numbers open branches take.
+pub(crate) const LANGUAGE: i32 = 520;
+/// Auto Download's, under it: a language's file, and newer ones, fetched by a
+/// start in it (jibrish, 2026-12-26).
+pub(crate) const LANGUAGE_AUTO: i32 = 521;
 /// Own Name Plate's item (Heirloom petition 3081), with Name Plates' rows.
 /// 291, not the next free, as Damage Taken's 290 (`numcolor::TAKEN_ITEM`).
 const OWN_PLATE: i32 = 291;
@@ -3379,6 +3734,8 @@ const MERC_RAID: i32 = 472;
 /// `qol::AUTO_CAST` turns them off with the automation.
 pub(crate) const COACH_TALK: i32 = 292;
 pub(crate) const STRAFE_SPEED: i32 = 293;
+/// Stick Dead Zone (petition 7358): `input::step_dead_zone`.
+const STICK_DEAD_ZONE_ROW: i32 = 295;
 pub(crate) const TARGET_OF_TARGET: i32 = 294;
 /// Foliage's rows (Heirloom petition 3197, 2026-11-26): Foliage Density
 /// (Retail, 2x, 3x: `vi::flora::System::density`) and Foliage Reacts (Off,
@@ -3395,12 +3752,22 @@ pub(crate) const HUD_SAVE: i32 = 341;
 /// Town Map First's (Live petition 5650): M in a town opens the map on the
 /// town (`map::Map::show`), on UI's Map page.
 pub(crate) const TOWN_MAP: i32 = 342;
+/// Group Finder Button's (the owner's of 2026-12-28, on by default): the
+/// group finder's icon in the minimap's corner, on UI's Map page.
+pub(crate) const FINDER_BUTTON: i32 = 344;
 /// HD Map's (Heirloom 4576, off by default): the map's zone pictures at
 /// twice the detail, on UI's Map page.
 pub(crate) const MAP_HD: i32 = 488;
 /// Feet on Slopes' (the owner's of 2026-11-26, on by default): a biped's legs
 /// fitted to the ground under each foot (`feet`), on Graphics' Characters page.
 pub(crate) const FEET_ON_SLOPES: i32 = 343;
+/// Footprints' (the owner's of 2026-12-16, off by default): prints in sand and
+/// snow (`footprints`), under Feet on Slopes. 500, past every other.
+pub(crate) const FOOTPRINTS: i32 = 500;
+const WERE_FORM_ARMOR: i32 = 507;
+/// Hold to Scroll's (Heirloom petition 4830, off by default): a direction held
+/// on a controller keeps walking the ability bar, on HUD's Action Bars page.
+pub(crate) const HOLD_SCROLL: i32 = 501;
 /// Improved Water (2026-12-07, Graphics > World; `ClientOptions::improved_water`).
 pub(crate) const IMPROVED_WATER: i32 = 396;
 /// Character Reflections (2026-12-08, Graphics > World, with Improved Water;
@@ -3429,7 +3796,7 @@ const PRESET_PAGE: &str = "Preset";
 /// The Preset page's entry in the Graphics menu and its title: "Graphics:"
 /// and the preset `c`'s rows are ("Graphics: High"), Custom when none.
 fn preset_label(c: &ClientOptions) -> String {
-    format!("{}: {}", F_GRAPHICS[0], crate::presets::Preset::of(c).map_or("Custom", |p| p.name()))
+    format!("{}: {}", lang::text(F_GRAPHICS[0]), lang::text(crate::presets::Preset::of(c).map_or("Custom", |p| p.name())))
 }
 
 /// The preset a Preset row puts on.
@@ -3522,6 +3889,7 @@ pub(crate) const DPS_MERC_ROWS: i32 = 279;
 /// shows, All (as many as fit, the default) or 5 to 25 (`dpsmeter::LINES`).
 pub(crate) const DPS_LINES: i32 = 281;
 
+const CURSOR_SIZE: i32 = 656;
 const HUD_SCALE: i32 = 240;
 const NAMEPLATE_SCALE: i32 = 241;
 const CHAT_WIDTH: i32 = 242;
@@ -3537,6 +3905,9 @@ const CHAT_WAKE_ON_MESSAGE: i32 = 248;
 const CHAT_TEXT_SIZE: i32 = 249;
 /// A/D Keys' item (petition 2909). 250, as Interface Size's 240s.
 const AD_KEYS: i32 = 250;
+/// Third person keeps the original shared slider's item.
+const THIRD_PERSON_TURN: i32 = 17;
+const FIRST_PERSON_TURN: i32 = 506;
 /// First Person Body's item (Heirloom ticket 4021: "see your arms and
 /// weapons in first person"), on Gameplay's Camera page: the player's own
 /// body drawn in first person, its head left out (`play::fp_body_geometry`).
@@ -3549,8 +3920,19 @@ pub(crate) const COMBAT_TEXT: i32 = 374;
 /// time left on each icon), Stat Window (`statwnd`), Item Slot Icons (the
 /// item quick slots' items' own icons, `hudmenu`).
 pub(crate) const BUFF_TIMERS: i32 = 251;
+/// Blood Count's item (Heirloom petition 4730): a vampire's Units of Blood on
+/// an icon of the Buff Window's own.
+pub(crate) const BLOOD_COUNT: i32 = 493;
 pub(crate) const STAT_WINDOW: i32 = 252;
+/// Stat Maximums' item (Live petition 6972, the owner's yes 2026-12-25):
+/// Character > Summary's stat caps shown or not.
+pub(crate) const STAT_MAXES: i32 = 494;
 pub(crate) const ITEM_ICONS: i32 = 253;
+/// Bar Counts' item (Heirloom petition 4928, the owner's yes 2026-12-19):
+/// counts on the item quick slots and a ranged weapon set's ammunition, after
+/// Item Slot Icons on Action Bars; off with the spell bars' extras. 383, the
+/// next free after Auto-Cast Take Turns' 382.
+pub(crate) const BAR_COUNTS: i32 = 383;
 /// Spell Cooldowns (petition 2946), with HUD Extras' rows.
 pub(crate) const SPELL_COOLDOWNS: i32 = 255;
 /// Mouseover Casting (petition 2960), with Combat's rows (the PC's).
@@ -3569,7 +3951,15 @@ const SLOW_UNFOCUSED: i32 = 82;
 /// What a category's page says beside its Back legend.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Note {
+    /// that the language chosen is the next start's (`language::note`)
+    Language,
+    /// where a one-handed layout's keys are changed (`onehand`)
+    OneHand,
+    ColorVision,
+    CustomColors,
     None,
+    /// that VR Headset waits for the next start, and where Snap Turn is
+    Vr,
     Movement,
     /// what Character Reflections needs, or does, while it is chosen
     /// (`mirror_note`)
@@ -3655,11 +4045,12 @@ const F_MERCS: &[&str] = &["Mercenaries"];
 /// been used (`folder_shown`)
 const F_TOUCH: &[&str] = &["Touch Screen"];
 const F_SYSTEM: &[&str] = &["System"];
+const F_ACCESS: &[&str] = &["Accessibility"];
 
 /// Extended's pages, each a page of `MENU_MOST` rows at most, in their
 /// folders' order. A row the server turns off says so on its page
 /// (`page_note`); a row neither interface shows here is in no page.
-const ALL_CATEGORIES: [Category; 39] = [
+const ALL_CATEGORIES: [Category; 51] = [
     // Graphics: Display (natively Display Mode first, F3 20261024-201507: full
     // screen was F11's alone), the picture's quality, the lights with every
     // row Dynamic Lighting carries under it, the effects, the world, its
@@ -3682,20 +4073,20 @@ const ALL_CATEGORIES: [Category; 39] = [
     // Traced Light, whose Bounce Light it shapes
     Category { name: "Ray Tracing", items: &[RAY_TRACING, TRACED_LIGHT, DARK_PLACES, TRACED_REFLECTIONS], note: Note::Lighting, folder: F_GRAPHICS },
     // what the effect volumes and spells draw, and the weather
-    Category { name: "Effects", items: &[SPELL_EFFECTS, 63, 37, 47, WEATHER], note: Note::Lighting, folder: F_GRAPHICS },
+    Category { name: "Effects", items: &[SPELL_EFFECTS, 63, 37, 47, WEATHER, ADVANCED_WEATHER], note: Note::Lighting, folder: F_GRAPHICS },
     // World Distance under Fog: past the game's fog only Fog turned down
     // shows the farther ground
     Category { name: "World", items: &[20, WORLD_DISTANCE, IMPROVED_WATER, CHARACTER_REFLECTIONS, IMPROVED_SKY, 25, TERRAIN_BLENDING, WET_SURFACES], note: Note::World, folder: F_GRAPHICS },
     Category { name: "Foliage", items: &[36, FOLIAGE_DENSITY, FOLIAGE_DISTANCE, FOLIAGE_REACTS, PROCEDURAL_GRASS], note: Note::None, folder: F_GRAPHICS },
-    Category { name: "Characters", items: &[23, 24, 12, 46, FEET_ON_SLOPES], note: Note::Server, folder: F_GRAPHICS },
+    Category { name: "Characters", items: &[23, 24, 12, 46, FEET_ON_SLOPES, FOOTPRINTS, WERE_FORM_ARMOR], note: Note::Server, folder: F_GRAPHICS },
     Category { name: "Texture Packs", items: TEXTURES, note: Note::Textures, folder: F_GRAPHICS },
     // HUD: its layout, its size and sharpness, the spell and utility bars,
     // the windows of the player's own state, the group's and raid's bars, the
-    // target's box, the name plates
+    // target's box, the name plates and the PC mouse pointer
     Category { name: "HUD Layout", items: &[76, HUD_SAVE, HUD_PROFILE, 77], note: Note::Hud, folder: F_HUD },
     Category { name: "Size & Sharpness", items: &[HUD_SCALE, 40, 30], note: Note::None, folder: F_HUD },
     Category { name: "Action Bars", items: ACTION_BARS, note: Note::Hud, folder: F_HUD },
-    Category { name: "Status Windows", items: &[83, BUFF_TIMERS, STAT_WINDOW, FACTION_TRACK, FACTION_TRACK_STYLE], note: Note::Faction, folder: F_HUD },
+    Category { name: "Status Windows", items: &[83, BUFF_TIMERS, BLOOD_COUNT, STAT_WINDOW, STAT_MAXES, POINT_POPUPS, FACTION_TRACK, FACTION_TRACK_STYLE], note: Note::Faction, folder: F_HUD },
     // the pet's buff icons beside the group's: the server turns both off at
     // once (Mercs in Raid List on Mercenaries > Visibility since 2026-12-09)
     Category { name: "Group & Raid", items: &[86, HEALTH_NUMBERS, GROUP_EFFECTS, 58, 49], note: Note::None, folder: F_HUD },
@@ -3703,11 +4094,12 @@ const ALL_CATEGORIES: [Category; 39] = [
     Category { name: "Target", items: &[TARGET_OF_TARGET, TARGET_LEVEL, NPC_DEBUFFS], note: Note::None, folder: F_HUD },
     // (Merc Names on Mercenaries > Visibility since 2026-12-09)
     Category { name: "Name Plates", items: &[27, NAMEPLATE_SCALE, 34, OWN_PLATE], note: Note::None, folder: F_HUD },
+    Category { name: "Mouse", items: &[pc_cursor::SYSTEM, pc_cursor::CREST, pc_cursor::LEAF, pc_cursor::FANG, pc_cursor::ARROW, CURSOR_SIZE], note: Note::Hud, folder: F_HUD },
     // Chat: the box and its typing, then where each kind of line goes
     Category { name: "Chat Window", items: CHAT_WINDOW, note: Note::Links, folder: F_CHAT },
     Category { name: "Chat Tabs", items: &CHAT_TAB_ITEMS, note: Note::ChatTabs, folder: F_CHAT },
     // Map & Quests
-    Category { name: "Map", items: &[41, 42, TOWN_MAP, MAP_HD, 87, 91, 43], note: Note::None, folder: F_MAP },
+    Category { name: "Map", items: &[41, 42, TOWN_MAP, MAP_HD, 87, 91, FINDER_BUTTON, 43], note: Note::None, folder: F_MAP },
     Category { name: "Quests", items: &[44, 45, 85], note: Note::None, folder: F_MAP },
     Category { name: "Minimap Colors", items: &[300, 301, 302, 303, 304, 305, 306, crate::minimapcolor::SPELLS_SHOWN_ITEM], note: Note::None, folder: F_MAP },
     // Combat: the automation, the attacks and weapon sets, the floating
@@ -3722,9 +4114,11 @@ const ALL_CATEGORIES: [Category; 39] = [
     Category { name: "DPS Meter", items: &[70, 71, DPS_COLUMNS, DPS_SORT, DPS_LINES, 72], note: Note::Meter, folder: F_COMBAT },
     // Gameplay
     // First Person Body (Heirloom ticket 4021) under Screen Shake
-    Category { name: "Camera", items: &[15, 17, 18, FIRST_PERSON_BODY], note: Note::None, folder: F_GAMEPLAY },
-    Category { name: "Movement & Travel", items: &[AD_KEYS, STRAFE_SPEED, PETS_PASS, PLAYERS_PASS, COACH_TALK], note: Note::Movement, folder: F_GAMEPLAY },
+    Category { name: "Camera", items: &[15, THIRD_PERSON_TURN, FIRST_PERSON_TURN, 18, FIRST_PERSON_BODY], note: Note::None, folder: F_GAMEPLAY },
+    Category { name: "Movement & Travel", items: &[AD_KEYS, STRAFE_SPEED, STICK_DEAD_ZONE_ROW, PETS_PASS, PLAYERS_PASS, COACH_TALK], note: Note::Movement, folder: F_GAMEPLAY },
     Category { name: "Loot & Inventory", items: &[AUTO_LOOT, INVENTORY_STYLE, BAG_SORT, COMPARE_GEAR], note: Note::None, folder: F_GAMEPLAY },
+    // the Music Player (2026-12-19): the disc's music in the zone's place
+    Category { name: "Music Player", items: &[MUSIC_PLAYER, MUSIC_TRACK, MUSIC_SHUFFLE, MUSIC_REPEAT], note: Note::None, folder: F_GAMEPLAY },
     // Mercenaries (2026-12-09): which mercs are drawn in the world (others',
     // the group's, the raid's: "toggle visibility of other peoples, group,
     // raid mercenary's"), then their names and raid list rows; then their
@@ -3737,12 +4131,24 @@ const ALL_CATEGORIES: [Category; 39] = [
     Category { name: "Touch Layout", items: &[MOVE_TOUCH, TOUCH_LAYOUT, RESET_TOUCH], note: Note::TouchLayout, folder: F_TOUCH },
     // System: the client itself, what is kept and shared, several windows
     Category { name: "Updates & Loading", items: &[29, 38, 84], note: Note::None, folder: F_SYSTEM },
+    // the words' language, taken at the next start
+    Category { name: "Language", items: &[LANGUAGE, LANGUAGE_AUTO], note: Note::Language, folder: F_SYSTEM },
     // what is kept and shared, Settings Transfer's rows (`acctsettings`) after
     // the two that were here
     Category { name: "Saving & Sharing", items: &[AUTO_SAVE, SHARED_SHORTCUTS, TRANSFER_SAVE, TRANSFER_LOAD, TRANSFER_COPY, TRANSFER_COPY_UI, TRANSFER_COPY_KEYS, TRANSFER_PASTE], note: Note::Shortcuts, folder: F_SYSTEM },
     Category { name: "Multi-boxing", items: MULTIBOX, note: Note::Reads, folder: F_SYSTEM },
+    Category { name: "VR (Early Alpha)", items: VR, note: Note::Vr, folder: F_SYSTEM },
     // the frame count (a page's; `PERFORMANCE`)
     Category { name: "Performance", items: PERFORMANCE, note: Note::None, folder: F_SYSTEM },
+    Category { name: "One-Handed", items: crate::onehand::ITEMS, note: Note::OneHand, folder: F_ACCESS },
+    // Slot Highlight (petition 7366) with the colours, though no mode moves it
+    Category { name: "Color Vision", items: &[600, 601, 602, 603, 604, 605, 607, 608, SLOT_HIGHLIGHT], note: Note::ColorVision, folder: F_ACCESS },
+    Category { name: "Name Tags", items: &[646, 647, 648, 649, 650], note: Note::ColorVision, folder: F_ACCESS },
+    Category { name: "Custom Con Colors", items: &[610, 611, 612, 613, 614, 615], note: Note::CustomColors, folder: F_ACCESS },
+    Category { name: "Custom Combat", items: &[616, 617, 618, 619, 620, 621, 622], note: Note::CustomColors, folder: F_ACCESS },
+    Category { name: "Custom Names", items: &[623, 624, 625, 626, 627], note: Note::CustomColors, folder: F_ACCESS },
+    Category { name: "Custom Map", items: &[628, 629, 630, 631, 632, 633, 634], note: Note::CustomColors, folder: F_ACCESS },
+    Category { name: "Custom Chat", items: &[635, 636, 637, 638, 639, 640, 641, 642, 643, 644, 645], note: Note::CustomColors, folder: F_ACCESS },
 ];
 const CATEGORIES: &[Category] = &ALL_CATEGORIES;
 
@@ -3750,17 +4156,20 @@ const CATEGORIES: &[Category] = &ALL_CATEGORIES;
 /// count (the Controller's Ability Bars, the PC's Spell Bar Rows: item 22
 /// either way), the Controller's Stacked Spell Bars and Spell Bar Layout,
 /// the PC's Spell Bar Size and Hotkey Label Size (`category`).
-const ACTION_BARS: &[i32] = &[22, ITEM_QUICKBARS, 90, SPELL_BAR_LAYOUT, UTILITY_LAYOUT, ITEM_ICONS, SPELL_BAR_SIZE, SPELL_BAR_OPACITY, HOTKEY_LABEL, SPELL_COOLDOWNS];
-const ACTION_BARS_PC: &[i32] = &[22, ITEM_QUICKBARS, UTILITY_LAYOUT, ITEM_ICONS, SPELL_BAR_SIZE, SPELL_BAR_OPACITY, HOTKEY_LABEL, SPELL_COOLDOWNS];
-const ACTION_BARS_PAD: &[i32] = &[22, ITEM_QUICKBARS, 90, SPELL_BAR_LAYOUT, UTILITY_LAYOUT, ITEM_ICONS, SPELL_BAR_OPACITY, SPELL_COOLDOWNS];
+const ACTION_BARS: &[i32] = &[22, ITEM_QUICKBARS, 90, SPELL_BAR_LAYOUT, UTILITY_LAYOUT, ITEM_ICONS, BAR_COUNTS, SPELL_BAR_SIZE, SPELL_BAR_OPACITY, HOTKEY_LABEL, SPELL_COOLDOWNS, HOLD_SCROLL];
+const ACTION_BARS_PC: &[i32] = &[22, ITEM_QUICKBARS, UTILITY_LAYOUT, ITEM_ICONS, BAR_COUNTS, SPELL_BAR_SIZE, SPELL_BAR_OPACITY, HOTKEY_LABEL, SPELL_COOLDOWNS];
+const ACTION_BARS_PAD: &[i32] = &[22, ITEM_QUICKBARS, 90, SPELL_BAR_LAYOUT, UTILITY_LAYOUT, ITEM_ICONS, SPELL_BAR_OPACITY, SPELL_COOLDOWNS, HOLD_SCROLL];
+/// Status Windows' rows with a controller: Bar Counts at their end, the
+/// controller's Action Bars page holding its nine already.
+const STATUS_WINDOWS_PAD: &[i32] = &[83, BUFF_TIMERS, BLOOD_COUNT, STAT_WINDOW, STAT_MAXES, POINT_POPUPS, FACTION_TRACK, FACTION_TRACK_STYLE, BAR_COUNTS];
 /// Chat Window's: the PC's sizes, fade, wake and typing in the box, the
 /// Controller's R2 Changes Channel.
 const CHAT_WINDOW: &[i32] = &[89, CHAT_TEXT_SIZE, CHAT_WIDTH, CHAT_ROWS, CHAT_OPACITY, CHAT_FADE_DELAY, CHAT_WAKE_ON_MESSAGE, INLINE_CHAT, R2_CHANNELS, 73];
 const CHAT_WINDOW_PC: &[i32] = &[89, CHAT_TEXT_SIZE, CHAT_WIDTH, CHAT_ROWS, CHAT_OPACITY, CHAT_FADE_DELAY, CHAT_WAKE_ON_MESSAGE, INLINE_CHAT, 73];
 const CHAT_WINDOW_PAD: &[i32] = &[89, CHAT_TEXT_SIZE, R2_CHANNELS, 73];
 /// Casting & Targeting's: Mouseover Casting the mouse's (petition 2960).
-const AUTO_CAST_PAGE: &[i32] = &[78, AUTO_HEAL_GROUP, 79, AUTO_TARGET_SWAP, MOUSEOVER_CAST];
-const AUTO_CAST_PAD: &[i32] = &[78, AUTO_HEAL_GROUP, 79, AUTO_TARGET_SWAP];
+const AUTO_CAST_PAGE: &[i32] = &[78, AUTO_HEAL_GROUP, AUTO_TAKE_TURNS, 79, AUTO_TARGET_SWAP, MOUSEOVER_CAST];
+const AUTO_CAST_PAD: &[i32] = &[78, AUTO_HEAL_GROUP, AUTO_TAKE_TURNS, 79, AUTO_TARGET_SWAP];
 
 /// Category `i` as this interface has it: the pages whose rows differ
 /// between the PC's and the Controller's (`ACTION_BARS`, `CHAT_WINDOW`,
@@ -3769,11 +4178,13 @@ fn category(i: usize) -> Category {
     let mut cat = CATEGORIES[i];
     let pc = crate::settings::pc_mode();
     cat.items = match cat.name {
+        "Mouse" if !pc => &[],
         "Action Bars" if pc => ACTION_BARS_PC,
         "Action Bars" => ACTION_BARS_PAD,
         "Chat Window" if pc => CHAT_WINDOW_PC,
         "Chat Window" => CHAT_WINDOW_PAD,
         "Casting & Targeting" if !pc => AUTO_CAST_PAD,
+        "Status Windows" if !pc => STATUS_WINDOWS_PAD,
         _ => cat.items,
     };
     cat
@@ -3866,7 +4277,7 @@ fn entry_names(es: &[Entry]) -> Vec<String> {
             // the Preset page's: the preset the rows are now
             Entry::Page(_) if e.name() == PRESET_PAGE => preset_label(&crate::settings::client()),
             Entry::Page(_) => e.name().to_string(),
-            Entry::Folder(f) => format!("{f} >"),
+            Entry::Folder(f) => format!("{} >", lang::text(f)),
         })
         .collect()
 }
@@ -3880,6 +4291,32 @@ fn lone(path: &[&str]) -> Option<usize> {
     }
 }
 
+/// Every page of Extended as the menus have it: its name, its rows, and the
+/// entry to press in each menu down to it (for a picture of each).
+#[cfg(test)]
+pub(crate) fn testing_pages() -> Vec<(&'static str, usize, Vec<usize>)> {
+    let mut out = Vec::new();
+    for (g, f) in top_folders().into_iter().enumerate() {
+        if let Some(c) = lone(&[f]) {
+            out.push((CATEGORIES[c].name, category(c).items.len(), vec![g]));
+            continue;
+        }
+        for (k, e) in entries(&[f]).into_iter().enumerate() {
+            match e {
+                Entry::Page(c) => out.push((CATEGORIES[c].name, category(c).items.len(), vec![g, k])),
+                Entry::Folder(i) => {
+                    for (n, e) in entries(&[f, i]).into_iter().enumerate() {
+                        if let Entry::Page(c) = e {
+                            out.push((CATEGORIES[c].name, category(c).items.len(), vec![g, k, n]));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 /// A row's place as a player reads it: "Extended > Combat > DPS Meter", the
 /// folders and the page that list it (both interfaces' rows); "Options >
 /// Sound" for the client's rows on the game's Sound page (`SOUND_ROWS`); none
@@ -3887,17 +4324,17 @@ fn lone(path: &[&str]) -> Option<usize> {
 /// moved is never named where it was.
 pub(crate) fn path_of(item: i32) -> Option<String> {
     if SOUND_ROWS.contains(&item) {
-        return Some(format!("Options > {}", SOUND_PAGE));
+        return Some(format!("{} > {}", lang::text("Options"), lang::text(SOUND_PAGE)));
     }
     let c = CATEGORIES.iter().find(|c| c.items.contains(&item))?;
-    Some(std::iter::once(EXTENDED).chain(c.folder.iter().copied()).chain(std::iter::once(c.name)).collect::<Vec<_>>().join(" > "))
+    Some(std::iter::once(EXTENDED).chain(c.folder.iter().copied()).chain(std::iter::once(c.name)).map(lang::text).collect::<Vec<_>>().join(" > "))
 }
 
 /// A window's title naming where it is: a folder's own name, or the folder it
 /// is in and its name ("Combat > Damage Numbers").
 fn titled(path: &[&str], name: &str) -> String {
     match path.last() {
-        Some(p) => format!("{p} > {name}"),
+        Some(p) => format!("{} > {}", lang::text(p), lang::text(name)),
         None => name.to_string(),
     }
 }
@@ -3911,6 +4348,13 @@ fn titled(path: &[&str], name: &str) -> String {
 const DISPLAY: &[i32] = &[33, 14, 26, 13, MAX_BRIGHTNESS, SATURATION, FIELD_OF_VIEW];
 #[cfg(target_arch = "wasm32")]
 const DISPLAY: &[i32] = &[14, 26, 13, MAX_BRIGHTNESS, SATURATION, FIELD_OF_VIEW];
+
+/// VR Headset's rows, where there is VR (`vr`); the page is listed nowhere
+/// else.
+#[cfg(windows)]
+const VR: &[i32] = &[VR_HEADSET, SNAP_TURN, VR_HAND, VR_LOCK, VR_VOICE, VR_FILL];
+#[cfg(not(windows))]
+const VR: &[i32] = &[];
 
 /// Performance's rows (jibrish, 2026-12-08: "make sure the option to turn on
 /// show fps or not is under options > extended > system", then "add it to
@@ -4045,6 +4489,18 @@ const fn menu_rows(entries: usize) -> i32 {
     entries as i32 + 3
 }
 
+/// The rows over a category's first item: Texture Packs' warning and a row
+/// clear (the browser's page has no rows, so none).
+const fn page_lead(cat: Category) -> i32 {
+    if matches!(cat.note, Note::Textures) && !cat.items.is_empty() { PACK_WARNING_ROWS + 1 } else { 0 }
+}
+
+/// The rows a category's page is sized for: its items, what is over them
+/// (`page_lead`), and on VR Headset's the warning under them, a row clear.
+const fn page_entries(cat: Category) -> usize {
+    page_lead(cat) as usize + cat.items.len() + if matches!(cat.note, Note::Vr) { 2 + VR_WARNING_ROWS as usize } else { 0 }
+}
+
 /// A standard page fits six items and its legend over the category menu.
 /// Longer pages take the menu's place and can be as tall as it can be.
 const STANDARD_PAGE_ITEMS: usize = 6;
@@ -4053,7 +4509,7 @@ const STANDARD_PAGE_ITEMS: usize = 6;
 const fn pages_fit(cats: &[Category]) -> bool {
     let mut i = 0;
     while i < cats.len() {
-        if cats[i].items.len() > MENU_MOST {
+        if page_entries(cats[i]) > MENU_MOST {
             return false;
         }
         i += 1;
@@ -4079,6 +4535,10 @@ fn value_text(vui: &Vui, item: i32) -> Option<Vec<u16>> {
     let c = crate::settings::client();
     let on_off = |on: bool| wide(vui.words.get(if on { 551 } else { 552 }, vui.language));
     Some(match item {
+        i if crate::accessibility::Vision::item(i) => wide(c.vision.value(i)),
+        i if crate::onehand::Settings::item(i) => wide(&c.onehand.value(i)),
+        pc_cursor::SYSTEM..=pc_cursor::ARROW => wide(if item == c.pc_cursor.row() { "Selected" } else { "Select" }),
+        CURSOR_SIZE => return None,
         12 => on_off(c.lod),
         14 => wide(match crate::settings::frame_rate() {
             FrameRate::Thirty => "30",
@@ -4105,12 +4565,15 @@ fn value_text(vui: &Vui, item: i32) -> Option<Vec<u16>> {
         26 => on_off(crate::settings::vsync()),
         SHOW_FPS => on_off(c.show_fps),
         29 => on_off(c.update_notices),
+        LANGUAGE => wide(lang::language(c.language).map_or("English", |l| l.name)),
+        LANGUAGE_AUTO => on_off(c.language_auto),
         41 => on_off(c.map),
         TOWN_MAP => on_off(c.town_map),
         MAP_HD => on_off(c.map_hd),
         42 => on_off(c.minimap),
         87 => wide(c.map_pointer.name()),
         91 => on_off(c.minimap_scroll),
+        FINDER_BUTTON => on_off(c.finder_button),
         43 => on_off(c.map_markers),
         44 => on_off(c.quest_helper),
         45 => on_off(c.quest_tracker),
@@ -4126,8 +4589,11 @@ fn value_text(vui: &Vui, item: i32) -> Option<Vec<u16>> {
         88 => on_off(c.raid_mercs),
         83 => on_off(c.buff_window),
         BUFF_TIMERS => on_off(c.buff_timers),
+        BLOOD_COUNT => on_off(c.blood_count),
         STAT_WINDOW => on_off(c.stat_window),
+        STAT_MAXES => on_off(c.stat_maxes),
         ITEM_ICONS => wide(if c.item_icons { "Item" } else { "Slot" }),
+        BAR_COUNTS => on_off(c.bar_counts),
         ITEM_QUICKBARS if crate::settings::qol::off(crate::settings::qol::SPELL_BARS) => on_off(false),
         ITEM_QUICKBARS => wide(if c.second_item_bar { "2" } else { "1" }),
         INVENTORY_STYLE => wide(if crate::settings::inventory_bags() { "Bags" } else { "Retail List" }),
@@ -4149,6 +4615,10 @@ fn value_text(vui: &Vui, item: i32) -> Option<Vec<u16>> {
         MERC_NUMBERS => on_off(c.merc_numbers),
         COACH_TALK => on_off(c.coach_talk),
         STRAFE_SPEED => wide(if c.strafe_match { "Match Forward" } else { "Retail" }),
+        STICK_DEAD_ZONE_ROW => wide(&match c.stick_dead_zone {
+            0 => "Default".to_string(),
+            p => format!("{p}%"),
+        }),
         MASTER_VOLUME => wide(&format!("{}%", c.master_volume.min(100))),
         FOLIAGE_DENSITY => wide(match c.foliage_density {
             2 => "2x",
@@ -4162,6 +4632,7 @@ fn value_text(vui: &Vui, item: i32) -> Option<Vec<u16>> {
         300..=306 => wide(crate::numcolor::name(c.minimap_colors[crate::minimapcolor::row_of_item(item)?])),
         crate::minimapcolor::SPELLS_SHOWN_ITEM => wide(if c.minimap_spells_mine { "My Class" } else { "All" }),
         84 => on_off(c.loading_tips),
+        POINT_POPUPS => on_off(c.point_popups),
         50 => on_off(c.texture_packs),
         51 => on_off(c.dump_textures),
         PACK_MEMORY => wide(&pack_memory_text(c.pack_memory)),
@@ -4172,6 +4643,8 @@ fn value_text(vui: &Vui, item: i32) -> Option<Vec<u16>> {
         35 => on_off(c.mipmaps),
         46 => on_off(c.shadows),
         FEET_ON_SLOPES => on_off(c.feet_on_slopes),
+        WERE_FORM_ARMOR => on_off(c.were_form_armor),
+        FOOTPRINTS => on_off(c.footprints),
         IMPROVED_WATER => on_off(c.improved_water),
         CHARACTER_REFLECTIONS => on_off(c.character_reflections),
         IMPROVED_SKY => on_off(c.improved_sky),
@@ -4183,8 +4656,22 @@ fn value_text(vui: &Vui, item: i32) -> Option<Vec<u16>> {
         56 => on_off(c.light_shadows),
         RAY_TRACING => on_off(c.ray_tracing),
         TRACED_REFLECTIONS => on_off(c.traced_reflections),
+        VR_HEADSET => on_off(c.vr_headset),
+        VR_LOCK => on_off(c.vr_lock),
+        VR_VOICE => on_off(c.vr_voice),
+        VR_FILL => on_off(c.vr_fill),
+        VR_HAND => wide(match c.vr_hand {
+            crate::vr::hands::Main::Right => "Right Hand",
+            crate::vr::hands::Main::Left => "Left Hand",
+            crate::vr::hands::Main::Off => "Off",
+        }),
+        SNAP_TURN => wide(&match c.snap_turn {
+            0 => "Smooth".to_string(),
+            d => format!("{d} Degrees"),
+        }),
         TRACED_LIGHT => wide(match c.traced_light {
-            1 => "Sky",
+            // (the light's, not the colour of that name)
+            1 => return Some(wide(&lang::meaning("Sky", "light"))),
             2 => "Bounce",
             _ => "Off",
         }),
@@ -4199,6 +4686,11 @@ fn value_text(vui: &Vui, item: i32) -> Option<Vec<u16>> {
         TERRAIN_BLENDING => on_off(c.terrain_blending),
         PROCEDURAL_GRASS => on_off(c.procedural_grass),
         WET_SURFACES => on_off(c.wet_surfaces),
+        ADVANCED_WEATHER => wide(match c.advanced_weather {
+            1 => "On",
+            2 => "Ultra",
+            _ => "Off",
+        }),
         MATERIAL_DETAIL => on_off(c.material_detail),
         63 => wide(if c.ps2_particles { "PS2" } else { "Exact" }),
         64..=69 | 80 | 81 | crate::numcolor::TAKEN_ITEM => wide(crate::numcolor::name(c.number_colors[crate::numcolor::row_of_item(item)?])),
@@ -4228,6 +4720,8 @@ fn value_text(vui: &Vui, item: i32) -> Option<Vec<u16>> {
             let t = c.chat_tabs[chat_tab_kind(item).unwrap_or(0)] as usize;
             if t == 0 {
                 wide("Main")
+            } else if t == crate::chat::LFG_CLOSED as usize {
+                wide("Closed")
             } else {
                 let own = crate::chat::tab_name_text(&c.chat_tab_names[t - 1]);
                 wide(&if own.is_empty() { format!("Tab {t}") } else { format!("{t}: {own}") })
@@ -4243,11 +4737,18 @@ fn value_text(vui: &Vui, item: i32) -> Option<Vec<u16>> {
         79 => on_off(c.auto_target),
         AUTO_HEAL_GROUP => on_off(c.auto_heal_group),
         AUTO_TARGET_SWAP => on_off(c.auto_target_swap),
+        AUTO_TAKE_TURNS => on_off(c.auto_take_turns),
+        MUSIC_PLAYER => on_off(crate::jukebox::playing()),
+        MUSIC_TRACK => wide(&crate::jukebox::track_name()),
+        MUSIC_SHUFFLE => on_off(c.music_shuffle),
+        MUSIC_REPEAT => wide(crate::jukebox::repeat_name(c.music_repeat)),
         WEAPON_SWAP_BACK => on_off(c.weapon_swap_back),
         AUTO_WEAPON_SWAP => on_off(c.auto_weapon_swap),
         AUTO_LOOT => on_off(c.auto_loot),
         ATTACK_ABILITIES => on_off(c.attack_abilities),
         R2_CHANNELS => on_off(c.r2_channels),
+        HOLD_SCROLL => on_off(c.hold_scroll),
+        SLOT_HIGHLIGHT => wide(crate::numcolor::name(c.slot_highlight)),
         52 => on_off(c.dynamic_lighting),
         PERSONAL_LIGHT => on_off(c.personal_light),
         38 => wide(if c.loading_longer { "Longer" } else { "Instant" }),
@@ -4266,11 +4767,17 @@ fn value_text(vui: &Vui, item: i32) -> Option<Vec<u16>> {
 }
 
 /// The colour an Extended row's value is drawn in, none for the windows'
-/// own: a Number Colors row's colour (Default none).
+/// own: a Number Colors row's colour (Default none), Slot Highlight's.
 fn value_paint(item: i32) -> Option<[f32; 4]> {
+    if crate::accessibility::Vision::item(item) {
+        return crate::accessibility::current().swatch(item);
+    }
     // a Minimap Colors row's too (petition 3092)
     if let Some(row) = crate::minimapcolor::row_of_item(item) {
         return crate::numcolor::swatch(crate::settings::client().minimap_colors[row]);
+    }
+    if item == SLOT_HIGHLIGHT {
+        return crate::numcolor::swatch(crate::settings::client().slot_highlight);
     }
     let row = crate::numcolor::row_of_item(item)?;
     crate::numcolor::swatch(crate::settings::client().number_colors[row])
@@ -4330,6 +4837,7 @@ fn volume_step(v: F<Ee>, d: i32) -> F<Ee> {
 /// count or a distance.
 fn slider_unit(item: i32) -> &'static str {
     match item {
+        CURSOR_SIZE => " px",
         HUD_SCALE | NAMEPLATE_SCALE | CHAT_WIDTH | CHAT_OPACITY | SPELL_BAR_SIZE | SPELL_BAR_OPACITY | HOTKEY_LABEL | 370..=373 | 36 | 37 | WEATHER | MAX_BRIGHTNESS | SATURATION => "%",
         _ => "",
     }
@@ -4339,10 +4847,12 @@ fn slider_at(item: i32) -> Option<(f32, Option<u16>)> {
     let c = crate::settings::client();
     let at = |v: f32, lo: f32, hi: f32| (v - lo) / (hi - lo);
     Some(match item {
+        CURSOR_SIZE => c.pc_cursor.slider(),
         13 => (c.brightness as f32 / BRIGHTNESS_STEPS as f32, None),
         20 => (c.fog as f32 / crate::fog::STEPS as f32, None),
         15 => (at(c.camera_distance as f32, CAMERA_MIN as f32, CAMERA_MAX as f32), None),
-        17 => (at(c.camera_turn as f32, TURN_MIN as f32, TURN_MAX as f32), None),
+        THIRD_PERSON_TURN => (at(c.third_person_turn as f32, TURN_MIN as f32, TURN_MAX as f32), None),
+        FIRST_PERSON_TURN => (at(c.first_person_turn as f32, TURN_MIN as f32, TURN_MAX as f32), None),
         23 => (at(c.entity_slots as f32, ENTITY_SLOTS_GAME as f32, ENTITY_SLOTS_MAX as f32), Some(c.entity_slots as u16)),
         24 => (at(c.entity_view as f32, ENTITY_VIEW_GAME as f32, ENTITY_VIEW_MAX as f32), Some(c.entity_view)),
         27 => name_distance_slider(&c),
@@ -4440,6 +4950,22 @@ fn words(vui: &Vui, ids: &[i32]) -> Vec<Vec<u16>> {
 
 #[cfg(test)]
 mod tests {
+    /// No two options share a number: two features built side by side each
+    /// took 507 (2026-12-27), and one row would have drawn and turned the
+    /// other's.
+    #[test]
+    fn no_two_options_share_a_number() {
+        let source = include_str!("options.rs");
+        let mut seen = std::collections::HashMap::new();
+        for line in source.lines() {
+            let line = line.strip_prefix("pub(crate) ").or(line.strip_prefix("pub ")).unwrap_or(line);
+            let Some((name, n)) = line.strip_prefix("const ").and_then(|l| l.split_once(": i32 = ")) else { continue };
+            let Some(n) = n.split(';').next().and_then(|n| n.parse::<i32>().ok()).filter(|n| (500..600).contains(n)) else { continue };
+            assert_eq!(seen.insert(n, name), None, "{n} is {name} too");
+        }
+        assert!(seen.len() > 3, "the control: the numbers are read: {seen:?}");
+    }
+
     #[test]
     fn walk_through_players_toggles_beside_pets() {
         use crate::pointer::testing::{vui, NullRaster};
@@ -4956,6 +5482,42 @@ mod tests {
         assert_eq!(volume_step(f(0.95), 1), F::ONE, "no further than 1");
     }
 
+    /// Language: a page of its own under System, its value the language's own
+    /// name, the change the next start's, as its note says in the room there
+    /// is. Every language is there with no file of any on the device
+    /// (`langpack` fetches one that is picked; a unit test asks for nothing).
+    #[test]
+    fn language_under_system() {
+        use crate::pointer::testing::vui;
+        use crate::settings::{self, ClientOptions};
+        settings::testing::reset(false);
+        assert_eq!(path_of(LANGUAGE).as_deref(), Some("Extended > System > Language"));
+        assert_eq!(value_text(&vui(), LANGUAGE), Some(wide("English")));
+        let c = CATEGORIES.iter().position(|c| c.items.contains(&LANGUAGE)).unwrap();
+        let mut w = WndOptions { page: 3, cat: Some(c), item: LANGUAGE, ..Default::default() };
+        assert!(w.page_note(c).is_some_and(|n| n.chars().count() <= 30));
+        let mut cues = Vec::new();
+        w.change(&mut GameOptions::default(), 1, &mut cues, &mut Vec::new());
+        assert_eq!((settings::language(), cues.contains(&9)), ("es", false));
+        let mut round = vec!["en", "es"];
+        while settings::language() != "en" {
+            w.change(&mut GameOptions::default(), 1, &mut cues, &mut Vec::new());
+            round.push(settings::language());
+            assert!(w.page_note(c).is_some_and(|n| n.chars().count() <= 30));
+        }
+        assert_eq!(round, ["en", "es", "pt-BR", "fr", "de", "ru", "ja", "ko", "zh-CN", "pl", "tr", "en"]);
+        assert!(!lang::on(), "nothing changes until the next start");
+        settings::set_client(ClientOptions { language: "de", ..settings::client() });
+        assert_eq!(value_text(&vui(), LANGUAGE), Some(wide("Deutsch")));
+        assert!(settings::language_auto() && value_text(&vui(), LANGUAGE_AUTO).is_some());
+        w.row = 1;
+        w.change(&mut GameOptions::default(), 1, &mut cues, &mut Vec::new());
+        assert_eq!((settings::language_auto(), settings::language()), (false, "de"));
+        w.change(&mut GameOptions::default(), 1, &mut cues, &mut Vec::new());
+        assert!(settings::language_auto(), "and back: two values");
+        settings::testing::reset(false);
+    }
+
     /// Show FPS (jibrish, 2026-12-08: "make sure the option to turn on show
     /// fps or not is under options > extended > system", then "add it to the
     /// other clients as well"): on System > Performance in every client, and
@@ -5142,7 +5704,7 @@ mod tests {
     /// stops at its last with sound 9, Triangle goes back to the categories
     /// and from them to the menu. Each row's left and right as it was on the
     /// one page: Level of Detail turns over, Brightness, Fog, Camera Distance
-    /// and Camera Turn Speed stop at their ends with sound 9, Frame Rate goes
+    /// and both turn speeds stop at their ends with sound 9, Frame Rate goes
     /// round from the platform's; Triangle on the menu puts them back; Save
     /// Changes keeps them, and the game's, where nothing was kept before (the
     /// control).
@@ -5893,7 +6455,7 @@ mod tests {
             assert_eq!((c.touch_stick, c.touch_buttons, c.touch_edge, c.touch_moves), (100, 100, 0, [[0; 2]; 3]), "back ({k})");
             assert_eq!((c.touch_opacity, c.touch_low_start, cues.last()), (200, true, Some(&8)), "opacity and layout left, its sound ({k})");
         }
-        // Camera: Camera Distance, Camera Turn Speed, Screen Shake
+        // Camera: Camera Distance, both turn speeds, Screen Shake
         goto!(15);
         assert_eq!(w.item, 15, "Camera, Camera Distance");
         for _ in 0..15 {
@@ -5901,19 +6463,34 @@ mod tests {
         }
         assert_eq!(settings::client().camera_distance, 50, "11 to 50 in 13 steps of 3");
         assert_eq!(&cues[cues.len() - 3..], &[11, 9, 9]);
-        goto!(17);
-        assert_eq!(w.item, 17, "Camera Turn Speed");
-        assert_eq!(settings::camera_turn(), 100, "the game's");
-        for _ in 0..9 {
-            press(&mut w, &mut o, key::RIGHT, &mut cues);
-        }
-        assert_eq!(settings::camera_turn(), 300, "100 to 300 in 8 steps of 25");
-        assert_eq!(&cues[cues.len() - 2..], &[11, 9], "the last step, then its end");
-        for _ in 0..11 {
+        for item in [THIRD_PERSON_TURN, FIRST_PERSON_TURN] {
+            goto!(item);
+            let speed = || {
+                let c = settings::client();
+                if item == FIRST_PERSON_TURN { c.first_person_turn } else { c.third_person_turn }
+            };
+            assert_eq!(speed(), 100, "changing third person leaves first person at the default");
+            for _ in 0..9 {
+                press(&mut w, &mut o, key::RIGHT, &mut cues);
+            }
+            assert_eq!(speed(), 300, "100 to 300 in 8 steps of 25");
+            assert_eq!(slider_at(item), Some((1.0, None)));
+            assert_eq!(&cues[cues.len() - 2..], &[11, 9], "the last step, then its end");
+            if item == FIRST_PERSON_TURN {
+                assert_eq!(settings::client().third_person_turn, 25);
+                assert_eq!(slider_at(THIRD_PERSON_TURN), Some((0.0, None)));
+            }
+            for _ in 0..10 {
+                press(&mut w, &mut o, key::LEFT, &mut cues);
+            }
+            assert_eq!(speed(), 50);
             press(&mut w, &mut o, key::LEFT, &mut cues);
+            assert_eq!(speed(), 25, "one more step to quarter speed");
+            press(&mut w, &mut o, key::LEFT, &mut cues);
+            assert_eq!(speed(), 25);
+            assert_eq!(slider_at(item), Some((0.0, None)));
+            assert_eq!(&cues[cues.len() - 2..], &[11, 9], "the last step, then its end");
         }
-        assert_eq!(settings::camera_turn(), 50, "down to half");
-        assert_eq!(cues.last(), Some(&9));
         goto!(18);
         assert_eq!(w.item, 18, "Screen Shake");
         assert!(settings::screen_shake(), "the game's shake");
@@ -6083,7 +6660,7 @@ mod tests {
         // Markers, the Quest Helper and Quest Tracker, each On then Off, one
         // moving no other (each reached on its page); Map Pointer Facing then
         // Camera, moving none of them
-        for (item, on) in [(41, settings::map as fn() -> bool), (42, settings::minimap), (TOWN_MAP, settings::town_map), (43, settings::map_markers), (44, settings::quest_helper), (45, settings::quest_tracker)] {
+        for (item, on) in [(41, settings::map as fn() -> bool), (42, settings::minimap), (TOWN_MAP, settings::town_map), (FINDER_BUTTON, || settings::client().finder_button), (43, settings::map_markers), (44, settings::quest_helper), (45, settings::quest_tracker)] {
             goto!(item);
             assert_eq!(w.item, item, "{}", label_of(item));
             assert!(on(), "{}: on by default", label_of(item));
@@ -6506,11 +7083,11 @@ mod tests {
             // Graphics > World: Fog (its first row) a step down
             .chain(downs(world - display))
             .chain([key::CROSS, key::LEFT, key::TRIANGLE, key::TRIANGLE])
-            // Gameplay > Camera: Camera Turn Speed (its second row) a step up
+            // Gameplay > Camera: third person a step up, first person a step down
             .chain(downs(gameplay))
             .chain([key::CROSS])
             .chain(downs(turn))
-            .chain([key::CROSS, key::DOWN, key::RIGHT, key::TRIANGLE, key::TRIANGLE, key::TRIANGLE])
+            .chain([key::CROSS, key::DOWN, key::RIGHT, key::DOWN, key::LEFT, key::TRIANGLE, key::TRIANGLE, key::TRIANGLE])
             // Save Changes (past Controls and Macros), Yes
             .chain([key::DOWN, key::DOWN, key::DOWN, key::CROSS, key::LEFT, key::CROSS])
             .collect();
@@ -6522,7 +7099,7 @@ mod tests {
             w.draw(&vui, &mut NullRaster, &o, &mut ups);
         }
         let kept = String::from_utf8(testing::kept("client.opt").unwrap()).unwrap();
-        assert_eq!(kept, "lod=on\nbrightness=4\ncamera_distance=11\ncamera_turn=125\nfog=4\n");
+        assert_eq!(kept, "lod=on\nbrightness=4\ncamera_distance=11\ncamera_turn=125\nfirst_person_turn=75\nfog=4\n");
         assert_eq!(GameOptions::from_card(&testing::kept("game.opt").unwrap()).unwrap().auto_attack, 1);
         testing::reset(false);
     }
@@ -6663,9 +7240,130 @@ mod tests {
         assert_eq!((w.search.open, cues.last()), (true, Some(&9)), "nothing to open");
     }
 
+    #[test]
+    fn pc_cursor_from_the_mouse_and_keys() {
+        use crate::pointer::testing::{NullRaster, vui};
+        use crate::settings;
+        settings::testing::reset(false);
+        let mouse = CATEGORIES.iter().position(|c| c.name == "Mouse").unwrap();
+        assert!(!page_shown(mouse));
+        assert!(search_rows("cursor").is_empty());
+        settings::set_ui_mode(true).unwrap();
+        assert!(page_shown(mouse));
+        for &item in category(mouse).items {
+            assert_eq!(path_of(item).as_deref(), Some("Extended > HUD > Mouse"));
+            assert!(search_rows(label_of(item)).contains(&(mouse, item)));
+        }
+        let vui = vui();
+        let mut o = GameOptions::default();
+        let mut w = WndOptions::default();
+        w.open(&vui, &NullRaster, &o);
+        w.sel = 3;
+        let press = |w: &mut WndOptions, o: &mut GameOptions, k| {
+            w.key(&vui, &mut NullRaster, o, k, 0, &mut Vec::new(), &mut Vec::new());
+            w.draw(&vui, &mut NullRaster, o, &mut Vec::new());
+        };
+        let click = |w: &mut WndOptions, o: &mut GameOptions, hit| {
+            let point = w.hits.middle_of(hit).unwrap();
+            // All keys from a click may arrive in the same frame.
+            for k in w.point(point) {
+                w.key(&vui, &mut NullRaster, o, k, 0, &mut Vec::new(), &mut Vec::new());
+            }
+            w.draw(&vui, &mut NullRaster, o, &mut Vec::new());
+        };
+        press(&mut w, &mut o, key::CROSS);
+        go(&mut w, &vui, &mut o, "Mouse");
+        assert_eq!(value_text(&vui, pc_cursor::SYSTEM), Some(wide("Selected")));
+        assert_eq!(slider_at(CURSOR_SIZE).unwrap().1, Some(20));
+        for (row, name) in [(1, "Qeynos Crest"), (2, "Faydark Leaf"), (3, "Neriak Fang"), (4, "Menu Arrow"), (0, "System")] {
+            click(&mut w, &mut o, LABEL + (row % 3) * HIT_ROWS + row);
+            assert_eq!(settings::client().pc_cursor.name(), name);
+            for item in pc_cursor::SYSTEM..=pc_cursor::ARROW {
+                let state = if label_of(item) == name { "Selected" } else { "Select" };
+                assert_eq!(value_text(&vui, item), Some(wide(state)));
+            }
+        }
+        click(&mut w, &mut o, LABEL + HIT_ROWS + 5);
+        assert_eq!(w.item, CURSOR_SIZE);
+        assert!(w.page_note(mouse).unwrap().contains("custom cursors"));
+        assert_eq!(slider_at(CURSOR_SIZE), Some((0.0, Some(16))));
+        press(&mut w, &mut o, key::LEFT);
+        assert_eq!(slider_at(CURSOR_SIZE), Some((0.0, Some(16))));
+        press(&mut w, &mut o, key::UP);
+        press(&mut w, &mut o, key::CROSS);
+        assert_eq!(settings::client().pc_cursor.name(), "Menu Arrow");
+        assert_eq!(settings::client().pc_cursor.pixels(), 16);
+        click(&mut w, &mut o, LABEL + 2 * HIT_ROWS + 5);
+        assert_eq!(w.page_note(mouse), None);
+        assert_eq!(slider_at(CURSOR_SIZE).unwrap().1, Some(20));
+        for n in [24, 28, 32, 40, 48, 64, 64] {
+            press(&mut w, &mut o, key::RIGHT);
+            assert_eq!(slider_at(CURSOR_SIZE).unwrap().1, Some(n));
+        }
+        assert_eq!(slider_at(CURSOR_SIZE), Some((1.0, Some(64))));
+        assert_eq!(slider_unit(CURSOR_SIZE), " px");
+        settings::testing::reset(false);
+    }
+
     /// Search's words: every one in the row's label, page or folders, case
     /// aside; the rows whose own label holds them first; a long list says
     /// how many more.
+    #[test]
+    fn accessibility_controls_and_custom_swatches_work_from_extended() {
+        use crate::pointer::testing::{NullRaster, vui};
+        use crate::accessibility::{MODE, CONTRAST, FIRST_COLOR, FIRST_CUE, Cue};
+        use crate::settings;
+        settings::testing::reset(false);
+        let vui = vui();
+        let mut r = NullRaster;
+        let mut o = GameOptions::default();
+        let mut w = WndOptions::default();
+        w.open(&vui, &r, &o);
+        w.sel = 3;
+        let mut press = |w: &mut WndOptions, o: &mut GameOptions, k| {
+            w.key(&vui, &mut r, o, k, 0, &mut Vec::new(), &mut Vec::new());
+            w.draw(&vui, &mut NullRaster, o, &mut Vec::new());
+        };
+        press(&mut w, &mut o, key::CROSS);
+        go(&mut w, &vui, &mut o, "Color Vision");
+        assert_eq!(w.item, MODE);
+        assert_eq!(value_text(&vui, MODE), Some(wide("Off")));
+        assert_eq!(path_of(MODE).as_deref(), Some("Extended > Accessibility > Color Vision"));
+        for label in ["Protanopia", "Deuteranopia", "Tritanopia", "Custom", "Off"] {
+            press(&mut w, &mut o, key::RIGHT);
+            assert_eq!(value_text(&vui, MODE), Some(wide(label)));
+        }
+        press(&mut w, &mut o, key::DOWN);
+        press(&mut w, &mut o, key::RIGHT);
+        assert_eq!(w.item, CONTRAST);
+        assert!(settings::client().vision.contrast);
+        press(&mut w, &mut o, key::DOWN);
+        press(&mut w, &mut o, key::LEFT);
+        assert_eq!(w.item, FIRST_CUE);
+        assert!(!settings::client().vision.cue(Cue::Con));
+        go(&mut w, &vui, &mut o, "Name Tags");
+        for (i, tag) in [Cue::Player, Cue::Npc, Cue::Pet, Cue::Merc, Cue::Pvp].into_iter().enumerate() {
+            if i != 0 { press(&mut w, &mut o, key::DOWN); }
+            assert_eq!(value_text(&vui, w.item), Some(wide("Auto")));
+            assert_eq!(value_paint(w.item), None);
+            assert!(settings::client().vision.cue(tag));
+            press(&mut w, &mut o, key::LEFT);
+            assert_eq!(value_text(&vui, w.item), Some(wide("Off")));
+            assert!(!settings::client().vision.cue(tag));
+            press(&mut w, &mut o, key::LEFT);
+            assert_eq!(value_text(&vui, w.item), Some(wide("On")));
+            assert!(settings::client().vision.cue(tag));
+        }
+        assert_eq!(value_text(&vui, MODE), Some(wide("Off")));
+        go(&mut w, &vui, &mut o, "Custom Con Colors");
+        let before = value_paint(FIRST_COLOR).unwrap();
+        press(&mut w, &mut o, key::RIGHT);
+        assert_eq!(value_text(&vui, MODE), Some(wide("Custom")));
+        assert_ne!(value_paint(FIRST_COLOR), Some(before));
+        assert_eq!(value_paint(FIRST_COLOR), settings::client().vision.color(crate::accessibility::Ink::RedCon));
+        settings::testing::reset(false);
+    }
+
     #[test]
     fn search_rows_hold_every_word() {
         crate::settings::testing::reset(false);
@@ -6706,7 +7404,7 @@ mod tests {
         w.sel = 3;
         w.key(&vui, &mut r, &mut o, key::CROSS, 0, &mut cues, &mut ups);
         let tops = top_folders();
-        assert_eq!(tops, ["Graphics", "HUD", "Chat", "Map & Quests", "Combat", "Gameplay", "Mercenaries", "Touch Screen", "System"], "nine folders, each a thing on screen or a kind of play");
+        assert_eq!(tops, ["Graphics", "HUD", "Chat", "Map & Quests", "Combat", "Gameplay", "Mercenaries", "Touch Screen", "System", "Accessibility"]);
         // the folders' window holds them and, a row clear, the legend
         assert_eq!((w.window4.rows, w.window4.title.chars()), (tops.len() as i32 + 4, wide(EXTENDED)), "the folders' window (and Search)");
         let bottom = |w: &Window| w.top_left()[1] + w.size[1];
@@ -6718,9 +7416,9 @@ mod tests {
         // a page opened from where `w` is: its rows walked, Back to its menu
         let walk = |w: &mut WndOptions, c: usize, menu: &[&str], keys: &mut dyn FnMut(&mut WndOptions, i32, &mut Vec<i32>), cues: &mut Vec<i32>| {
             let cat = category(c);
-            let long = cat.items.len() > STANDARD_PAGE_ITEMS;
+            let long = page_entries(cat) > STANDARD_PAGE_ITEMS;
             assert_eq!((w.cat, w.row), (Some(c), 0), "{}: its page", cat.name);
-            assert_eq!(w.window2.rows, if long { cat.items.len() as i32 + 3 } else { menu_rows(cat.items.len()) }, "{}: its window", cat.name);
+            assert_eq!(w.window2.rows, menu_rows(page_entries(cat)), "{}: its window", cat.name);
             // (the Preset page as its entry names it, "Graphics: Custom")
             let want = if cat.name == PRESET_PAGE { preset_label(&crate::settings::client()) } else { titled(menu, cat.name) };
             assert_eq!(w.window2.title.chars(), wide(&want), "{}: titled where it is", cat.name);
@@ -6785,6 +7483,20 @@ mod tests {
         assert!(w.back(&mut cues), "and the menu closes");
     }
 
+    /// Extended's names put together from two are each translated where they
+    /// are joined, a chosen row lit between its glyphs among them. The
+    /// control: joined first, "Combat > DPS Meter" and "Graphics: Custom" are
+    /// nothing the pack has.
+    #[test]
+    fn joined_names_are_translated_in_parts() {
+        let _l = lang::testing("xx", "u\tGraphics\tGrafik\nu\tCustom\tEigene\nu\tCombat\tKampf\nu\tDPS Meter\tDPS-Anzeige\nu\tDamage Numbers\tSchaden\nu\tExtended\tErweitert\n");
+        assert_eq!((&*lang::text("Combat > DPS Meter"), &*lang::text("Graphics: Custom")), ("Combat > DPS Meter", "Graphics: Custom"), "the control");
+        assert_eq!(titled(&["Combat"], "DPS Meter"), "Kampf > DPS-Anzeige");
+        assert_eq!(entry_names(&[Entry::Page(0), Entry::Folder("Damage Numbers")]), ["Grafik: Eigene", "Schaden >"]);
+        assert_eq!(lang::text("|qGraphics|w"), "|qGrafik|w");
+        assert_eq!(path_of(70).as_deref(), Some("Erweitert > Kampf > DPS-Anzeige"));
+    }
+
     /// No folder of this tree is a single page (`lone` would open it with
     /// its folder), titles name the folder a page is in, and a folder in a
     /// folder is marked as one.
@@ -6811,7 +7523,7 @@ mod tests {
     /// page has no Texture Packs nor Display Mode and Multi-boxing a row
     /// less): sorted by what the player looks at, no
     /// folder lists more than `FOLDER_MOST` and no page more than nine rows
-    /// but Chat Tabs' eleven.
+    /// but Chat Tabs' twelve.
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn each_folder_holds_its_kind() {
@@ -6843,32 +7555,32 @@ mod tests {
                     ("Display", vec!["Display Mode", "Frame Rate Limit", "VSync", "Brightness", "Max Brightness", "Saturation", "Field of View"]),
                     ("Image Quality", vec!["Texture Filtering", "Edge Smoothing", "Mipmaps"]),
                     ("Lighting & Shadows", vec!["Dynamic Lighting", "Personal Light", "Sun Shadows", "Light Shadows", "Shadow Distance", "HDR Lighting", "Glow", "Material Detail", "Ambient Occlusion"]),
-                    ("Effects", vec!["Spell Effect Limit", "Particle Style", "Ambient Effects", "Ground Fog Style", "Weather"]),
+                    ("Effects", vec!["Spell Effect Limit", "Particle Style", "Ambient Effects", "Ground Fog Style", "Weather", "Advanced Weather"]),
                     ("World", vec!["Fog", "World Distance", "Improved Water", "Character Reflections", "Improved Sky", "World Art", "Terrain Blending", "Wet Surfaces"]),
                     ("Foliage", vec!["Foliage Shown", "Foliage Density", "Foliage Distance", "Foliage Reacts", "Procedural Grass"]),
-                    ("Characters", vec!["Characters Shown", "Draw Distance", "Level of Detail", "Round Shadows", "Feet on Slopes"]),
+                    ("Characters", vec!["Characters Shown", "Draw Distance", "Level of Detail", "Round Shadows", "Feet on Slopes", "Footprints", "Were Form Armor"]),
                     ("Texture Packs", textures.clone()),
                 ],
                 "Graphics: how the world is drawn, every row Dynamic Lighting carries on its page, under it"
             );
             let bars = if pc {
-                vec!["Ability Bars", "Item Quickbars", "Utility Bar Layout", "Item Slot Icons", "Spell Bar Size", "Spell Bar Opacity", "Hotkey Label Size", "Spell Cooldowns"]
+                vec!["Ability Bars", "Item Quickbars", "Utility Bar Layout", "Item Slot Icons", "Bar Counts", "Spell Bar Size", "Spell Bar Opacity", "Hotkey Label Size", "Spell Cooldowns"]
             } else {
-                vec!["Ability Bars", "Item Quickbars", "Stacked Spell Bars", "Spell Bar Layout", "Utility Bar Layout", "Item Slot Icons", "Spell Bar Opacity", "Spell Cooldowns"]
+                vec!["Ability Bars", "Item Quickbars", "Stacked Spell Bars", "Spell Bar Layout", "Utility Bar Layout", "Item Slot Icons", "Spell Bar Opacity", "Spell Cooldowns", "Hold to Scroll"]
             };
-            assert_eq!(
-                of(&["HUD"]),
-                vec![
-                    ("HUD Layout", vec!["Move HUD", "Save HUD Layout", "Load HUD Layout", "Reset HUD Layout"]),
-                    ("Size & Sharpness", vec!["HUD Size", "HUD Art Filter", "Text Filter"]),
-                    ("Action Bars", bars),
-                    ("Status Windows", vec!["Buff Window", "Buff Timers", "Stat Window", "Faction Tracker", "Faction Tracker Style"]),
-                    ("Group & Raid", vec!["Power Bars", "Health Numbers", "Group Buffs", "Pet Buffs", "Raid List"]),
-                    ("Target", vec!["Target of Target", "Target Level", "Debuff Icons"]),
-                    ("Name Plates", vec!["Name Distance", "Name Plate Size", "Overlapping Names", "Own Name Plate"]),
-                ],
-                "HUD: what is drawn over the world, pc={pc}"
-            );
+            let mut hud = vec![
+                ("HUD Layout", vec!["Move HUD", "Save HUD Layout", "Load HUD Layout", "Reset HUD Layout"]),
+                ("Size & Sharpness", vec!["HUD Size", "HUD Art Filter", "Text Filter"]),
+                ("Action Bars", bars),
+                ("Status Windows", if pc { vec!["Buff Window", "Buff Timers", "Blood Count", "Stat Window", "Stat Maximums", "Point Popups", "Faction Tracker", "Faction Tracker Style"] } else { vec!["Buff Window", "Buff Timers", "Blood Count", "Stat Window", "Stat Maximums", "Point Popups", "Faction Tracker", "Faction Tracker Style", "Bar Counts"] }),
+                ("Group & Raid", vec!["Power Bars", "Health Numbers", "Group Buffs", "Pet Buffs", "Raid List"]),
+                ("Target", vec!["Target of Target", "Target Level", "Debuff Icons"]),
+                ("Name Plates", vec!["Name Distance", "Name Plate Size", "Overlapping Names", "Own Name Plate"]),
+            ];
+            if pc {
+                hud.push(("Mouse", vec!["System", "Qeynos Crest", "Faydark Leaf", "Neriak Fang", "Menu Arrow", "Cursor Size"]));
+            }
+            assert_eq!(of(&["HUD"]), hud, "HUD: what is drawn over the world, pc={pc}");
             let chat = if pc {
                 vec!["Chat Always Shown", "Chat Text Size", "Chat Width", "Chat Rows", "Chat Opacity", "Chat Fade Delay", "Show on New Message", "Type in Chat Box", "Item Links"]
             } else {
@@ -6876,19 +7588,19 @@ mod tests {
             };
             assert_eq!(
                 of(&["Chat"]),
-                vec![("Chat Window", chat), ("Chat Tabs", vec!["Say", "Tells", "Group", "Guild", "Shouts", "Combat", "Loot", "Rolls", "Experience", "System", "Raid"])],
+                vec![("Chat Window", chat), ("Chat Tabs", vec!["Say", "Tells", "Group", "Guild", "Shouts", "Combat", "Loot", "Rolls", "Experience", "System", "Raid", "LFG"])],
                 "Chat, pc={pc}"
             );
             assert_eq!(
                 of(&["Map & Quests"]),
                 vec![
-                    ("Map", vec!["Map", "Minimap", "Town Map First", "HD Map", "Map Pointer", "Minimap Scroll Frame", "Camp & Coach Markers"]),
+                    ("Map", vec!["Map", "Minimap", "Town Map First", "HD Map", "Map Pointer", "Minimap Scroll Frame", "Group Finder Button", "Camp & Coach Markers"]),
                     ("Quests", vec!["Quest Helper", "Quest Tracker", "Overhead Quest Marks"]),
                     ("Minimap Colors", crate::minimapcolor::LABELS.iter().copied().chain(["Spell Merchants Shown"]).collect()),
                 ],
                 "Map & Quests"
             );
-            let auto = if pc { vec!["Auto-Cast", "Auto-Cast Group Heals", "Auto-Target", "Auto-Target Swap", "Mouseover Casting"] } else { vec!["Auto-Cast", "Auto-Cast Group Heals", "Auto-Target", "Auto-Target Swap"] };
+            let auto = if pc { vec!["Auto-Cast", "Auto-Cast Group Heals", "Auto-Cast Take Turns", "Auto-Target", "Auto-Target Swap", "Mouseover Casting"] } else { vec!["Auto-Cast", "Auto-Cast Group Heals", "Auto-Cast Take Turns", "Auto-Target", "Auto-Target Swap"] };
             assert_eq!(
                 of(&["Combat"]),
                 vec![
@@ -6907,9 +7619,10 @@ mod tests {
             assert_eq!(
                 of(&["Gameplay"]),
                 vec![
-                    ("Camera", vec!["Camera Distance", "Camera Turn Speed", "Screen Shake", "First Person Body"]),
-                    ("Movement & Travel", vec!["A/D Keys", "Strafe Speed", "Walk Through Pets", "Walk Through Players", "Coach Talk on Arrival"]),
+                    ("Camera", vec!["Camera Distance", "3rd Person Turn Speed", "1st Person Turn Speed", "Screen Shake", "First Person Body"]),
+                    ("Movement & Travel", vec!["A/D Keys", "Strafe Speed", "Stick Dead Zone", "Walk Through Pets", "Walk Through Players", "Coach Talk on Arrival"]),
                     ("Loot & Inventory", vec!["Auto-Loot", "Inventory Style", "Bag Sort", "Compare Gear"]),
+                    ("Music Player", vec!["Music Player", "Track", "Shuffle", "Repeat"]),
                 ],
                 "Gameplay"
             );
@@ -6930,17 +7643,155 @@ mod tests {
                 of(&["System"]),
                 vec![
                     ("Updates & Loading", vec!["Update Notices", "Loading Screens", "Loading Tips"]),
+                    ("Language", vec!["Language", "Auto Download"]),
                     ("Saving & Sharing", vec!["Auto-Save Settings", "Shared Shortcuts", "Save to Account", "Load from Account", "Copy Settings Code", "Copy UI Code", "Copy Keybinds Code", "Paste Settings Code"]),
                     ("Multi-boxing", vec!["Slow in Background", "Controller Focus", "Capture Controller"]),
+                    #[cfg(windows)]
+                    ("VR (Early Alpha)", vec!["VR Headset", "Snap Turn", "Motion Controllers", "View Lock", "Voice Commands", "Fill Window"]),
                     ("Performance", vec!["Show FPS"]),
                 ],
                 "System: the client itself"
             );
             for i in (0..CATEGORIES.len()).filter(|&i| page_shown(i)) {
                 let c = category(i);
-                assert!(c.items.len() <= 9 || c.name == "Chat Tabs", "{}: {} rows", c.name, c.items.len());
+                assert!(c.items.len() <= 9 || matches!(c.name, "Chat Tabs" | "Custom Chat"), "{}: {} rows", c.name, c.items.len());
             }
         }
+        crate::settings::testing::reset(false);
+    }
+
+    /// VR Headset's page: Off by default and said to wait for the next start,
+    /// Snap Turn round its three choices either way, both kept by Save
+    /// Changes as the other rows are. The control: before it nothing is kept.
+    #[cfg(windows)]
+    #[test]
+    fn the_vr_rows_turn_and_are_kept() {
+        use crate::pointer::testing::{NullRaster, vui};
+        use crate::settings::{client, save, testing};
+        testing::reset(false);
+        let vui = vui();
+        let mut r = NullRaster;
+        let mut o = GameOptions::default();
+        let mut w = WndOptions::default();
+        let (mut cues, mut ups) = (Vec::new(), Vec::new());
+        w.open(&vui, &r, &o);
+        w.sel = 3;
+        w.key(&vui, &mut r, &mut o, key::CROSS, 0, &mut cues, &mut ups);
+        go(&mut w, &vui, &mut o, "VR (Early Alpha)");
+        let page = w.cat.unwrap();
+        assert_eq!((w.item, client().vr_headset), (VR_HEADSET, false), "Off by default");
+        assert_eq!(w.page_note(page).unwrap(), "Takes effect at next start");
+        w.key(&vui, &mut r, &mut o, key::RIGHT, 0, &mut cues, &mut ups);
+        // the warning first: a press asks, a row left asks again, the second turns it on
+        assert_eq!((client().vr_headset, w.page_note(page).unwrap().as_str(), cues.last()), (false, "Press again if you accept", Some(&11)));
+        w.key(&vui, &mut r, &mut o, key::DOWN, 0, &mut cues, &mut ups);
+        w.draw(&vui, &mut r, &o, &mut ups);
+        w.key(&vui, &mut r, &mut o, key::UP, 0, &mut cues, &mut ups);
+        w.draw(&vui, &mut r, &o, &mut ups);
+        w.key(&vui, &mut r, &mut o, key::RIGHT, 0, &mut cues, &mut ups);
+        assert!(!client().vr_headset, "left and come back to: asked again");
+        w.key(&vui, &mut r, &mut o, key::RIGHT, 0, &mut cues, &mut ups);
+        assert_eq!((client().vr_headset, value_text(&vui, VR_HEADSET)), (true, Some(wide(vui.words.get(551, vui.language)))));
+        w.key(&vui, &mut r, &mut o, key::DOWN, 0, &mut cues, &mut ups);
+        let mut turn = |k: i32| {
+            w.key(&vui, &mut r, &mut o, if k > 0 { key::RIGHT } else { key::LEFT }, 0, &mut cues, &mut ups);
+            (client().snap_turn, String::from_utf16(&value_text(&vui, SNAP_TURN).unwrap()).unwrap())
+        };
+        assert_eq!([1, 1, 1].map(&mut turn), [(45, "45 Degrees".into()), (0, "Smooth".into()), (30, "30 Degrees".into())]);
+        assert_eq!([-1, -1].map(&mut turn), [(0, "Smooth".into()), (45, "45 Degrees".into())]);
+        assert_eq!((w.item, w.page_note(page).unwrap().as_str()), (SNAP_TURN, "Turning in the headset"));
+        w.key(&vui, &mut r, &mut o, key::DOWN, 0, &mut cues, &mut ups);
+        let hand = || String::from_utf16(&value_text(&vui, VR_HAND).unwrap()).unwrap();
+        assert_eq!(hand(), "Right Hand");
+        w.key(&vui, &mut r, &mut o, key::RIGHT, 0, &mut cues, &mut ups);
+        assert_eq!(hand(), "Left Hand");
+        assert_eq!((w.item, w.page_note(page).unwrap().as_str()), (VR_HAND, "The hand that points"));
+        // View Lock asks too, and is off again at once; Voice Commands turns
+        w.key(&vui, &mut r, &mut o, key::DOWN, 0, &mut cues, &mut ups);
+        w.draw(&vui, &mut r, &o, &mut ups);
+        assert_eq!((w.item, client().vr_lock, w.page_note(page).unwrap().as_str()), (VR_LOCK, false, "Moving your head moves nothing"));
+        w.key(&vui, &mut r, &mut o, key::RIGHT, 0, &mut cues, &mut ups);
+        assert_eq!((client().vr_lock, w.page_note(page).unwrap().as_str()), (false, "Can cause nausea: press again"));
+        w.key(&vui, &mut r, &mut o, key::RIGHT, 0, &mut cues, &mut ups);
+        assert!(client().vr_lock);
+        w.key(&vui, &mut r, &mut o, key::RIGHT, 0, &mut cues, &mut ups);
+        assert!(!client().vr_lock, "off at once");
+        w.key(&vui, &mut r, &mut o, key::DOWN, 0, &mut cues, &mut ups);
+        w.draw(&vui, &mut r, &o, &mut ups);
+        assert_eq!((w.item, client().vr_voice, w.page_note(page).unwrap().as_str()), (VR_VOICE, false, "Say \"voice help\" for the list"));
+        w.key(&vui, &mut r, &mut o, key::RIGHT, 0, &mut cues, &mut ups);
+        assert!(client().vr_voice);
+        w.key(&vui, &mut r, &mut o, key::DOWN, 0, &mut cues, &mut ups);
+        w.draw(&vui, &mut r, &o, &mut ups);
+        assert_eq!((w.item, w.page_note(page).unwrap().as_str(), client().vr_fill), (VR_FILL, "No black bars on the PC screen", true));
+        w.key(&vui, &mut r, &mut o, key::RIGHT, 0, &mut cues, &mut ups);
+        assert!(!client().vr_fill);
+        let kept = || String::from_utf8(testing::kept("client.opt").unwrap_or_default()).unwrap();
+        assert!(!kept().contains("vr_headset"), "the control");
+        save(&o);
+        assert!(kept().contains("vr_headset=on\n") && kept().contains("snap_turn=45\n") && kept().contains("vr_fill=off\n"), "{}", kept());
+        testing::reset(false);
+    }
+
+    /// VR Headset's page says all of its warning, in the rows it has; off
+    /// again takes one press.
+    #[cfg(windows)]
+    #[test]
+    fn the_vr_page_warns() {
+        use crate::pointer::testing::{NullRaster, vui};
+        use crate::settings::{client, set_client, testing};
+        testing::reset(false);
+        for said in ["nausea", "dizziness", "surroundings", "stop at once", "unfinished"] {
+            assert!(VR_WARNING.contains(said), "{said}");
+        }
+        assert!(VR_WARNING_HEAD.contains("EARLY ALPHA"));
+        let vui = vui();
+        let mut r = NullRaster;
+        let mut o = GameOptions::default();
+        let mut w = WndOptions::default();
+        let (mut cues, mut ups) = (Vec::new(), Vec::new());
+        w.open(&vui, &r, &o);
+        w.sel = 3;
+        w.key(&vui, &mut r, &mut o, key::CROSS, 0, &mut cues, &mut ups);
+        go(&mut w, &vui, &mut o, "VR (Early Alpha)");
+        assert_eq!(w.window2.rows, menu_rows(VR.len() + 2 + VR_WARNING_ROWS as usize), "room for it");
+        set_client(crate::settings::ClientOptions { vr_headset: true, ..client() });
+        w.key(&vui, &mut r, &mut o, key::RIGHT, 0, &mut cues, &mut ups);
+        assert!(!client().vr_headset, "off at once");
+        testing::reset(false);
+    }
+
+    /// Texture Packs' page has its warning over its rows, and a click on a
+    /// row still answers for that row.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn the_texture_packs_page_warns_over_its_rows() {
+        use crate::pointer::testing::{NullRaster, vui};
+        crate::settings::testing::reset(false);
+        let vui = vui();
+        let mut r = NullRaster;
+        let mut o = GameOptions::default();
+        let mut w = WndOptions::default();
+        let (mut cues, mut ups) = (Vec::new(), Vec::new());
+        w.open(&vui, &r, &o);
+        w.sel = 3;
+        w.key(&vui, &mut r, &mut o, key::CROSS, 0, &mut cues, &mut ups);
+        go(&mut w, &vui, &mut o, "Texture Packs");
+        let lead = PACK_WARNING_ROWS + 1;
+        assert_eq!(w.lead(), lead);
+        assert_eq!(w.window2.rows, menu_rows(TEXTURES.len() + lead as usize), "room for it");
+        for k in 0..TEXTURES.len() as i32 {
+            let at = w.hits.middle_of(LABEL + k).unwrap();
+            let row = rows_rect(&w.window2, &vui, &r, 40, k + 1 + lead, 100, 1);
+            assert!((row[1] as f32..row[3] as f32).contains(&at[1]), "row {k} under the warning");
+        }
+        let at = w.hits.middle_of(LABEL + 2 * HIT_ROWS + 1).unwrap();
+        for k in w.point(at) {
+            w.key(&vui, &mut r, &mut o, k, 0, &mut cues, &mut ups);
+        }
+        assert_eq!((w.item, crate::settings::client().pack_memory), (PACK_MEMORY, 512), "Pack Memory's right side");
+        go(&mut w, &vui, &mut o, "Display");
+        assert_eq!(w.lead(), 0, "no other page moves");
         crate::settings::testing::reset(false);
     }
 
@@ -7127,9 +7978,26 @@ mod tests {
             press(&mut w, &mut o, k);
         }
         for _ in 0..3 {
-            w.draw(&vui, &mut NullRaster, &o, &mut ups);
+            w.draw(&vui, &mut NullRaster, &o, &mut Vec::new());
         }
         assert_eq!(String::from_utf8(testing::kept("keys.opt").unwrap()).unwrap(), "key.walk_forward=up\nkey.menu_up=w\n");
+        // Clear only the first cell. Backing out restores the saved swap.
+        w.open_controls(&vui, &NullRaster, &o);
+        for k in [key::SQUARE, key::TRIANGLE, key::TRIANGLE] {
+            press(&mut w, &mut o, k);
+        }
+        assert_eq!(settings::binds().alias("up"), crate::binds::Alias::To("w"));
+        // Save Changes keeps the empty cell and the other half of the swap.
+        w.open_controls(&vui, &NullRaster, &o);
+        for k in [key::SQUARE, key::TRIANGLE, key::DOWN, key::DOWN, key::CROSS, key::LEFT, key::CROSS] {
+            press(&mut w, &mut o, k);
+        }
+        for _ in 0..3 {
+            w.draw(&vui, &mut NullRaster, &o, &mut ups);
+        }
+        let saved = String::from_utf8(testing::kept("keys.opt").unwrap()).unwrap();
+        assert_eq!(saved, "key.walk_forward=\nkey.menu_up=w\n");
+        assert_eq!(crate::binds::Binds::from_text(&saved), settings::binds());
         settings::set_binds(Default::default());
         testing::reset(false);
     }
@@ -7274,20 +8142,22 @@ mod tests {
         let left = w.window2.top_left()[0] as f32;
         let frame = left + (width - 176) as f32;
         let slider = left + (width - 180) as f32;
-        // Camera: Camera Distance, Camera Turn Speed, Screen Shake, First Person Body
-        assert_eq!(w.point(label(&w, 2)), vec![key::DOWN, key::DOWN], "Screen Shake's label");
+        // Camera: Camera Distance, two turn speeds, Screen Shake, First Person Body
+        assert_eq!(w.point(label(&w, 3)), vec![key::DOWN; 3], "Screen Shake's label");
         assert_eq!(w.point(label(&w, 0)), vec![key::RIGHT], "Camera Distance's, selected: stepped on");
         // Camera Distance at 11 of 8..50: its knob near the left end
         assert_eq!(w.point([slider + 30.0, y(&w, 0)]), vec![key::RIGHT]);
         assert_eq!(w.point([slider + 2.0, y(&w, 0)]), vec![key::LEFT]);
-        // Camera Turn Speed at 100 of 50..300: its knob a fifth of the way
-        assert_eq!(w.point([slider + 70.0, y(&w, 1)]), down(1, key::RIGHT));
-        assert_eq!(w.point([slider + 2.0, y(&w, 1)]), down(1, key::LEFT));
-        assert_eq!(w.point([frame + 110.0, y(&w, 2)]), down(2, key::RIGHT), "Screen Shake's value");
-        assert_eq!(w.point([frame + 20.0, y(&w, 2)]), down(2, key::LEFT));
-        assert_eq!(w.point([frame + 110.0, y(&w, 3)]), down(3, key::RIGHT), "First Person Body's value (ticket 4021)");
-        assert!(w.point([frame + 110.0, y(&w, 4)]).is_empty(), "the row under the last: nothing");
-        assert!(w.point([slider + 70.0, y(&w, 5)]).is_empty(), "the legend's row: nothing");
+        // Both speeds at 100 of 25..300: three steps from the left
+        for row in [1, 2] {
+            assert_eq!(w.point([slider + 70.0, y(&w, row)]), down(row as usize, key::RIGHT));
+            assert_eq!(w.point([slider + 2.0, y(&w, row)]), down(row as usize, key::LEFT));
+        }
+        assert_eq!(w.point([frame + 110.0, y(&w, 3)]), down(3, key::RIGHT), "Screen Shake's value");
+        assert_eq!(w.point([frame + 20.0, y(&w, 3)]), down(3, key::LEFT));
+        assert_eq!(w.point([frame + 110.0, y(&w, 4)]), down(4, key::RIGHT), "First Person Body's value (ticket 4021)");
+        assert!(w.point([frame + 110.0, y(&w, 5)]).is_empty(), "the row under the last: nothing");
+        assert!(w.point([slider + 70.0, y(&w, 6)]).is_empty(), "the legend's row: nothing");
         // Movement & Travel: A/D Keys' value (petition 2909)
         go(&mut w, &vui, &mut o, "Movement & Travel");
         assert_eq!(w.point([frame + 110.0, y(&w, 0)]), vec![key::RIGHT], "A/D Keys' value");
@@ -7425,6 +8295,14 @@ mod tests {
         w.key(&vui, &mut r, &mut o, key::CROSS, 0, &mut cues, &mut ups);
         let by_name = |n: &str| CATEGORIES.iter().position(|c| c.name == n).unwrap();
         for (page, kind) in [
+            ("One-Handed", Note::OneHand),
+            ("Color Vision", Note::ColorVision),
+            ("Name Tags", Note::ColorVision),
+            ("Custom Con Colors", Note::CustomColors),
+            ("Custom Combat", Note::CustomColors),
+            ("Custom Names", Note::CustomColors),
+            ("Custom Map", Note::CustomColors),
+            ("Custom Chat", Note::CustomColors),
             ("Multi-boxing", Note::Reads),
             ("Size & Opacity", Note::Reads),
             ("Touch Layout", Note::TouchLayout),
@@ -7438,6 +8316,7 @@ mod tests {
             ("Chat Window", Note::Links),
             ("Chat Tabs", Note::ChatTabs),
             ("HUD Layout", Note::Hud),
+            ("Mouse", Note::Hud),
             ("Action Bars", Note::Hud),
             ("Status Windows", Note::Faction),
             ("Movement & Travel", Note::Movement),
@@ -7445,15 +8324,17 @@ mod tests {
             ("Saving & Sharing", Note::Shortcuts),
             ("Preset", Note::Preset),
             ("World", Note::World),
+            ("Language", Note::Language),
             // ray tracing's page, where its rows have come (client pull request 92)
             ("Ray Tracing", Note::Lighting),
+            ("VR (Early Alpha)", Note::Vr),
         ] {
             match CATEGORIES.iter().position(|c| c.name == page) {
                 Some(c) => assert_eq!(CATEGORIES[c].note, kind, "{page}"),
                 None => assert_eq!(page, "Ray Tracing", "{page}: a page of this tree"),
             }
         }
-        let listed = 20 + CATEGORIES.iter().any(|c| c.name == "Ray Tracing") as usize;
+        let listed = 31 + CATEGORIES.iter().any(|c| c.name == "Ray Tracing") as usize;
         assert_eq!(CATEGORIES.iter().filter(|c| c.note != Note::None).count(), listed, "the notes only");
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -7554,13 +8435,13 @@ mod tests {
         for k in [key::DOWN, key::DOWN, key::DOWN, key::CROSS] {
             w.key(&vui, &mut NullRaster, &mut o, k, 0, &mut cues, &mut ups);
         }
-        let off_rows = [44, 45, 85, TARGET_LEVEL, TARGET_OF_TARGET, 70, 71, 72, 64, 65, 66, 67, 68, 69, 80, 81, 86, HEALTH_NUMBERS, 83, BUFF_TIMERS, STAT_WINDOW, 58, GROUP_EFFECTS, NPC_DEBUFFS, 78, AUTO_HEAL_GROUP, 79, AUTO_TARGET_SWAP, 22, 90, SPELL_BAR_LAYOUT, UTILITY_LAYOUT, SPELL_BAR_SIZE, ITEM_ICONS, ITEM_QUICKBARS, SPELL_COOLDOWNS, MOUSEOVER_CAST, AUTO_LOOT, ATTACK_ABILITIES, DPS_COLUMNS, DPS_SORT, DPS_HIDE_MERCS, DPS_MERC_ROWS, DPS_LINES, crate::numcolor::TAKEN_ITEM, COMBAT_TEXT, COACH_TALK, STRAFE_SPEED];
+        let off_rows = [44, 45, 85, TARGET_LEVEL, TARGET_OF_TARGET, 70, 71, 72, 64, 65, 66, 67, 68, 69, 80, 81, 86, HEALTH_NUMBERS, 83, BUFF_TIMERS, BLOOD_COUNT, STAT_WINDOW, STAT_MAXES, 58, GROUP_EFFECTS, NPC_DEBUFFS, 78, AUTO_HEAL_GROUP, AUTO_TAKE_TURNS, 79, AUTO_TARGET_SWAP, 22, 90, SPELL_BAR_LAYOUT, UTILITY_LAYOUT, SPELL_BAR_SIZE, ITEM_ICONS, BAR_COUNTS, ITEM_QUICKBARS, SPELL_COOLDOWNS, MOUSEOVER_CAST, AUTO_LOOT, ATTACK_ABILITIES, DPS_COLUMNS, DPS_SORT, DPS_HIDE_MERCS, DPS_MERC_ROWS, DPS_LINES, crate::numcolor::TAKEN_ITEM, COMBAT_TEXT, COACH_TALK, STRAFE_SPEED];
         qol::set_off(0xFFF);
         for &(item, _) in EXTENDED_ITEMS.iter() {
             assert_eq!(qol::item_off(item, TARGET_LEVEL), off_rows.contains(&item), "row {item}");
         }
         let off_text = Some(wide(vui.words.get(552, vui.language)));
-        for item in [44, TARGET_LEVEL, TARGET_OF_TARGET, 70, 86, HEALTH_NUMBERS, 83, BUFF_TIMERS, STAT_WINDOW, 58, GROUP_EFFECTS, NPC_DEBUFFS, 78, AUTO_HEAL_GROUP, AUTO_LOOT, ATTACK_ABILITIES, 90, SPELL_BAR_LAYOUT, UTILITY_LAYOUT, ITEM_QUICKBARS] {
+        for item in [44, TARGET_LEVEL, TARGET_OF_TARGET, 70, 86, HEALTH_NUMBERS, 83, BUFF_TIMERS, BLOOD_COUNT, STAT_WINDOW, STAT_MAXES, 58, GROUP_EFFECTS, NPC_DEBUFFS, 78, AUTO_HEAL_GROUP, AUTO_LOOT, ATTACK_ABILITIES, 90, SPELL_BAR_LAYOUT, UTILITY_LAYOUT, ITEM_QUICKBARS] {
             for k in path_to(&w, item) {
                 w.key(&vui, &mut NullRaster, &mut o, k, 0, &mut cues, &mut ups);
                 w.draw(&vui, &mut NullRaster, &o, &mut ups);

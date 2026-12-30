@@ -103,6 +103,7 @@ impl Layout for Cut<'_> {
 impl Raster for Cut<'_> {
     fn native_list_scrollbars(&self) -> bool { self.r.native_list_scrollbars() }
     fn note_vscroll(&mut self, bar: vi::ui::VBar) { self.r.note_vscroll(bar) }
+    fn note_caret(&mut self, at: [i32; 4]) { self.r.note_caret(at) }
     fn blit(&mut self, id: u32, flags: u32, at: [i32; 2], a: [i32; 2], b: [i32; 2], mode: i32, alpha: f32) {
         let over = self.over(at[1], b[1]);
         if over > 0 && over == b[1] {
@@ -205,6 +206,7 @@ impl Layout for TextScale<'_> {
 impl Raster for TextScale<'_> {
     fn native_list_scrollbars(&self) -> bool { self.r.native_list_scrollbars() }
     fn note_vscroll(&mut self, bar: vi::ui::VBar) { self.r.note_vscroll(bar) }
+    fn note_caret(&mut self, at: [i32; 4]) { self.r.note_caret(at) }
     fn blit(&mut self, id: u32, flags: u32, at: [i32; 2], a: [i32; 2], b: [i32; 2], mode: i32, alpha: f32) {
         self.r.blit(id, flags, at, a, b, mode, alpha);
     }
@@ -281,7 +283,7 @@ pub struct UiAssets {
     /// notes where each is drawn (`pointer::Glyphs`).
     pub glyphs: Option<crate::pointer::GlyphTable>,
     /// Layer textures drawn as the surface's own while a texture pack's
-    /// stand-in for it is read (`texpack::image`), put in place once read
+    /// stand-in for it is read (`texpack::picture`), put in place once read
     /// (`poll`).
     pending: Vec<(usize, crate::texpack::Wanted)>,
 }
@@ -291,8 +293,8 @@ pub struct UiAssets {
 /// in (a pack's larger picture drawn over the same rectangles); and while
 /// the pack's is still being read, what to ask for it by (`poll`).
 fn add_texture(ui: &mut Ui, device: &wgpu::Device, queue: &wgpu::Queue, c: &esf::Container, s: &esf::Surface, era: esf::Era) -> Option<(usize, Option<crate::texpack::Wanted>)> {
-    let (img, wanted) = crate::texpack::image(c, s, era)?;
-    Some((ui.add_texture_sized(device, queue, (s.width.max(1) as u32, s.height.max(1) as u32), img.width, img.height, &img.rgba), wanted))
+    let (picture, wanted) = crate::texpack::picture(device, queue, c, s, era)?;
+    Some((ui.add_picture(device, (s.width.max(1) as u32, s.height.max(1) as u32), picture), wanted))
 }
 
 impl UiAssets {
@@ -349,16 +351,20 @@ impl UiAssets {
 
     /// The texture pack's stand-ins the layer drew surfaces' own for while
     /// they were read, each put in its texture's place once read
-    /// (`Ui::replace_texture`): called each frame the layer is drawn.
+    /// (`Ui::replace_picture`): called each frame the layer is drawn.
     pub fn poll(&mut self, ui: &mut Ui, device: &wgpu::Device, queue: &wgpu::Queue) {
-        self.pending.retain(|(t, w)| match crate::texpack::ready_image(w) {
+        self.pending.retain(|(t, w)| match crate::texpack::ready_picture(device, queue, w) {
             None => true,
-            Some(Some(img)) => {
-                ui.replace_texture(device, queue, *t, img.width, img.height, &img.rgba);
+            Some(Some(picture)) => {
+                ui.replace_picture(device, *t, picture);
                 false
             }
             Some(None) => false,
         });
+        // and the letters the font lacked, drawn since (`letters`)
+        if let Some(f) = self.font {
+            crate::letters::pump(ui, f, device, queue);
+        }
     }
 
     /// The white texel solid fills draw with.
@@ -479,6 +485,10 @@ fn drawn_size(size: [i32; 2]) -> bool {
 impl Raster for UiRaster<'_> {
     fn native_list_scrollbars(&self) -> bool { self.native_list_scrollbars }
     fn note_vscroll(&mut self, bar: vi::ui::VBar) { self.bars.push(bar); }
+    fn note_caret(&mut self, at: [i32; 4]) {
+        let p = |x: i32, y: i32| self.ui.placed([x as f32, y as f32]);
+        crate::ime::caret_drawn(self.ui, p(at[0], at[1]), p(at[2], at[3]));
+    }
     fn blit(&mut self, id: u32, flags: u32, at: [i32; 2], a: [i32; 2], b: [i32; 2], mode: i32, alpha: f32) {
         if !drawn_size(b) {
             return;
@@ -593,10 +603,61 @@ pub(crate) mod tests {
     /// A layer on the machine's GPU (any backend), as a window lays itself out
     /// on it; None without an adapter.
     pub(crate) fn layer() -> Option<Ui> {
+        layer_with(&[]).map(|(ui, _)| ui)
+    }
+
+    /// `layer`, and what draws solid fills and these surfaces' blits on it
+    /// (each a white 32 by 32).
+    pub(crate) fn layer_with(ids: &[u32]) -> Option<(Ui, UiAssets)> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).ok()?;
-        let (device, _queue) = pollster::block_on(adapter.request_device(&Default::default())).ok()?;
-        Some(Ui::new(&device, render::TARGET_FORMAT, render::DEPTH_FORMAT))
+        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).ok()?;
+        let mut ui = Ui::new(&device, render::TARGET_FORMAT, render::DEPTH_FORMAT);
+        let mut assets = UiAssets::default();
+        assets.add_white(&mut ui, &device, &queue);
+        for &id in ids {
+            let tex = ui.add_texture(&device, &queue, 32, 32, &[255; 32 * 32 * 4]);
+            assets.surfaces.insert(id, tex);
+        }
+        Some((ui, assets))
+    }
+
+    /// Quads put under a frame's (the damage numbers, heads' icons) leave a
+    /// window's 3D where it was among the rest, and the frames between the
+    /// game's have it there again: the mercenary window's picture was hidden by
+    /// its own window's back while a number was up. Needs a graphics adapter.
+    #[test]
+    fn quads_put_under_leave_a_windows_picture_in_its_place() {
+        let _gpu = crate::GPU_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let Some((mut ui, assets)) = layer_with(&[]) else {
+            eprintln!("SKIP: no graphics adapter");
+            return;
+        };
+        let mark = |x: f32| render::ui::Quad { tex: assets.white.unwrap(), blend: 3, pos: [[x, 0.0]; 4], uv: [[0.0; 2]; 4], color: [1.0; 4], clip: None };
+        ui.begin((640, 448));
+        ui.push(mark(1.0)); // the window's back
+        ui.push(mark(2.0));
+        ui.mark_split();
+        ui.push(mark(3.0)); // over the picture
+        ui.end();
+        ui.keep();
+        for numbers in [2, 0, 3] {
+            ui.under(vec![mark(9.0); numbers]);
+            ui.under(vec![mark(8.0)]);
+            let split = ui.split.unwrap();
+            assert_eq!((split, ui.quads.len()), (numbers + 3, numbers + 4));
+            assert_eq!((ui.quads[split - 1].pos[0][0], ui.quads[split].pos[0][0]), (2.0, 3.0));
+            ui.again();
+            assert_eq!((ui.split, ui.quads.len()), (Some(2), 3));
+        }
+        ui.lifted = Some(1..2);
+        ui.under(vec![mark(9.0)]);
+        assert_eq!(ui.lifted, Some(2..3));
+        ui.begin((640, 448));
+        ui.end();
+        ui.keep();
+        ui.under(vec![mark(9.0)]);
+        assert_eq!((ui.split, ui.lifted.clone()), (None, None), "the control: no picture");
     }
 
     /// A name scrolled (`VIUITextScroll`: the viewport saved, cut to its

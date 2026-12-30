@@ -472,6 +472,8 @@ const NUMBER_GAP: i32 = 3;
 /// marks and its health number) and marks over its role's icon and its health
 /// and power bars; the number, with Health Numbers on, left of the marks.
 fn draw_row(vui: &Vui, ui: &mut UiRaster, r: [i32; 4], row: &Row) {
+    // a name and a number: neither translated
+    let _keep = lang::keep();
     let font = ui.assets.font;
     let scale = font.map_or(1.0, |f| NAME_H / ui.ui.fonts[f].height.max(1) as f32);
     let (x, y) = (r[0] + 2, r[1]);
@@ -511,7 +513,13 @@ fn draw_row(vui: &Vui, ui: &mut UiRaster, r: [i32; 4], row: &Row) {
     for (v, image, top, h) in bars(row, bar[1]) {
         let w = ((bar[2] - bar[0]) as f32 * v as f32 / 255.0).round() as i32;
         if w > 0 {
-            vui.stretch_blit_ex(ui, image, [bar[0], top], [w, h], 3, 1.0);
+            use crate::accessibility::Ink;
+            let ink = if image == 7 { Ink::Health } else { Ink::Power };
+            if let Some(color) = crate::accessibility::current().color(ink) {
+                ui.solid(3, color, corners([bar[0], top, bar[0]+w, top+h]));
+            } else {
+                vui.stretch_blit_ex(ui, image, [bar[0], top], [w, h], 3, 1.0);
+            }
         }
     }
 }

@@ -96,6 +96,9 @@ mod guild;
 mod bgm;
 // a dungeon's own music, fetched from the game's site (`Sound::battle_music`)
 mod arenamusic;
+// the Music Player: the disc's music by name in the zone music's place (`Sound::battle_music`)
+mod jukebox;
+mod finale;
 mod bindpage;
 mod binds;
 mod blacksmith;
@@ -104,16 +107,31 @@ mod crashfile;
 // the settings taken from one device to another: kept on the server by the
 // account (go-eqoa-server's 0x7EB8) or copied as a code (Extended > Other >
 // Settings Transfer)
+mod accessibility;
 mod acctsettings;
 mod gear;
 mod gram;
 mod mailattach;
+mod mailicon;
 mod hideui;
 mod freecam;
+// the game's thread gone into a call and not come back, kept as a report
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+mod freeze;
+// a program that ends where no panic is, kept as a report
+#[cfg(not(target_arch = "wasm32"))]
+mod lastwords;
 #[cfg(not(target_arch = "wasm32"))]
 mod fpsmeter;
 mod feet;
+mod footprints;
 mod jump;
+mod language;
+mod late;
+// text a system's input method puts together, and letters drawn as they are met
+mod ime;
+mod letters;
+mod langpack;
 mod livewords;
 mod hud;
 mod raidlist;
@@ -128,9 +146,11 @@ mod numcolor;
 mod numsize;
 mod minimapcolor;
 mod autocast;
+mod onehand;
 mod dpsmeter;
 #[cfg(not(target_arch = "wasm32"))]
 mod decorfit;
+mod newyear;
 mod decorlights;
 mod cinderpool;
 mod cutscene;
@@ -146,6 +166,8 @@ mod influence;
 mod input;
 mod macropage;
 mod macrogems;
+mod macroicon;
+mod macrolines;
 mod macros;
 // the page's gamepads (the browser build), checked natively by its tests
 #[cfg(any(test, target_arch = "wasm32"))]
@@ -163,7 +185,9 @@ mod pages;
 mod itemmenu;
 mod itemquickbar;
 mod bags;
+mod barcounts;
 mod compare;
+mod mercsets;
 mod mercwnd;
 mod mercenarymenu;
 mod classmastery;
@@ -180,14 +204,15 @@ mod loot;
 mod map;
 // the memory the log carries (F3 crash 20261026-220031)
 mod mem;
-/// A page's allocator: the system's, an allocation it refuses remembered
-/// for the crash report (`mem::Watched`, petition 5666).
-#[cfg(target_arch = "wasm32")]
+/// The system's allocator, an allocation it refuses remembered for the crash
+/// report (`mem::Watched`): a page's (petition 5666), Windows' (`lastwords`).
+#[cfg(any(target_arch = "wasm32", windows))]
 #[global_allocator]
 static ALLOCATOR: mem::Watched = mem::Watched;
 mod merchant;
 mod modules;
 mod mouse;
+mod pc_cursor;
 mod multibox;
 mod quantity;
 mod questguide;
@@ -207,6 +232,8 @@ mod toys;
 mod record;
 mod bestiary;
 mod memoryboard;
+mod groupfinder;
+mod guildfinder;
 mod memoryform;
 mod alarm;
 mod startmenu;
@@ -270,20 +297,21 @@ mod update;
 #[cfg(not(target_arch = "wasm32"))]
 mod updatewnd;
 mod viewer;
+mod vr;
 mod wndlist;
 mod walker;
 mod water_surfaces;
 mod weather;
 mod weather_zones;
 mod sanddust;
+mod tempest;
 mod winplace;
 // Windows' Xbox controllers, read in the background (its mapping checked
 // natively by its tests)
 #[cfg(any(windows, test))]
 mod xinput;
-// Windows' PlayStation controllers, read over HID in the background, and
-// their motors there and on a Mac (`hidpad::mac`, IOKit; its reports checked
-// natively by its tests)
+// Windows' PlayStation and Switch Pro controllers and a Mac's PlayStation ones, read over HID
+// in the background, and their motors (their reports checked natively by its tests)
 #[cfg(any(windows, target_os = "macos", test))]
 mod hidpad;
 
@@ -814,7 +842,11 @@ fn run(args: &[String]) -> Result<()> {
                 settings::keep_in_user_dir();
                 // a crash kept for the server, as the game's own run keeps one
                 #[cfg(not(target_arch = "wasm32"))]
-                logfile::keep_crashes();
+                {
+                    logfile::keep_crashes();
+                    freeze::start();
+                    lastwords::start();
+                }
             }
             // the disc: `$EQOA_ISO`, the one picked last, `run/eqoa.iso`
             discs::boot_disc(None).ok_or("no disc image: start eqoa once to choose it, or set EQOA_ISO")?;
@@ -858,7 +890,7 @@ fn run(args: &[String]) -> Result<()> {
 /// world (`pregame`). The server is the one the title's Network Setup keeps,
 /// or `server`. The disc is the image `image` names, else the one at hand
 /// (`discs::boot_disc`), else the one the player picks as the game starts
-/// (`discs::settle`, in the window's event loop).
+/// (`discs::settle` on desktop, the activity's picker on Android).
 fn boot(image: Option<&str>, server: Option<String>) -> Result<()> {
     settings::keep_in_user_dir();
     #[cfg(not(target_arch = "wasm32"))]
@@ -870,6 +902,10 @@ fn boot(image: Option<&str>, server: Option<String>) -> Result<()> {
         logfile::start();
         // the crashes kept from earlier runs, to the report server
         crashfile::post_to_board();
+        // and a call the game does not come back from, and an end with no
+        // panic before it, kept as one
+        freeze::start();
+        lastwords::start();
         gpulost::begin();
         // a window in the back kept at its pace by the system too (multiboxing)
         nothrottle::keep_pace();
@@ -877,7 +913,15 @@ fn boot(image: Option<&str>, server: Option<String>) -> Result<()> {
     // a newer build on the release, asked for while the boot's pictures show
     #[cfg(not(target_arch = "wasm32"))]
     update::start();
-    if let Some(iso) = discs::boot_disc(image) {
+    let iso = discs::boot_disc(image);
+    // A desktop picker runs its own modal event loop. Finish it before
+    // winit starts dispatching events or the pregame starts reading files.
+    #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
+    let iso = Some(match iso {
+        Some(path) => path,
+        None => discs::settle()?,
+    });
+    if let Some(iso) = iso {
         disc(None)?;
         // CLIENT and SUPPORT (the UI's atlas, the start menu), off the
         // disc on threads of their own while the boot's pictures show

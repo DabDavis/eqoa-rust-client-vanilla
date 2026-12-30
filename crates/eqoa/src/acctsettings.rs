@@ -136,13 +136,13 @@ pub fn set_label(name: &str) -> String {
 /// A set as Load from Account names it: "PC - Dec 7", the day it was saved
 /// in the player's time.
 pub fn list_text(s: &AccountSet) -> String {
-    format!("{} - {}", set_label(&s.name), day_text(crate::alarm::local_at(i64::from(s.saved_at))))
+    format!("{} - {}", lang::text(&set_label(&s.name)), day_text(crate::alarm::local_at(i64::from(s.saved_at))))
 }
 
 /// A date's month and day, "Dec 7".
 fn day_text(t: (i32, i32, i32, i32, i32, i32)) -> String {
     let mon = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"].get((t.1 - 1) as usize).copied().unwrap_or("???");
-    format!("{mon} {}", t.2)
+    format!("{} {}", lang::text(mon), t.2)
 }
 
 /// What a save's or a delete's result says on Save to Account's row

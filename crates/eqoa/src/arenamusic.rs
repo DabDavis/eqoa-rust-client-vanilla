@@ -35,12 +35,23 @@ struct Known {
 /// The Icetomb arena's "Carol of the Bells (The Black Crown)": Leontovych's
 /// carol arranged for the encounter (VSCO 2 CE's CC0 orchestra and synthesized
 /// bells), 109.227 s, looped whole.
-const KNOWN: &[Known] = &[Known { name: "xmasboss", size: 5_505_024, sha256: "d523f0725674651b9c70232947924f12080fa35e909e11d283250febd5f4e1bb" }];
+const KNOWN: &[Known] = &[Known { name: "xmasboss", size: 5_505_024, sha256: "d523f0725674651b9c70232947924f12080fa35e909e11d283250febd5f4e1bb" },
+    // New Year's midnight (`newyear::music`): "Auld Lang Syne", the traditional
+    // tune arranged for the disc's own sound (VSCO 2 CE's CC0 orchestra and
+    // synthesized lute, choir and bell), 135.233 s.
+    Known { name: crate::newyear::SONG, size: 6_815_744, sha256: "6171c0fb17d0d7832287ebbec9091506956bbb40853df34bcff7cde79baf3f7f" },
+    // The victory film shares the pinned fetch/cache, never the looping disc.
+    Known { name: crate::finale::NAME, size: 68_062_024, sha256: "5a7cd1ad22b8394506f6862c0aaada9cb41b5b62b826b3b52730aea1afea8b7a" },
+];
 
 /// The BGM path a track plays under (`play_bgm`'s, the device's request).
 pub fn bgm_path(name: &str) -> String {
     format!("{BGM_PREFIX}{name}.bgm")
 }
+
+/// No track at all: asked for, the music playing fades out and nothing starts
+/// (the disc never has it ready), so what is asked for next begins at once.
+pub const HUSH: &str = "bgm\\arena_hush.bgm";
 
 /// The start of every arena track's BGM path.
 pub const BGM_PREFIX: &str = "bgm\\arena_";
@@ -61,6 +72,7 @@ static TRACKS: Mutex<Option<HashMap<String, Arc<LoopTrack>>>> = Mutex::new(None)
 /// it is asked for (None meanwhile, and for a name the client does not know or
 /// whose fetch failed: the battle music plays).
 pub fn want(name: &str) -> Option<String> {
+    if name == crate::finale::NAME { return None; }
     (load(name) == Some(Load::Ready)).then(|| bgm_path(name))
 }
 
@@ -91,10 +103,14 @@ fn done(k: &'static Known, got: Result<Vec<u8>, String>) {
         if hex(&Sha256::digest(&b)) != k.sha256 {
             return Err("not the track this client knows (its SHA-256 differs)".into());
         }
-        LoopTrack::from_spui(&b).map_err(str::to_string)
+        if k.name == crate::finale::NAME {
+            return crate::finale::install(b).map(|_| None);
+        }
+        LoopTrack::from_spui(&b).map(Some).map_err(str::to_string)
     });
     let state = match r {
-        Ok(t) => {
+        Ok(None) => Load::Ready,
+        Ok(Some(t)) => {
             TRACKS.lock().unwrap().get_or_insert_with(HashMap::new).insert(snd::driver::cd_name(&bgm_path(k.name)), Arc::new(t));
             crate::say(&format!("arena music: {} in", k.name));
             Load::Ready
@@ -275,7 +291,7 @@ impl snd::Disc for ArenaDisc {
     }
 
     fn ready(&mut self, name: &str) -> bool {
-        Self::track(name).is_some() || self.original.ready(name)
+        name != snd::driver::cd_name(HUSH) && (Self::track(name).is_some() || self.original.ready(name))
     }
 
     fn read(&mut self, lsn: u32, sectors: u32, buf: &mut [u8]) -> bool {
@@ -349,6 +365,7 @@ mod tests {
         assert!(d.read(at, 1, &mut buf));
         assert_eq!(&buf[..4], &[0x01, 0, 2, 3]);
         assert!(d.read(100, 1, &mut buf) && buf[0] == 100);
+        assert!(!d.ready(&snd::driver::cd_name(HUSH)), "the hush never starts");
         assert_eq!(want("no-such-track"), None);
         TRACKS.lock().unwrap().as_mut().unwrap().remove(&name);
     }

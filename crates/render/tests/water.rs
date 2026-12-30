@@ -191,6 +191,48 @@ fn only_runs_with_water_are_recorded_again() {
 }
 
 #[test]
+fn two_river_sections_meet_without_a_lighting_step() {
+    let Some(g) = gpu() else { return };
+    let v = View { sun: Vec3::splat(0.65), sun_dir: Vec3::new(0.6, -0.8, 0.0), ..view() };
+    let mut left = quad(-HALF, 0.0, HALF, 0.0, [0.0; 3], layer(3, 220));
+    let mut right = quad(0.0, HALF, HALF, 0.0, [0.0; 3], layer(3, 220));
+    left.water_batches = vec![true];
+    right.water_batches = vec![true];
+    for pos in left.pos.iter_mut().chain(&mut right.pos) {
+        pos[1] = pos[2] * 0.001;
+    }
+    // The same river edge in two zones. The right mesh inherits a bank
+    // normal and a different sun bake at the join, as in Mayfly Glade.
+    for k in [0, 1] {
+        right.normal[k] = [0.6, 0.8, 0.0];
+        right.color[k][3] = 0.4;
+    }
+    for lit in [false, true] {
+        let mut r = Renderer::new(&g.device, &g.queue, render::TARGET_FORMAT);
+        r.scroll_time = Some(1.25);
+        r.set_dynamic_lighting(&g.device, lit);
+        let mut grp = upload(&g, &mut r, &[left.clone(), right.clone()]);
+        let step = |px: &[u8]| rgb(px, 31, 24)[0].abs_diff(rgb(px, 32, 24)[0]);
+        let off = shot(&g, &mut r, &v, &mut grp);
+        assert!(step(&off) > 30, "control should show the seam, lit={lit}");
+        r.set_water(&g.device, &g.queue, true);
+        let on = shot(&g, &mut r, &v, &mut grp);
+        assert!(step(&on) < 5, "river brightness jumps by {}, lit={lit}", step(&on));
+
+        // A flat, partly shaded pool crossing the same boundary must not
+        // grow a bright stripe through its middle.
+        let mut pool = quad(-HALF, HALF, HALF, 0.0, [0.0; 3], layer(3, 220));
+        pool.water_batches = vec![true];
+        for c in &mut pool.color {
+            c[3] = 0.4;
+        }
+        let mut flat = upload(&g, &mut r, &[pool]);
+        let px = shot(&g, &mut r, &v, &mut flat);
+        assert!(rgb(&px, 32, 24)[0] < 80, "flat water lost its shade, lit={lit}");
+    }
+}
+
+#[test]
 fn it_draws_with_dynamic_lighting_and_both_shadows() {
     let Some(g) = gpu() else { return };
     let lights = Lights::new(&[PointLight { at: Vec3::new(2.0, 3.0, 1.0), range: 15.0, color: Vec3::new(0.6, 0.6, 0.3), fixed: false, over_bake: false, key: 1 }]);

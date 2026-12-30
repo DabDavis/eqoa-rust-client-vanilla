@@ -184,6 +184,11 @@ impl Play {
             }
             OP_REPAIR_ALL if data.is_empty() => {
                 self.support.smith.repair_all = true;
+                // Accept quiet item HP updates before the first visit to a smith.
+                // Older servers ignore this one-byte reply.
+                let mut ack = net::stream::Writer::op(OP_REPAIR_ALL);
+                ack.u8(1);
+                self.session.send(&ack.data);
                 if self.mode == 19 {
                     self.send_repair_all(None);
                 }
@@ -363,6 +368,16 @@ mod tests {
     }
 
     #[test]
+    fn blacksmith_accepts_quiet_wear_at_world_entry() {
+        let mut p = play();
+        assert!(sent(&mut p).is_empty());
+        p.support_opcode(super::OP_REPAIR_ALL, &[]);
+        assert_eq!(sent(&mut p), [vec![0xd3, 0x7e, 1]]);
+        assert!(p.support.smith.repair_quote.is_none());
+        assert_eq!(p.mode, 0);
+    }
+
+    #[test]
     fn blacksmith_repair_all_shows_and_sends_the_server_quote() {
         let mut p = play();
         let smith = 43u32;
@@ -375,7 +390,7 @@ mod tests {
         p.support_opcode(super::OP_REPAIR_ALL, &[]);
         let mut quote_request = net::stream::Writer::op(super::OP_REPAIR_ALL);
         quote_request.u32(smith);
-        assert_eq!(sent(&mut p), [quote_request.data.clone()]);
+        assert_eq!(sent(&mut p), [vec![0xd3, 0x7e, 1], quote_request.data.clone()]);
 
         let mut quote = net::stream::Writer::op(super::OP_REPAIR_ALL);
         quote.u32(smith).u32(2).u64(85);

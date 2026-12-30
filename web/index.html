@@ -16,7 +16,7 @@
   html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font: 15px/1.45 system-ui, sans-serif; overflow: hidden; }
   /* the visible area (dvh): a phone browser's 100vh is the height with its toolbars hidden, which put the
      bottom of the game (the touch pad's lowest buttons) under them; 100vh where dvh is unknown */
-  canvas#eqoa { position: fixed; inset: 0; width: 100vw; height: 100vh; height: 100dvh; display: block; outline: none; touch-action: none; }
+  canvas#eqoa { position: fixed; inset: 0; width: 100vw; height: 100vh; height: 100dvh; display: block; outline: none; touch-action: none; cursor: var(--eqoa-cursor, auto); }
   #panel { position: fixed; inset: 0; display: grid; place-items: center; padding: 16px; overflow: auto; }
   .card { width: min(460px, 100%); background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 20px; box-sizing: border-box; }
   h1 { margin: 0 0 4px; font-size: 22px; letter-spacing: .02em; }
@@ -67,7 +67,229 @@
   .online { display: flex; align-items: center; gap: 8px; margin: 0 0 12px; color: var(--dim); font-size: 13px; }
   .online .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--good); box-shadow: 0 0 6px var(--good); flex: none; }
   .online b { color: var(--text); font-weight: 600; }
+  .lang { display: flex; justify-content: flex-end; align-items: center; gap: 8px; margin: -6px 0 10px; }
+  .lang label { margin: 0; font-size: 12px; }
+  .lang select { width: auto; max-width: 70%; padding: 4px 8px; font-size: 13px; }
+  #lang-game { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 6px 10px; margin: 0 0 12px; }
+  .words-coming #gate { visibility: hidden; }
 </style>
+<script>
+  // ---- the page's language. English is the page as it is written below and
+  // asks for nothing. Another is page-<code>.json beside the build's other
+  // files, {id: text}, fetched only when it is the one: the first of ?lang=
+  // (the game's own, web::page_value), the language the game keeps (client.opt
+  // in this origin's storage, settings.rs), one picked here before the game
+  // kept anything, and the browser's. A file that does not come, or a text it
+  // lacks, is English. Every text goes in as text, never as markup: a
+  // translation marks the element's own children (a link, italics) as
+  // <1>...</1>, and they stay the elements they are.
+  //
+  // The picker changes the game's own setting, so the game starts in what is
+  // picked (langpick.js has its file ready by then). With no options kept yet
+  // it only asks (?lang=, for that start) and writes the setting once the game
+  // has: a client.opt written before would pass for an install with its
+  // options chosen, which gets no graphics preset for its device
+  // (settings::new_install).
+  window.eqoaLang = (() => {
+    // crates/lang's LANGUAGES; those with a file here (build.sh fills it in)
+    const ALL = [['en', 'English'], ['es', 'Espa\u00f1ol'], ['pt-BR', 'Portugu\u00eas (Brasil)'], ['fr', 'Fran\u00e7ais'], ['de', 'Deutsch'], ['ru', '\u0420\u0443\u0441\u0441\u043a\u0438\u0439'], ['ja', '\u65e5\u672c\u8a9e'], ['ko', '\ud55c\uad6d\uc5b4'], ['zh-CN', '\u7b80\u4f53\u4e2d\u6587'], ['pl', 'Polski'], ['tr', 'T\u00fcrk\u00e7e']];
+    const HERE = 'es zh-CN'.split(' ');
+    const root = document.documentElement;
+    const store = (s) => ({
+      get(k) { try { return window[s].getItem('eqoa.' + k) || ''; } catch { return ''; } },
+      set(k, v) { try { if (v) window[s].setItem('eqoa.' + k, v); else window[s].removeItem('eqoa.' + k); } catch { /* a private window */ } },
+    });
+    const local = store('localStorage'), session = store('sessionStorage');
+    const known = (code) => (ALL.find((l) => l[0].toLowerCase() === String(code).toLowerCase()) || [])[0];
+    const name = (code) => (ALL.find((l) => l[0] === code) || ALL[0])[1];
+
+    // ---- the texts
+    let table = null, patterns = null;
+    const fill = (s, v) => s.replace(/\{(\w+)\}/g, (m, k) => (v && k in v ? v[k] : m));
+    const T = (id, en, v) => fill(table && typeof table[id] === 'string' ? table[id] : en, v);
+    // what `fn` says, in English whatever the page is in (a log, a report)
+    const english = (fn) => {
+      if (typeof fn !== 'function') return fn;
+      const [t, p] = [table, patterns];
+      table = patterns = null;
+      try { return fn(); } finally { [table, patterns] = [t, p]; }
+    };
+    // a line the game itself hands the page, in English: the file has those as
+    // "=<the English, {holes} in it>" (one that starts with a hole is tried last,
+    // the longer first); one it has not stays as it came
+    const game = (text) => {
+      if (!table) return text;
+      if (!patterns) {
+        patterns = Object.keys(table).filter((k) => k[0] === '=' && typeof table[k] === 'string').sort((a, b) => (a[1] === '{') - (b[1] === '{') || b.length - a.length).map((k) => {
+          const parts = k.slice(1).split(/\{(\w+)\}/);
+          return { to: table[k], holes: parts.filter((_, i) => i % 2), re: new RegExp('^' + parts.map((p, i) => (i % 2 ? '([^]*?)' : p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))).join('') + '$') };
+        });
+      }
+      for (const p of patterns) {
+        const m = p.re.exec(text);
+        if (m) return fill(p.to, Object.fromEntries(p.holes.map((h, i) => [h, m[i + 1] === text ? text : game(m[i + 1])])));
+      }
+      return text;
+    };
+    // `say` (a text, or what gives one, asked again when the language changes) in `e`
+    const put = (e, say) => {
+      const again = typeof say === 'function';
+      e.eqoaSay = again ? say : null;
+      e.removeAttribute('data-t');
+      e.toggleAttribute('data-say', again);
+      e.textContent = again ? say() : say || '';
+    };
+    // the page's own elements (data-t="<id>")
+    const written = (e) => [...e.childNodes].map((n) => (n.nodeType === 1 ? `<${[...e.children].indexOf(n) + 1}>${n.textContent}</${[...e.children].indexOf(n) + 1}>` : n.data)).join('');
+    const write = (e, text) => {
+      const kids = [...e.children], out = [];
+      let at = 0;
+      for (const m of text.matchAll(/<(\d+)>([^<]*)<\/\1>/g)) {
+        const kid = kids[m[1] - 1];
+        if (!kid || out.includes(kid)) return false;
+        kid.eqoaNext = m[2];
+        out.push(text.slice(at, m.index), kid);
+        at = m.index + m[0].length;
+      }
+      if (out.length !== kids.length * 2) return false;
+      for (const kid of kids) kid.textContent = kid.eqoaNext;
+      e.replaceChildren(...out, text.slice(at));
+      return true;
+    };
+    const apply = () => {
+      for (const e of document.querySelectorAll('[data-t]')) {
+        if (e.eqoaEn === undefined) e.eqoaEn = written(e);
+        if (!write(e, T(e.dataset.t, e.eqoaEn))) write(e, e.eqoaEn);
+      }
+      for (const e of document.querySelectorAll('[data-say]')) if (e.eqoaSay) put(e, e.eqoaSay);
+    };
+    const parsed = new Promise((done) => { document.addEventListener('DOMContentLoaded', done, { once: true }); });
+    let turn = 0;
+    const use = async (code) => {
+      const mine = ++turn;
+      let got = null;
+      if (code !== 'en') {
+        try {
+          const r = await fetch(new URL(`page-${code}.json`, document.querySelector('link[rel=manifest]').href));
+          if (!r.ok) throw new Error(String(r.status));
+          got = await r.json();
+          if (!got || typeof got !== 'object' || Array.isArray(got)) throw new Error('not a list of texts');
+        } catch (e) {
+          got = null;
+          console.log(`the page's texts in ${code} did not come (${e && e.message ? e.message : e}): English`);
+        }
+      }
+      if (document.readyState === 'loading') await parsed;
+      if (mine !== turn) return;
+      [table, patterns] = [got, null];
+      root.lang = got ? code : 'en';
+      apply();
+      root.classList.remove('words-coming');
+    };
+
+    // ---- the game's setting: client.opt, kept as hex, a `<row>=<value>` a line
+    const options = () => new TextDecoder().decode(Uint8Array.from(local.get('client.opt').match(/../g) || [], (h) => parseInt(h, 16)));
+    const option = (row) => (options().match(new RegExp(`^${row}=(.*)$`, 'm')) || [])[1];
+    const kept = () => known(option('language')) || 'en';
+    const keep = (code) => {
+      if (code !== kept()) {
+        const rows = options().split('\n').filter((l) => l && !l.startsWith('language='));
+        if (code !== 'en') rows.push('language=' + code);
+        local.set('client.opt', [...new TextEncoder().encode(rows.join('\n') + '\n')].map((b) => b.toString(16).padStart(2, '0')).join(''));
+      }
+      // with none in client.opt from now on, English was chosen
+      local.set('pageLang', 'en');
+    };
+    const fresh = () => !local.get('client.opt') && !local.get('game.opt');
+    // `lang` in the address, the rest of it as it is
+    const inAddress = (code) => {
+      const q = location.search.slice(1).split('&').filter((p) => p && !p.startsWith('lang='));
+      if (code) q.push('lang=' + code);
+      history.replaceState(history.state, '', location.pathname + (q.length ? '?' + q.join('&') : '') + location.hash);
+    };
+    const asked = () => known(new URLSearchParams(location.search).get('lang') || '');
+    // what the game would start in now
+    let picked = '';
+    const gameIn = () => picked || asked() || (kept() !== 'en' ? kept() : known(local.get('pageLang')) || 'en');
+
+    // the browser's first language there is a file for (es-MX is es; Chinese
+    // in traditional letters is not zh-CN)
+    const browsers = () => {
+      for (const l of navigator.languages || [navigator.language || 'en']) {
+        const [base, ...rest] = String(l).toLowerCase().split('-');
+        const code = base === 'zh' ? (rest.some((r) => ['tw', 'hk', 'mo', 'hant'].includes(r)) ? '' : 'zh-CN') : base === 'pt' ? 'pt-BR' : known(base);
+        if (code === 'en' || HERE.includes(code)) return code;
+      }
+      return 'en';
+    };
+    // the page's language: the browser's for a new visitor alone; whoever has
+    // played, with no language in the game's options, plays in English
+    const first = () => {
+      // ?lang= put there for one start (`starting`): done with
+      if (session.get('langAsked')) {
+        if (session.get('langAsked') === asked()) inAddress('');
+        session.set('langAsked', '');
+      }
+      const waiting = known(local.get('pageLang'));
+      if (waiting && waiting !== 'en' && !fresh()) keep(waiting);
+      if (kept() !== 'en' && local.get('pageLang') !== 'en') local.set('pageLang', 'en');
+      return [asked(), kept() !== 'en' ? kept() : known(local.get('pageLang'))].find((c) => c === 'en' || HERE.includes(c)) || (fresh() ? browsers() : 'en');
+    };
+    let shown = 'en';
+    try { shown = first(); } catch (e) { console.log(`the page's language: ${e}`); }
+    if (shown !== 'en') {
+      // not a flash of English first; not a blank page either when it is slow
+      root.classList.add('words-coming');
+      setTimeout(() => root.classList.remove('words-coming'), 2000);
+      use(shown);
+    }
+
+    // ---- the picker, on the start card
+    const offer = () => {
+      const now = gameIn();
+      const other = shown !== 'en' && now !== shown;
+      document.getElementById('lang-game').hidden = !other;
+      if (!other) return;
+      put(document.getElementById('lang-game-what'), () => T('lang.game', 'Game language: {language}', { language: name(now) }));
+      put(document.getElementById('lang-game-go'), () => T('lang.game-go', 'Play in this language too'));
+    };
+    const pick = (code) => {
+      picked = code;
+      if (asked()) inAddress('');
+      if (fresh()) local.set('pageLang', code);
+      else keep(code);
+      offer();
+    };
+    const picker = () => {
+      const box = document.getElementById('lang');
+      for (const [code, own] of ALL) if (code === 'en' || HERE.includes(code)) box.append(Object.assign(new Option(own, code), { lang: code }));
+      box.value = shown;
+      box.addEventListener('change', () => { shown = box.value; pick(shown); use(shown); });
+      document.getElementById('lang-game-go').addEventListener('click', () => { pick(shown); box.focus(); });
+      offer();
+    };
+
+    return {
+      T, put, english, game, picker, option,
+      // the game is starting: the language picked here that its options do not
+      // have yet, asked for in the address. What was picked, or ''
+      starting() {
+        const code = picked || known(local.get('pageLang')) || '';
+        if (code && code !== 'en' && code !== kept() && !asked()) {
+          inAddress(code);
+          session.set('langAsked', code);
+        }
+        return code === 'en' ? '' : code;
+      },
+      // the game runs, its options kept: the setting too (still none in a
+      // second window of a new install: at the first load that finds some)
+      started() {
+        const code = picked || known(local.get('pageLang')) || '';
+        if (code && code !== 'en' && !fresh()) keep(code);
+      },
+    };
+  })();
+</script>
 </head>
 <body>
 <canvas id="eqoa" tabindex="0"></canvas>
@@ -75,72 +297,110 @@
 <div id="panel">
 
   <form id="gate" class="card" autocomplete="on">
+    <div class="lang"><label for="lang" data-t="lang">Language</label><select id="lang" autocomplete="off"></select></div>
+    <div class="note" id="lang-game" hidden><span id="lang-game-what"></span><button type="button" class="small" id="lang-game-go"></button></div>
     <h1>EverQuest Online Adventures</h1>
-    <p class="lede">A client in your browser, from your own <i>Frontiers</i> disc image. The image stays on your computer: it is read here, never uploaded. You sign in on the game's own Station screen.</p>
+    <p class="lede" data-t="lede">A client in your browser, from your own <i>Frontiers</i> disc image. The image stays on your computer: it is read here, never uploaded. You sign in on the game's own Station screen.</p>
     <script>
       // On eqoaclassic.com the page is the fan project's, not the game's own: its heading and
       // first line say so (jib #1329 A8, 2026-12-08). Elsewhere (a local build) they stay.
       if (/(^|\.)eqoaclassic\.com$/.test(location.hostname)) {
         const g = document.getElementById('gate');
+        g.querySelector('h1').dataset.t = 'title.classic';
         g.querySelector('h1').textContent = 'EQOA Classic: play in your browser';
+        g.querySelector('.lede').dataset.t = 'lede.classic';
         g.querySelector('.lede').innerHTML = 'A fan-made client for <i>EverQuest Online Adventures: Frontiers</i>, run from your own disc image. The image stays on your computer: it is read here, never uploaded. You sign in on the game\'s own sign-in screen.';
       }
+      eqoaLang.picker();
     </script>
+    <div id="classic-account" hidden>
+      <p class="lede" id="classic-terms" data-t="classic.terms" hidden><a class="link" href="https://eqoaclassic.com/terms?mode=create" target="_blank" rel="noopener">Create an account</a> or <a class="link" href="https://eqoaclassic.com/terms" target="_blank" rel="noopener">accept the Player Terms for your existing account</a> before signing in. <a class="link" href="https://eqoaclassic.com/privacy" target="_blank" rel="noopener">Privacy Notice</a></p>
+      <p class="lede" data-t="classic.server"><strong>Slagbreath</strong>, the Live Server, is open. The Sandbox Test server (Heirloom) is closed for now. Bugs or rollbacks can still erase progress.</p>
+    </div>
     <div class="online" id="online" hidden aria-live="polite"><span class="dot"></span><span id="online-text"></span></div>
     <div class="gfx" id="gfx">
-      <div class="state" id="gfx-state">Checking graphics…</div>
-      <p>Recommended browser: a Chromium-based one (Chrome, Edge, Brave, Opera, Chromium) with WebGPU.</p>
+      <div class="state" id="gfx-state" data-t="gfx.checking">Checking graphics…</div>
+      <p data-t="gfx.recommended">Recommended browser: a Chromium-based one (Chrome, Edge, Brave, Opera, Chromium) with WebGPU.</p>
       <div id="gfx-help"></div>
     </div>
-    <label for="iso">Disc image (SLUS-20744, .iso)</label>
+    <label for="iso" data-t="disc.label">Disc image (SLUS-20744, .iso)</label>
     <input id="iso" type="file" accept=".iso,.bin,.img" required>
     <div class="row again" id="iso-again-row" hidden><button type="button" class="small" id="iso-again"></button></div>
     <div class="note" id="iso-what"></div>
-    <label class="check" id="remember-row" hidden><input id="remember" type="checkbox"> Remember my disc images in this browser</label>
-    <div class="note" id="remember-what" hidden>The browser keeps where the images are on your computer, not the images themselves: next visit, press Start (it may ask you to allow it once). A disc chosen before ticking is asked for once more. Nothing is uploaded.</div>
+    <label class="check" id="remember-row" hidden><input id="remember" type="checkbox"> <span data-t="remember">Remember my disc images in this browser</span></label>
+    <div class="note" id="remember-what" data-t="remember.what" hidden>The browser keeps where the images are on your computer, not the images themselves: next visit, press Start (it may ask you to allow it once). A disc chosen before ticking is asked for once more. Nothing is uploaded.</div>
     <details id="iso2002-box">
-      <summary>Pre-Frontiers Models (2002), optional</summary>
-      <label for="iso2002">Only if you also own the original 2002 disc and want its older character art (switch with F9 in the game): EverQuest Online Adventures (USA), SLUS-20470, .iso. You do not need it to play.</label>
+      <summary data-t="disc2002">Pre-Frontiers Models (2002), optional</summary>
+      <label for="iso2002" data-t="disc2002.label">Only if you also own the original 2002 disc and want its older character art (switch with F9 in the game): EverQuest Online Adventures (USA), SLUS-20470, .iso. You do not need it to play.</label>
       <input id="iso2002" type="file" accept=".iso,.bin,.img">
       <div class="row again" id="iso2002-again-row" hidden><button type="button" class="small" id="iso2002-again"></button></div>
       <div class="note" id="iso2002-what"></div>
     </details>
     <details>
-      <summary>Server and viewer</summary>
-      <label for="relay">Relay</label>
+      <summary data-t="advanced">Server and viewer</summary>
+      <label for="relay" data-t="advanced.relay">Relay</label>
       <input id="relay" placeholder="wss://host/eqoa/relay">
-      <label for="server">Game server, when the game's Network Setup names none (blank: this page's host)</label>
+      <label for="server" data-t="advanced.server">Game server, when the game's Network Setup names none (blank: this page's host)</label>
       <input id="server">
-      <label for="viewargs">Offline viewer: file and what to show</label>
+      <label for="viewargs" data-t="advanced.view">Offline viewer: file and what to show</label>
       <input id="viewargs" placeholder="CHAR.ESF 0x70D898C6 · LAVASTM.ESF walk 0">
-      <div class="row"><button type="button" id="view">View offline</button></div>
+      <div class="row"><button type="button" id="view" data-t="advanced.view-go">View offline</button></div>
     </details>
     <div class="error" id="gate-error"></div>
-    <div class="row"><button type="submit" id="go" class="primary">Start</button></div>
+    <div class="row"><button type="submit" id="go" class="primary" data-t="start">Start</button></div>
     <div id="install" hidden>
-      <div class="row"><button type="button" id="install-go" hidden>Install EQOA as an app</button></div>
+      <div class="row"><button type="button" id="install-go" data-t="install" hidden>Install EQOA as an app</button></div>
       <div class="note" id="install-what"></div>
     </div>
-    <div class="row end"><a class="link" href="./spellfx.html" target="_blank" rel="noopener">Help match spell visuals</a><a class="link" id="pw-link" href="https://eqoaclassic.com/eqoa/password" target="_blank" rel="noopener" hidden>Forgot password?</a></div>
-    <div class="row end" id="ps2-row" hidden><a class="link" href="/ps2/" target="_blank" rel="noopener">Playing on PCSX2 or a PS2? Get the loader</a></div>
+    <div class="row end"><a class="link" href="./spellfx.html" target="_blank" rel="noopener" data-t="link.spells">Help match spell visuals</a><a class="link" id="pw-link" href="https://eqoaclassic.com/eqoa/password" target="_blank" rel="noopener" data-t="link.password" hidden>Forgot password?</a></div>
+    <div class="row end" id="ps2-row" hidden><a class="link" href="/ps2/" target="_blank" rel="noopener" data-t="link.ps2">Playing on PCSX2 or a PS2? Get the loader</a></div>
   </form>
 
 </div>
-<div id="status">loading…</div>
+<div id="status" data-t="status.loading">loading…</div>
 <script>
   // The page's own scripts: when one does not load (a cache that kept a page
   // whose files are gone, a deploy caught half way), nothing after it runs.
   // notices.js says so; this says so if it cannot.
-  addEventListener('error', (e) => {
+  // First, though: a page the browser kept from an older visit (a phone's tab
+  // brought back) names a build the site has let go. Loaded again it is the
+  // newest, so it does that by itself, once for each new build (version.json
+  // beside it names the newest; main.js's checkUpdate keeps the same mark).
+  // True when it is on its way.
+  window.eqoaStale = async () => {
+    try {
+      const mine = /\/v\/([0-9a-f]+)\//.exec((document.querySelector('script[src*="/v/"]') || {}).src || '');
+      const r = await fetch('version.json', { cache: 'no-store' });
+      const newest = r.ok && (await r.json()).build;
+      if (!mine || !newest || newest === mine[1] || sessionStorage.getItem('eqoa.reloadedFor') === newest) return false;
+      sessionStorage.setItem('eqoa.reloadedFor', newest);
+      location.reload();
+      return true;
+    } catch {
+      return false; // offline, or a browser that keeps nothing: said, as ever
+    }
+  };
+  addEventListener('error', async (e) => {
     const t = e.target;
-    if (t && t.tagName === 'SCRIPT' && !window.eqoaNotices) {
-      document.getElementById('status').textContent = 'The client\u2019s files did not load (' + t.src + '). Reload the page; if it happens again, the site may be in the middle of an update: wait a minute.';
+    if (t && t.tagName === 'SCRIPT' && !window.eqoaNotices && !await window.eqoaStale()) {
+      eqoaLang.put(document.getElementById('status'), () => eqoaLang.T('load.files', 'The client\u2019s files did not load ({file}). Reload the page; if it happens again, the site may be in the middle of an update: wait a minute.', { file: t.src }));
     }
   }, true);
-  // eqoaclassic's password page (a forgotten password asked for, a known one
-  // changed), linked where the page is eqoaclassic's, whose accounts it keeps;
-  // the game's Station login opens it from Forgot Password too
-  if (/(^|\.)eqoaclassic\.com$/i.test(location.hostname)) document.getElementById('pw-link').hidden = false;
+  // These account pages and shard names belong to EQOA Classic.
+  if (/(^|\.)eqoaclassic\.com$/i.test(location.hostname)) {
+    document.getElementById('classic-account').hidden = false;
+    document.getElementById('pw-link').hidden = false;
+    // The account server only serves these pages when Player Terms are enabled.
+    // Keep the test notice and password help available independently.
+    const terms = document.getElementById('classic-terms');
+    Promise.all(Array.from(terms.querySelectorAll('a'), (link) =>
+      fetch(link.href, { method: 'HEAD', cache: 'no-store', credentials: 'omit', redirect: 'error' })
+    )).then((pages) => {
+      if (pages.every((r) => r.status === 200 && /^text\/html\b/i.test(r.headers.get('content-type') || ''))) {
+        terms.hidden = false;
+      }
+    }).catch(() => {});
+  }
   // a site that offers the PS2/PCSX2 loader at /ps2/ (eqoaclassic.com's EQOABOOT.ELF) is
   // linked from here; any other host shows nothing
   fetch('/ps2/', { method: 'HEAD', cache: 'no-store' }).then((r) => {
@@ -154,11 +414,11 @@
     const show = (d) => {
       const fresh = d && Array.isArray(d.shards) && Date.now() - Date.parse(d.updated) < 300000;
       if (!fresh || !d.shards.some((s) => s.players !== null)) { box.hidden = true; return; }
-      const parts = d.shards.map((s) => String(s.name).replace(/ Server$/, '') + ' ' + (s.players === null ? 'offline' : s.players));
-      text.innerHTML = '';
-      const b = document.createElement('b');
-      b.textContent = d.total + (d.total === 1 ? ' player' : ' players') + ' online';
-      text.append(b, ' \u00b7 ' + parts.join(' \u00b7 '));
+      const { T, put } = eqoaLang;
+      const b = document.createElement('b'), parts = document.createElement('span');
+      put(b, () => (d.total === 1 ? T('online.one', '{n} player online', { n: d.total }) : T('online', '{n} players online', { n: d.total })));
+      put(parts, () => d.shards.map((s) => ' \u00b7 ' + String(s.name).replace(/ Server$/, '') + ' ' + (s.players === null ? T('online.down', 'offline') : s.players)).join(''));
+      text.replaceChildren(b, parts);
       box.hidden = false;
     };
     const load = () => fetch('/online.json', { cache: 'no-store' })

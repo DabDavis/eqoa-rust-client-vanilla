@@ -13,9 +13,12 @@ impl Play {
         crate::settings::buff_window() && self.session.buffs_on()
     }
 
-    /// The set now, each with its time left.
+    /// The set now, each with its time left; a vampire's blood first (Blood
+    /// Count, `buffwnd::blood_line`).
     fn buff_lines(&self) -> Vec<Line> {
-        self.session.buffs_left(self.session.now())
+        let set = self.session.buffs_left(self.session.now());
+        let blood = crate::settings::blood_count().then(|| crate::buffwnd::blood_line(self.abilities.values().map(|a| a.name.as_str()), &self.dump.inventory.items)).flatten();
+        blood.into_iter().chain(set).collect()
     }
 
     /// The bar takes the d-pad (R2 held and L2, the keyboard's C and Z), or lets it go when it
@@ -106,6 +109,7 @@ impl Play {
         let lines = self.buff_lines();
         let pieces = self.buffs.pieces(vui, &lines, crate::settings::pet_effects(), [0.0; 2]);
         crate::hud::draw_fx_pieces(vui, r, &pieces, 1.0);
+        crate::hud::draw_effect_marks(r, self.buffs.marks());
         if crate::settings::buff_timers() {
             crate::hud::draw_icon_times(r, &self.buffs.timers(), crate::hud::IconTimes::Buffs);
         }

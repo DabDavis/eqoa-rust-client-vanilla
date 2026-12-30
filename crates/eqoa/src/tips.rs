@@ -145,6 +145,9 @@ pub fn rotate(shown: Option<(usize, i64)>, now: i64, n: usize, roll: u64) -> (us
 /// `text` in lines of at most `width` as `measure` measures them, broken at
 /// spaces (a word wider than the line alone on its own).
 pub fn wrap(text: &str, width: i32, measure: impl Fn(&str) -> i32) -> Vec<String> {
+    if let Some(rows) = crate::language::wrap(text, width, &measure) {
+        return rows;
+    }
     let mut lines = Vec::new();
     let mut line = String::new();
     for word in text.split_whitespace() {
@@ -195,7 +198,9 @@ pub fn draw_title(vui: &Vui, r: &mut dyn Layout, x: i32, y: i32) {
 /// `tip` wrapped to `width`, each line centred on `x`, from `y` down.
 fn lines(vui: &Vui, r: &mut dyn Layout, tip: &str, x: i32, y: i32, width: i32) {
     let h = vui.font_height(r);
-    for (k, line) in wrap(tip, width, |s| vui.string_width(r, &wide(s))).iter().enumerate() {
+    let rows = wrap(tip, width, |s| vui.string_width(r, &wide(s)));
+    let _keep = lang::keep();
+    for (k, line) in rows.iter().enumerate() {
         vui.draw_centered_string_ex(r, &wide(line), x, y + k as i32 * h, COLOR, 0, true);
     }
 }
@@ -218,7 +223,7 @@ mod tests {
         }
         let mut seen = std::collections::HashSet::new();
         assert!(t.iter().all(|l| seen.insert(*l)), "a tip twice");
-        for c in ["/help", "/stuck", "/readycheck", "/raidgroup", "/record", "/bug", "/home", "/dps", "/hud", "Extended"] {
+        for c in ["/help", "/stuck", "/readycheck", "/raidgroup", "/record", "/bug", "/home", "/dps", "/inspect", "/hud", "Extended"] {
             assert!(t.iter().any(|l| l.contains(c)), "no tip for {c}");
         }
     }

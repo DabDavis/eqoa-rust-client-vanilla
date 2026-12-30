@@ -15,12 +15,14 @@
 //!
 //! When that cannot be done (no new device, or the new one lost again within
 //! `REPEAT` of the last recovery, or the new one refusing what the client
-//! made on it), natively the window closes and the game starts again in its
+//! made on it: a page's, while it is new, `refusal`), natively the window closes and the game starts again in its
 //! place, at its boot, as the update's restart does
 //! (`update::relaunch_if_requested`), but only once a run has lasted
 //! `SETTLED`, or the run ends with its log saying why; a page remembers
 //! WebGL2 for its next load on that machine and says to reload
-//! (`web::give_up`).
+//! (`web::give_up`). Where the driver takes the call that makes the new
+//! device and never gives it back (Live 7589), the freeze watch does the
+//! same from its own thread (`freeze`).
 //!
 //! `EQOA_GPU_LOST_TEST=<ms>[,frame][,again]` (a page's `?gpu_lost_test=`, and
 //! `window.eqoaLoseDevice()`): the device destroyed and taken as lost at that
@@ -44,12 +46,24 @@ static DEVICE: AtomicU64 = AtomicU64::new(0);
 static DEVICE_KEY: AtomicU64 = AtomicU64::new(0);
 /// When the last recovery made its device, for `again_soon`.
 static RECOVERED: Mutex<Option<Instant>> = Mutex::new(None);
+/// Whether the loss last recovered from came within `REPEAT` of the recovery
+/// before it (`again_soon`'s one free try on WebGL2).
+static QUICK_BEFORE: AtomicBool = AtomicBool::new(false);
+/// When the loss now being recovered from was taken (`mark`).
+static LOST_AT: Mutex<Option<Instant>> = Mutex::new(None);
 /// How many recoveries this run.
 static RECOVERIES: AtomicU64 = AtomicU64::new(0);
+/// The losses of this run but those made on purpose (`planned`): how many,
+/// when the last was taken and why, for `story`.
+static LOSSES: Mutex<(u64, Option<Instant>, String)> = Mutex::new((0, None, String::new()));
 /// What a recovered device refused (the first), if it refused anything: an
 /// object of the lost device's left in use, so its frames would draw
 /// nothing; the recovery has failed.
 static REFUSED: Mutex<Option<String>> = Mutex::new(None);
+/// A recovery's new device having everything made on it again (`watch` until
+/// `recovered`): the loss not over yet (`lost`), what the device will not make
+/// then is left invalid, and a bundle that draws it panics.
+static REBUILDING: AtomicBool = AtomicBool::new(false);
 
 /// The device the client draws on now, counted from 1 (`watch`): what a
 /// creature's model was built on is kept with it (`play`'s `Puppet`), and one
@@ -64,7 +78,8 @@ pub fn device() -> u64 {
 
 /// A device lost again this soon after a recovery is not recovered from
 /// again: the graphics card (or the browser's graphics process) would only
-/// lose it again.
+/// lose it again. On a page drawing with WebGL2 one such loss is recovered
+/// from, a second in a row not (`again_soon`).
 pub const REPEAT: Duration = Duration::from_secs(60);
 
 /// The window's device, watched for a loss (`Destroyed` is the program's own
@@ -73,7 +88,18 @@ pub const REPEAT: Duration = Duration::from_secs(60);
 /// recovery failed (`refused`) instead of the panic wgpu raises by default.
 pub fn watch(device: &wgpu::Device, recovered: bool) {
     let me = DEVICE.fetch_add(1, Ordering::SeqCst) + 1;
+    let since = Instant::now();
     DEVICE_KEY.store(render::device_key(device), Ordering::SeqCst);
+    if recovered {
+        REBUILDING.store(true, Ordering::SeqCst);
+    }
+    // a page's new device, on an instance of its own, can carry the lost
+    // one's number: it was taken for the lost one until `recovered`, so every
+    // bundle the recovery made was refused (`render::finish_bundle`) and the
+    // world came back with nothing but its sky
+    if recovered && render::device_lost(device) {
+        render::set_lost_device(0);
+    }
     #[cfg(not(target_arch = "wasm32"))]
     catch_lost_bundles();
     device.set_device_lost_callback(move |reason, message| {
@@ -82,7 +108,17 @@ pub fn watch(device: &wgpu::Device, recovered: bool) {
         }
     });
     device.on_uncaptured_error(std::sync::Arc::new(move |e: wgpu::Error| {
-        if DEVICE.load(Ordering::SeqCst) != me || lost() {
+        if DEVICE.load(Ordering::SeqCst) != me {
+            return;
+        }
+        if lost() {
+            // while the new device's things are made (`viewer`'s `reattach`)
+            // the loss goes on: one it will not make is the recovery failed
+            // (an Android page's panic of 2026-12-26, "the 'layer' pipeline
+            // uses attachments with formats []": refused unheard, then drawn)
+            if recovered && REBUILDING.load(Ordering::SeqCst) && not_made(&e) {
+                refuse(&e.to_string());
+            }
             return;
         }
         // a call refused because the device is lost ("Parent device is
@@ -121,37 +157,84 @@ pub fn watch(device: &wgpu::Device, recovered: bool) {
             surface_failed(description);
             return;
         }
-        if recovered {
-            let text = e.to_string();
-            let line = text.lines().take(3).collect::<Vec<_>>().join(" ");
-            if let Ok(mut r) = REFUSED.lock()
-                && r.is_none()
-            {
-                crate::say(&format!("graphics: the new device refused something: {line}"));
-                *r = Some(line);
+        match refusal(recovered, since.elapsed(), cfg!(target_arch = "wasm32")) {
+            Refusal::Recovery => refuse(&e.to_string()),
+            // in a browser, anything else taken as the device lost and made
+            // again, never a panic that stops the page: the browser's WebGPU
+            // names no cause, and a refusal there comes as the device goes
+            // (Heirloom crash report 4514, an iPad's Chrome 40 minutes in,
+            // window 2 of 2: "wgpu error: Validation failure." in the same
+            // moment as "the device was lost (Unknown)"); a loss again within
+            // `REPEAT` of a recovery is not recovered from, as any loss
+            Refusal::Lost => {
+                let text = e.to_string();
+                crate::say(&format!("graphics: the browser refused a call: {}", one_line(&text, LOG_CHARS)));
+                mark(&format!("the browser refused a call ({}): taken as the device lost", one_line(&text, WHY_CHARS)));
             }
-            return;
-        }
-        // in a browser, anything else taken as the device lost and made
-        // again, never a panic that stops the page: the browser's WebGPU
-        // names no cause, and a refusal there comes as the device goes
-        // (Heirloom crash report 4514, an iPad's Chrome 40 minutes in,
-        // window 2 of 2: "wgpu error: Validation failure." in the same
-        // moment as "the device was lost (Unknown)"); a loss again within
-        // `REPEAT` of a recovery is not recovered from, as any loss
-        #[cfg(target_arch = "wasm32")]
-        {
-            let text = e.to_string();
-            let line = text.lines().take(3).collect::<Vec<_>>().join(" ");
-            mark(&format!("the browser refused a call ({line}): taken as the device lost"));
-            return;
-        }
-        // anything else as wgpu's default handler takes it
-        #[allow(unreachable_code)]
-        {
-            panic!("wgpu error: {e}\n");
+            // as wgpu's default handler takes it
+            Refusal::Panic => panic!("wgpu error: {e}\n"),
         }
     }));
+}
+
+/// Whether an error is of something the device did not make, left invalid.
+fn not_made(e: &wgpu::Error) -> bool {
+    matches!(e, wgpu::Error::OutOfMemory { .. }) || e.to_string().contains("In Device::create_")
+}
+
+/// The new device refused something: the recovery failed (`refused`), and no
+/// bundle is made on it from now (`render::finish_bundle`), one that draws
+/// what it refused panicking.
+fn refuse(text: &str) {
+    render::set_lost_device(DEVICE_KEY.load(Ordering::SeqCst));
+    if let Ok(mut r) = REFUSED.lock()
+        && r.is_none()
+    {
+        crate::say(&format!("graphics: the new device refused something: {}", one_line(text, LOG_CHARS)));
+        *r = Some(one_line(text, WHY_CHARS));
+    }
+}
+
+/// What a refused call nothing else takes is (`watch`'s handler).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    /// the recovery failed (`refused`)
+    Recovery,
+    /// a page's: the device taken as lost, made again
+    Lost,
+    /// wgpu's default: a panic
+    Panic,
+}
+
+/// `recovered`: the device is a recovery's, watched `since`; `page`: the
+/// browser's. Natively whatever a recovery's device refuses fails the
+/// recovery (the game starts again). A page's fails it only within `REPEAT`
+/// of it, while what was made again is first drawn: later it is an ordinary
+/// refusal, as on the first device (crash reports of 2026-12: a page stopped
+/// for good 43 minutes after a recovery it had gone on from).
+pub fn refusal(recovered: bool, since: Duration, page: bool) -> Refusal {
+    match (recovered, page) {
+        (true, false) => Refusal::Recovery,
+        (true, true) if since < REPEAT => Refusal::Recovery,
+        (_, true) => Refusal::Lost,
+        (false, false) => Refusal::Panic,
+    }
+}
+
+/// The characters of an error kept as why the device was lost, which a
+/// notice says, and those written in the log.
+const WHY_CHARS: usize = 300;
+const LOG_CHARS: usize = 2000;
+
+/// An error's words on one line, cut at `most` characters. wgpu's words are
+/// "Validation Error", a blank line, "Caused by:" and the cause under it:
+/// its first three lines, all the log once kept, never reach the cause.
+pub fn one_line(text: &str, most: usize) -> String {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    match line.char_indices().nth(most) {
+        Some((at, _)) => format!("{}...", &line[..at]),
+        None => line,
+    }
 }
 
 /// Whether an error's words say the device is lost: wgpu-core's
@@ -247,6 +330,14 @@ pub fn mark(why: &str) {
     // lost callback runs inside the call that found the loss
     render::set_lost_device(DEVICE_KEY.load(Ordering::SeqCst));
     if !LOST.swap(true, Ordering::SeqCst) {
+        if let Ok(mut t) = LOST_AT.lock() {
+            *t = Some(Instant::now());
+        }
+        if !PLANNED.load(Ordering::SeqCst)
+            && let Ok(mut l) = LOSSES.lock()
+        {
+            *l = (l.0 + 1, Some(Instant::now()), one_line(why, WHY_CHARS));
+        }
         crate::say(&format!("graphics: the device was lost ({why}): a new one is made, the game going on"));
     }
 }
@@ -311,30 +402,51 @@ pub fn why() -> String {
     WHY.lock().map(|w| w.clone()).unwrap_or_default()
 }
 
+/// The graphics lost this run: how often, how long ago the last was and why,
+/// and whether they are made again yet. Empty where they never were. A freeze's
+/// report says it (`freeze`), and a player's (`bugnote`): a driver that dropped
+/// out names itself here, and the report that followed said only where the game
+/// stood (Live petition 7681: three times in a quarter of an hour). It waits
+/// for no lock: the freeze's thread asks while the game's stands.
+pub fn story() -> String {
+    let Ok(l) = LOSSES.try_lock() else { return String::new() };
+    let (times, Some(at)) = (l.0, l.1) else { return String::new() };
+    let now = if lost() { "not made again yet" } else { "made again" };
+    format!("lost {times} time{} this run, the last {} s ago ({}), {now}", if times == 1 { "" } else { "s" }, at.elapsed().as_secs(), l.2)
+}
+
 /// Whether a loss now comes too soon after the last recovery to recover
-/// from again (`REPEAT`).
-pub fn again_soon() -> bool {
-    !PLANNED.load(Ordering::SeqCst) && RECOVERED.lock().ok().and_then(|r| *r).is_some_and(|t| t.elapsed() < REPEAT)
+/// from again (`REPEAT`). `webgl`: a page drawing with WebGL2, whose Intel
+/// drivers on Windows lose the context now and then twice in a row and draw
+/// on for hours after (reports of 2026-12: up to 14 recoveries in a run,
+/// stopped by the first quick one): the first such is recovered from too.
+pub fn again_soon(webgl: bool) -> bool {
+    !PLANNED.load(Ordering::SeqCst)
+        && RECOVERED.lock().ok().and_then(|r| *r).is_some_and(|t| t.elapsed() < REPEAT)
+        && (!webgl || QUICK_BEFORE.load(Ordering::SeqCst))
 }
 
 /// A new device is in place of the lost one: the loss is over, its time kept
-/// for `again_soon`.
+/// for `again_soon`. What it refused as it was made (`refused`) stays, and no
+/// bundle is made on it: `viewer`'s `made_again` stops the game.
 pub fn recovered() {
+    REBUILDING.store(false, Ordering::SeqCst);
     let n = RECOVERIES.fetch_add(1, Ordering::SeqCst) + 1;
     // one made on purpose is not a loss to count the next one from
     if !PLANNED.swap(false, Ordering::SeqCst)
         && let Ok(mut r) = RECOVERED.lock()
     {
+        let lost = LOST_AT.lock().ok().and_then(|t| *t).unwrap_or_else(Instant::now);
+        QUICK_BEFORE.store(r.is_some_and(|t| lost.saturating_duration_since(t) < REPEAT), Ordering::SeqCst);
         *r = Some(Instant::now());
     }
-    if let Ok(mut r) = REFUSED.lock() {
-        *r = None;
+    if refused().is_none() {
+        crate::say(&format!("graphics: a new device in place of the lost one ({}), the game went on (recovery {n} this run)", why()));
+        render::set_lost_device(0);
     }
-    crate::say(&format!("graphics: a new device in place of the lost one ({}), the game went on (recovery {n} this run)", why()));
     if let Ok(mut w) = WHY.lock() {
         w.clear();
     }
-    render::set_lost_device(0);
     LOST.store(false, Ordering::SeqCst);
 }
 
@@ -378,26 +490,33 @@ mod restart {
 
     /// The game started again in this one's place, with its arguments (on
     /// Linux and macOS the same process): after the window closed for it
-    /// (main's `boot`), or from the panic hook. Returns when it did not start.
-    pub fn relaunch() {
+    /// (main's `boot`), from the panic hook, or by the freeze watch
+    /// (`freeze`). Whether it started: this process is then to end (on Linux
+    /// and macOS it returns only when it did not).
+    pub fn relaunch() -> bool {
         // an Android app is the system's process, started by its launcher:
         // the run ends there instead (`android`)
         if cfg!(target_os = "android") {
-            return;
+            return false;
         }
-        let Some(exe) = START.lock().ok().and_then(|s| s.as_ref().map(|(_, e)| e.clone())) else { return };
+        let Some(exe) = START.lock().ok().and_then(|s| s.as_ref().map(|(_, e)| e.clone())) else { return false };
         crate::multibox::leave();
         let mut c = std::process::Command::new(&exe);
-        c.args(std::env::args_os().skip(1)).env_remove("EQOA_GPU_LOST_TEST");
+        c.args(std::env::args_os().skip(1)).env_remove("EQOA_GPU_LOST_TEST").env_remove("EQOA_FREEZE_TEST").env_remove("EQOA_END_TEST");
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;
             let e = c.exec();
             crate::say(&format!("graphics: {} did not start again: {e}", exe.display()));
+            false
         }
         #[cfg(not(unix))]
-        if let Err(e) = c.spawn() {
-            crate::say(&format!("graphics: {} did not start again: {e}", exe.display()));
+        match c.spawn() {
+            Ok(_) => true,
+            Err(e) => {
+                crate::say(&format!("graphics: {} did not start again: {e}", exe.display()));
+                false
+            }
         }
     }
 }
@@ -509,7 +628,10 @@ pub fn test(device: &wgpu::Device, now: i64) {
 /// Chrome whose GPU process keeps failing still draws on (in software if it
 /// must); refused, WebGL2 on that canvas for 2 minutes more. On WebGL2
 /// (chosen, or fallen back to: never back to WebGPU in that
-/// page) WebGL2 again on its canvas once the browser gives the context back.
+/// page) WebGL2 again on its canvas, once the browser gives the context back
+/// where it took it; not given back, or refused on it, on a fresh canvas as
+/// after WebGPU (Intel's and Android's WebGL2 pages stopped there before,
+/// 2026-12).
 pub mod page {
     use render::wgpu::Backend;
 
@@ -544,7 +666,11 @@ pub mod page {
     /// The legs, in order, for a device lost on `drawn`.
     pub fn plan(drawn: Backend) -> Vec<Leg> {
         if drawn == Backend::Gl {
-            return vec![Leg { backends: &[Backend::Gl], pauses_ms: &WEBGL_PAUSES_MS, fresh_canvas: false }];
+            return vec![
+                Leg { backends: &[Backend::Gl], pauses_ms: &WEBGL_PAUSES_MS, fresh_canvas: false },
+                Leg { backends: &[Backend::Gl], pauses_ms: &FALLBACK_PAUSES_MS, fresh_canvas: true },
+                Leg { backends: &[Backend::Gl], pauses_ms: &BLOCKED_PAUSES_MS, fresh_canvas: true },
+            ];
         }
         vec![
             Leg { backends: &[Backend::BrowserWebGpu], pauses_ms: &WEBGPU_PAUSES_MS, fresh_canvas: false },
@@ -564,6 +690,104 @@ mod tests {
     use super::*;
     use render::wgpu::Backend;
 
+    /// The tests that watch devices or touch the statics, one at a time.
+    static STATICS: Mutex<()> = Mutex::new(());
+
+    fn reset() {
+        *RECOVERED.lock().unwrap() = None;
+        *LOST_AT.lock().unwrap() = None;
+        *REFUSED.lock().unwrap() = None;
+        WHY.lock().unwrap().clear();
+        RECOVERIES.store(0, Ordering::SeqCst);
+        *LOSSES.lock().unwrap() = (0, None, String::new());
+        for flag in [&LOST, &QUICK_BEFORE, &PLANNED, &REBUILDING] {
+            flag.store(false, Ordering::SeqCst);
+        }
+        render::set_lost_device(0);
+    }
+
+    /// A pipeline the new device will not make while everything is made again
+    /// on it (an Android page's of 2026-12-26) fails the recovery and no bundle
+    /// is made on it. The controls: the refusal stands after `recovered`, and
+    /// wgpu's own finish of such a bundle panics in the crash's words.
+    #[test]
+    fn a_pipeline_refused_while_made_again_fails_the_recovery() {
+        let _one = STATICS.lock().unwrap_or_else(|e| e.into_inner());
+        let gpu = || {
+            let instance = render::wgpu::Instance::new(render::wgpu::InstanceDescriptor::new_without_display_handle());
+            let adapter = pollster::block_on(instance.request_adapter(&Default::default())).ok()?;
+            pollster::block_on(adapter.request_device(&Default::default())).ok().map(|d| d.0)
+        };
+        let (Some(old), Some(new)) = (gpu(), gpu()) else {
+            eprintln!("SKIP: no graphics adapter");
+            return;
+        };
+        reset();
+        watch(&old, false);
+        mark("a test's loss");
+        watch(&new, true);
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let module = new.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: None,
+            source: wgpu::ShaderSource::Wgsl("@vertex fn vs() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0); }".into()),
+        });
+        let pipeline = new.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("layer"),
+            layout: None,
+            vertex: wgpu::VertexState { module: &module, entry_point: Some("missing"), compilation_options: Default::default(), buffers: &[] },
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            fragment: None,
+            multiview_mask: None,
+            cache: None,
+        });
+        assert!(refused().is_some_and(|r| r.contains("In Device::create_render_pipeline")), "{:?}", refused());
+        let bundle = || {
+            let mut e = new.create_render_bundle_encoder(&wgpu::RenderBundleEncoderDescriptor {
+                label: Some("test"),
+                color_formats: &[Some(format)],
+                depth_stencil: None,
+                sample_count: 1,
+                multiview: None,
+            });
+            e.set_pipeline(&pipeline);
+            e
+        };
+        assert!(render::finish_bundle(&new, bundle(), "test").is_none());
+        let said = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = bundle().finish(&Default::default());
+        }))
+        .err()
+        .and_then(|e| e.downcast_ref::<String>().cloned())
+        .unwrap_or_default();
+        assert!(said.contains("uses attachments with formats []"), "the control: {said}");
+        recovered();
+        assert!(refused().is_some() && render::device_lost(&new), "kept for `recover`");
+        reset();
+    }
+
+    /// A page's new device is on an instance of its own and can carry the
+    /// lost one's number: it is not the lost one once it is watched, so the
+    /// recovery's bundles (the world) are made on it.
+    #[test]
+    fn a_new_device_with_the_lost_ones_number_draws() {
+        let _one = STATICS.lock().unwrap_or_else(|e| e.into_inner());
+        let gpu = || {
+            let instance = render::wgpu::Instance::new(render::wgpu::InstanceDescriptor::new_without_display_handle());
+            let adapter = pollster::block_on(instance.request_adapter(&Default::default())).ok()?;
+            pollster::block_on(adapter.request_device(&Default::default())).ok().map(|d| d.0)
+        };
+        let (Some(lost), Some(new)) = (gpu(), gpu()) else { return };
+        render::set_lost_device(render::device_key(&lost));
+        if render::device_key(&lost) == render::device_key(&new) {
+            assert!(render::device_lost(&new), "the control: taken for the lost one");
+        }
+        watch(&new, true);
+        assert!(!render::device_lost(&new));
+        render::set_lost_device(0);
+    }
+
     /// A lost device's refusal (crash report 3042's words, and the nested
     /// form a create call's validation error takes) is the loss; the
     /// controls: a surface's refusal, a destroyed window texture and an
@@ -573,6 +797,8 @@ mod tests {
         let crash = "Error in RenderBundleEncoder::finish: Validation Error\n\nCaused by:\n  In a bundle parameter\n    Parent device is lost\n";
         assert!(is_device_lost_error(crash));
         assert!(is_device_lost_error("Validation Error\n\nCaused by:\n  In Device::create_bind_group, label = 'layer'\n    Parent device is lost\n"));
+        assert!(is_device_lost_error("Validation Error\n\nCaused by:\n  In Device::create_render_pipeline, label = 'layer'\n    Internal error in ShaderStages(VERTEX | FRAGMENT) shader: The GPU device instance has been suspended. Use GetDeviceRemovedReason to determine the appropriate action. (0x887A0005)\n"));
+        assert!(!is_device_lost_error("Internal error in ShaderStages(VERTEX) shader: The parameter is incorrect. (0x80070057)"));
         assert!(!is_device_lost_error("Validation Error\n\nCaused by:\n  In Surface::configure\n    Invalid surface\n"));
         assert!(!is_device_lost_error("In Queue::submit In a pass parameter Texture with '' label has been destroyed"));
         assert!(!is_device_lost_error("Validation Error\n\nCaused by:\n  In Device::create_texture\n    Dimension X is zero\n"));
@@ -584,9 +810,9 @@ mod tests {
     /// its surface would take the canvas from WebGL2). Only the first leg
     /// is on the lost device's canvas, and it asks for WebGPU alone (that
     /// canvas gives no "webgl2" context). On WebGL2 only WebGL2, on its own
-    /// canvas: a page fallen back never goes back to WebGPU (the backend it
-    /// draws on is WebGL2's from then). The control: the old schedule's 16 s,
-    /// too short for Roach's driver reset.
+    /// canvas, then on a fresh one: a page fallen back never goes back to
+    /// WebGPU (the backend it draws on is WebGL2's from then). The control:
+    /// the old schedule's 16 s, too short for Roach's driver reset.
     #[test]
     fn page_remake_plan() {
         let p = page::plan(Backend::BrowserWebGpu);
@@ -603,9 +829,13 @@ mod tests {
         assert!(w.windows(2).all(|d| d[0] <= d[1]), "the pauses never shorten");
         assert!(w[0] <= 250, "the first try comes at once, as a lone GPU-process restart wants");
         let g = page::plan(Backend::Gl);
-        assert_eq!(g.len(), 1);
-        assert_eq!((g[0].backends, g[0].fresh_canvas), (&[Backend::Gl][..], false), "no flip back to WebGPU");
+        assert_eq!(
+            g.iter().map(|l| (l.backends, l.fresh_canvas)).collect::<Vec<_>>(),
+            [(&[Backend::Gl][..], false), (&[Backend::Gl][..], true), (&[Backend::Gl][..], true)],
+            "no flip back to WebGPU; a fresh canvas where its own gives nothing"
+        );
         assert!(g[0].pauses_ms.iter().all(|&ms| ms <= 5000));
+        assert_eq!(&g[1..], &p[1..], "the fresh canvas's legs as after WebGPU");
         assert!(p[1].pauses_ms.iter().all(|&ms| ms <= 5000) && page::total_ms(p[1].pauses_ms) < 15_000, "the fallback is quick once WebGPU had its 50 s");
         assert!(page::total_ms(&page::WEBGL_PAUSES_MS) < 45_000, "the control: the old 16 s schedule is short of a TDR");
     }
@@ -615,18 +845,72 @@ mod tests {
     /// control). The only test that touches the statics.
     #[test]
     fn a_loss_soon_after_a_recovery_falls_back() {
-        assert!(!lost() && !again_soon(), "nothing lost, nothing recovered yet");
+        let _one = STATICS.lock().unwrap_or_else(|e| e.into_inner());
+        reset();
+        assert!(!lost() && !again_soon(false), "nothing lost, nothing recovered yet");
         mark("one");
         assert!(lost() && why() == "one");
         mark("two");
         assert_eq!(why(), "one", "the first reason is kept");
-        assert!(!again_soon(), "the control: the first loss is recovered from");
+        assert!(!again_soon(false), "the control: the first loss is recovered from");
         recovered();
         assert!(!lost() && why().is_empty() && recoveries() == 1);
         mark("three");
-        assert!(lost() && again_soon(), "lost again within REPEAT: no second recovery");
+        assert!(lost() && again_soon(false), "lost again within REPEAT: no second recovery");
+        assert!(!again_soon(true), "but one on WebGL2");
+        recovered();
+        mark("four");
+        assert!(again_soon(true), "a second quick one in a row on WebGL2: no");
         *RECOVERED.lock().unwrap() = Instant::now().checked_sub(REPEAT + Duration::from_secs(1));
-        assert!(!again_soon(), "past REPEAT, recovered from again");
+        assert!(!again_soon(false) && !again_soon(true), "past REPEAT, recovered from again");
+        recovered();
+        mark("five");
+        assert!(!again_soon(true), "the run of quick ones ended: one free again");
+    }
+
+    /// What a report says of the losses: each once with the first cause it was
+    /// taken for, on one line, whether the graphics are back; none, and one
+    /// made on purpose, say nothing.
+    #[test]
+    fn a_report_says_the_losses() {
+        let _one = STATICS.lock().unwrap_or_else(|e| e.into_inner());
+        reset();
+        assert_eq!(story(), "", "the control: none");
+        planned("Ray Tracing turned on");
+        assert_eq!(story(), "", "one on purpose is none");
+        recovered();
+        mark("Unknown: the driver\nstopped answering");
+        mark("a call refused after it");
+        assert_eq!(story(), "lost 1 time this run, the last 0 s ago (Unknown: the driver stopped answering), not made again yet");
+        recovered();
+        assert_eq!(story(), "lost 1 time this run, the last 0 s ago (Unknown: the driver stopped answering), made again");
+        mark("out of graphics memory");
+        assert_eq!(story(), "lost 2 times this run, the last 0 s ago (out of graphics memory), not made again yet");
+        LOSSES.lock().unwrap().1 = Instant::now().checked_sub(Duration::from_secs(90));
+        recovered();
+        assert_eq!(story(), "lost 2 times this run, the last 90 s ago (out of graphics memory), made again");
+        // the lock held by a game that stands: nothing said, and nothing waited for
+        let held = LOSSES.lock().unwrap();
+        assert_eq!(story(), "");
+        drop(held);
+        reset();
+    }
+
+    /// wgpu's words reach the cause in one line (crash reports' "(Validation
+    /// Error Caused by:)" said nothing), and a page's recovered device fails
+    /// the recovery by a refusal only while it is new; natively as before.
+    #[test]
+    fn a_refusal_says_its_cause() {
+        let e = "Validation Error\n\nCaused by:\n  In Device::create_bind_group, label = 'layer'\n    Buffer with 'vertices' label is invalid\n";
+        assert_eq!(one_line(e, 300), "Validation Error Caused by: In Device::create_bind_group, label = 'layer' Buffer with 'vertices' label is invalid");
+        assert_eq!(one_line("abc\ndef", 3), "abc...");
+        assert_eq!(one_line("abc", 3), "abc", "the control: not cut");
+        let soon = Duration::from_secs(1);
+        assert_eq!(refusal(true, soon, true), Refusal::Recovery);
+        assert_eq!(refusal(true, REPEAT, true), Refusal::Lost, "a page's, later: an ordinary refusal");
+        assert_eq!(refusal(false, soon, true), Refusal::Lost);
+        assert_eq!(refusal(true, Duration::from_secs(3600), false), Refusal::Recovery, "natively as before");
+        assert_eq!(refusal(false, soon, false), Refusal::Panic);
     }
 
     /// The crash reports' panics (petitions 5076 and 5105, Safari's words)

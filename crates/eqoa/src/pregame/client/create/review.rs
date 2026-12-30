@@ -25,7 +25,6 @@ use crate::pointer::{Hits, key};
 use crate::pregame::Ctx;
 use crate::pregame::stage::Stage;
 use net::session::NewChar;
-use vi::fpu::{Ee, F};
 use vi::ui::{FrameParam, Window};
 
 const TRIANGLE: i32 = 1;
@@ -53,6 +52,9 @@ const HINT_RIGHT: i32 = 262;
 /// `text` in lines no wider than `width` by `measure`, broken at spaces (a
 /// word wider than the width alone on its line).
 fn wrap(text: &str, width: i32, measure: &dyn Fn(&str) -> i32) -> Vec<String> {
+    if let Some(rows) = crate::language::wrap(text, width, measure) {
+        return rows;
+    }
     let mut lines = Vec::new();
     let mut line = String::new();
     for word in text.split_whitespace() {
@@ -250,7 +252,7 @@ impl ReviewPage {
             self.hits.push(cross, CROSS);
             // the name, race, class and stats, in the font's black
             let mut tp = [60, 96];
-            r.draw_string(tp, black, &vi::ui::wide(&form.name));
+            lang::plain(|| r.draw_string(tp, black, &vi::ui::wide(&form.name)));
             tp[1] += 19;
             r.draw_string(tp, black, &tables::race_name(vui, form.race));
             tp[1] += 19;
@@ -296,7 +298,7 @@ impl ReviewPage {
             if let Some(h) = hint {
                 at[1] += 3;
                 for line in wrap(h, HINT_RIGHT - at[0], &|t| r.string_width(&vi::ui::wide(t))).iter().take(3) {
-                    r.draw_string(at, grey, &vi::ui::wide(line));
+                    lang::plain(|| r.draw_string(at, grey, &vi::ui::wide(line)));
                     at[1] += 16;
                 }
             }
@@ -327,7 +329,7 @@ impl ReviewPage {
             let framing = env.race_camera(tables::like(form.race)).map_or(super::DEFAULT_FRAMING, |c| c.review);
             let framing = super::body_framing(&cx.res.lib, framing, tables::chosen(form).0, tables::model_of(tables::like(form.race), form.sex));
             frame_camera(stage, framing);
-            stage.cam.orbit_right(F::<Ee>::new(0.3));
+            stage.orbit(0.3);
             stage.process(now);
             // the arena's particles: its braziers' flames
             stage.particles_frame(&cx.res.lib, now);
@@ -358,7 +360,8 @@ impl ReviewPage {
             self.window.open(false);
             self.window.draw(vui, r);
             let w = self.window.size[0];
-            let ask = ask.replacen("%s", &form.name, 1);
+            // (the question in the language first, then the name in it)
+            let ask = lang::text(ask).replacen("%s", &form.name, 1);
             self.window.text_box(vui, r, &vi::ui::wide(&ask), 30, 1, w - 60, rows, vi::ui::UI_COLORS[0], 0);
             let mut yes = vi::ui::wide("|x");
             yes.extend(vi::ui::wide(yes_word));

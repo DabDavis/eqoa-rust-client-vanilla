@@ -58,6 +58,19 @@ pub fn key_bit(code: i32) -> u16 {
     }
 }
 
+/// `key_bit`, or for a key Android gave no code (KEYCODE_UNKNOWN, 0) its
+/// kernel scan code: BTN_DPAD_UP to BTN_DPAD_RIGHT (0x220 to 0x223), the
+/// Switch Pro Controller's d-pad under a key layout that names none of them.
+pub fn pad_bit(code: i32, scan: i32) -> u16 {
+    match (code, scan) {
+        (0, 0x220) => bit::UP,
+        (0, 0x221) => bit::DOWN,
+        (0, 0x222) => bit::LEFT,
+        (0, 0x223) => bit::RIGHT,
+        _ => key_bit(code),
+    }
+}
+
 /// A controller as one source's report: the buttons its keys hold (`keys`,
 /// `key_bit`'s), its hat as the d-pad and its triggers past a third as L2
 /// and R2, its sticks in libpad's order (the right one, then the left).
@@ -160,6 +173,17 @@ mod tests {
 
     /// A key as the dispatch takes it: named keys by name, a character as
     /// itself with its text, nothing for a key that types nothing.
+    /// The Switch Pro Controller's d-pad as keys Android gave no code, by
+    /// their scan codes. The controls: a key with a code keeps it whatever its
+    /// scan code, and an unknown key of another scan code is nothing.
+    #[test]
+    fn a_dpad_key_of_no_code_by_its_scan_code() {
+        assert_eq!([0x220, 0x221, 0x222, 0x223].map(|scan| pad_bit(0, scan)), [bit::UP, bit::DOWN, bit::LEFT, bit::RIGHT]);
+        assert_eq!(pad_bit(96, 0x220), bit::CROSS);
+        assert_eq!(pad_bit(19, 0), bit::UP);
+        assert_eq!((pad_bit(0, 0x224), pad_bit(0, 0x130)), (0, 0));
+    }
+
     #[test]
     fn keys_read_as_winits() {
         assert_eq!(key_of(66, 10), Some((Key::Named(NamedKey::Enter), Some("\r".into()))));

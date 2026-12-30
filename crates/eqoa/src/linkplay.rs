@@ -46,12 +46,59 @@ impl Play {
         self.cues.push(crate::sound::Cue::Ui(13));
     }
 
+    /// The item links' windows are up, and the chat box's links there to open:
+    /// in play, with the box's history held, in the manual camera, and while a
+    /// creature talks or asks (`talking`; Live petition 7677: a quest's choice
+    /// writes its rewards' links just before it asks, and they opened only
+    /// once it was answered).
+    pub(crate) fn links_up(&self) -> bool {
+        (self.talking() || matches!(self.mode, 0 | 33 | 38)) && !self.search.open && !crate::hideui::hidden()
+    }
+
+    /// A creature's words (mode 9) or its question (7) are up.
+    pub(crate) fn talking(&self) -> bool {
+        matches!(self.mode, 7 | 9)
+    }
+
+    /// Frame point `f` is on the conversation's own window.
+    fn talk_covers(&self, f: [f32; 2]) -> bool {
+        if self.pc_windows.frame_body().is_some() {
+            return self.pc_windows.covers(self.mode, f);
+        }
+        match self.mode {
+            7 => self.response.covers(f),
+            9 => self.priv_chat.covers(f),
+            _ => false,
+        }
+    }
+
+    /// A click or a tap at window pixels `at` on an item link of the chat box
+    /// (or of one of its windows), where the mouse's own press is not the
+    /// box's (`chat_press`): while a creature talks, off its window, and a
+    /// finger's in play. The link opened; false where there is none.
+    pub(super) fn link_tap(&mut self, at: (f64, f64), size: (u32, u32), finger: bool) -> bool {
+        let f = render::ui::frame_from_window(size, [at.0 as f32, at.1 as f32]);
+        if !crate::settings::item_links() || !self.links_up() || !(finger || self.talking()) || self.talk_covers(f) {
+            return false;
+        }
+        let Some(c) = self.wnd_chat.as_ref() else { return false };
+        let link = (1..=crate::chat::TABS)
+            .rev()
+            .filter(|_| crate::settings::pc_mode())
+            .find_map(|t| c.pane(t)?.link_at(Self::chat_pane_point(at, size, t)))
+            .or_else(|| c.link_at(Self::chat_point(at, size)));
+        let Some((id, name)) = link else { return false };
+        self.open_link(id, &name);
+        true
+    }
+
     /// Escape or △ (the game's Exit; ○ in play is the HUD's Use): a creature's
     /// details window (`mobwnd`), else the newest link window closed; false
     /// with none open.
     pub fn close_link_window(&mut self) -> bool {
-        // a creature's details window first (`mobwnd`): the newest of them
-        let closed = self.mobwnd.close() || self.links.close_newest();
+        // a creature's details window first (`mobwnd`): the newest of them,
+        // where it is drawn (not over a conversation)
+        let closed = (!self.talking() && self.mobwnd.close()) || self.links.close_newest();
         if closed {
             self.cues.push(crate::sound::Cue::Ui(8));
         }
@@ -92,6 +139,20 @@ impl Play {
             }
             _ => false,
         }
+    }
+
+    /// □ pressed with a link window up whose description goes on (its foot's
+    /// "□ Page 1/2"): the next page, in play and beside a creature's words
+    /// too. The foot shows □ all the time and □ turned the page only while the
+    /// chat box's history was held (R2, `link_key`; Live petition 7930). △
+    /// closes the window, and □ is play's again. False with none such.
+    pub(super) fn link_page_key(&mut self) -> bool {
+        if !self.links_up() || !self.links.paged() {
+            return false;
+        }
+        self.links.page_newest();
+        self.cues.push(crate::sound::Cue::Ui(11));
+        true
     }
 
     /// The history is held where the walk through the links can go (the
@@ -177,13 +238,14 @@ impl Play {
             .collect()
     }
 
-    /// The link windows, over the world in play and the chat box's history
-    /// (none with the UI hidden): each its item's lines (`infotext`'s
-    /// `link_item`) and icon.
+    /// The link windows (`links_up`), over the world in play and the chat box's
+    /// history, and over a creature's words beside their window (none with the
+    /// UI hidden): each its item's lines (`infotext`'s `link_item`) and icon.
     /// `side` is the frame pixels the window shows beyond each side (the
     /// windows' band widens by it).
     pub(super) fn run_links(&mut self, vui: &vi::ui::Vui, r: &mut crate::ui::UiRaster, side: i32) {
-        if !self.links.is_open() || !matches!(self.mode, 0 | 33 | 38) || crate::hideui::hidden() {
+        self.links.talk = self.talking();
+        if !self.links.is_open() || !(self.talking() || matches!(self.mode, 0 | 33 | 38)) || crate::hideui::hidden() {
             return;
         }
         let attack_words = self.start.as_ref().map(|s| s.attack_words.clone()).unwrap_or_default();
@@ -205,7 +267,10 @@ impl Play {
         if self.links.use_frames() {
             self.links.draw_framed(vui, r, &describe, &icon, &compare);
         } else {
+            // cut to the window's sides, not the 4:3 frame's: a wide window's cards go past those
+            let anchor = std::mem::replace(&mut r.ui.anchor, render::ui::Anchor::Wide);
             self.links.draw(vui, r, side, &describe, &icon, &compare);
+            r.ui.anchor = anchor;
         }
     }
 }
@@ -275,6 +340,48 @@ mod tests {
         let d = net::mobdetails::Details { name: "moss snake".into(), level: 3, class: "Warrior".into(), ..Default::default() };
         assert!(p.mobwnd.record(net::mobdetails::Answer { id: 0x20, status: net::mobdetails::Status::Shown, details: Some(d) }));
         assert!(p.close_link_window() && !p.mobwnd.is_open() && !p.close_link_window());
+    }
+
+    /// In a wide window the card beside a conversation is past the 4:3 frame's
+    /// side and drawn whole there: the first real run cut it at the side ("Ring
+    /// of Shift"). What is drawn after it is placed as before. The control: in a
+    /// 4:3 window it is in the frame. Needs a graphics adapter; without one it
+    /// says so and passes.
+    #[test]
+    fn a_card_beside_a_conversation_is_whole_in_a_wide_window() {
+        let _gpu = crate::GPU_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        // a card's backdrop
+        let Some((mut ui, assets)) = crate::ui::tests::layer_with(&[vi::ui::icon_id("black")]) else {
+            eprintln!("SKIP: no graphics adapter");
+            return;
+        };
+        crate::settings::testing::reset(false);
+        crate::settings::set_ui_mode(false).unwrap();
+        let mut p = play(true);
+        p.mode = 7;
+        for (id, name) in [(1, "Ring of Shifting Sands"), (2, "Ring of Mighty Sands")] {
+            p.links.open(id, name);
+            let mut it = net::dump::NetItem::default();
+            it.item.name = name.into();
+            p.links.record(id, Some(it));
+        }
+        let vui = crate::pointer::testing::vui();
+        for (size, past) in [((1280, 720), true), ((640, 480), false)] {
+            ui.begin(size);
+            let first = ui.quads.len();
+            let side = ui.side() as i32;
+            p.run_links(&vui, &mut assets.raster(&mut ui), side);
+            assert!(ui.anchor == render::ui::Anchor::Middle, "left as it was");
+            let across: Vec<[f32; 2]> = ui.quads[first..].iter().map(|q| q.pos.iter().fold([f32::MAX, f32::MIN], |a, p| [a[0].min(p[0]), a[1].max(p[0])])).collect();
+            assert!(!across.is_empty());
+            let reach = across.iter().fold([f32::MAX, f32::MIN], |a, x| [a[0].min(x[0]), a[1].max(x[1])]);
+            assert_eq!((reach[0] < 0.0, reach[1] > 640.0), (past, past), "{size:?}: {reach:?}");
+            for (q, x) in ui.quads[first..].iter().zip(&across) {
+                let cut = q.clip.unwrap_or([0, 0, 640, 448]);
+                assert!(cut[0] as f32 <= x[0] && x[1] <= cut[2] as f32, "{size:?}: {x:?} cut to {cut:?}");
+            }
+        }
+        crate::settings::testing::reset(false);
     }
 
     /// The messages sent since the last look (each its bytes, its opcode first).
@@ -361,6 +468,33 @@ mod tests {
         assert_eq!(wire(&first(&mut p)), (0, "/t Annabel Rusty Sword".into(), vec![(11, 11, 0, 3)]));
         p.chat_line_linked("/bug Rusty Sword", &sword(5));
         assert!(taken(&mut p).iter().all(|m| m[1] != 0x7E || m[0] == 0x0F), "a command: the plain line");
+    }
+
+    #[test]
+    fn chat_punctuation_reaches_the_outgoing_line() {
+        use crate::pointer::testing::{NullRaster, vui};
+        crate::settings::testing::reset(false);
+        for inline in [false, true] {
+            let mut p = play(false);
+            p.wnd_chat = Some(crate::chat::WndChat::new());
+            p.keyboard = true;
+            crate::settings::set_client(crate::settings::ClientOptions { pc_mode: true, inline_chat: inline, ..crate::settings::client() });
+            p.keyboard_chat_key("");
+            assert_eq!(p.inline_editing(), inline);
+            taken(&mut p);
+            for c in "WTB [shield] <$25> |".chars() {
+                p.edit_key(c as i32, true);
+            }
+            let vui = vui();
+            p.run_edit(&vui, &NullRaster);
+            p.edit.paste(r"& * {a\b} ^`|", 0);
+            p.edit_key(13, true);
+            p.run_edit(&vui, &NullRaster);
+            let sent = taken(&mut p);
+            assert_eq!(sent.len(), 1);
+            assert_eq!(&sent[0][..2], &[0x0B, 0]);
+            assert_eq!(net::stream::Reader::new(&sent[0][2..]).wide(128), r"WTB [shield] <$25> & * {a\b} ^`");
+        }
     }
 
     #[test]
@@ -519,6 +653,120 @@ mod tests {
         assert_eq!(taken(&mut p), vec![vec![0x52, 0x7E, 31, 0, 0, 0]]);
         assert!(p.wnd_chat.as_mut().unwrap().press([on[0] - 60.0, on[1]], (2.0, 2.0)));
         assert_eq!(p.chat_release(), crate::chat::Let::Click(2.0, 2.0), "the control: the line's");
+    }
+
+    /// A chat box drawn with a line holding link 31, `after` more lines under it.
+    fn linked_chat(after: usize) -> crate::chat::WndChat {
+        let mut c = crate::chat::WndChat::new();
+        c.text.add_text_linked(&crate::ui::wide("Choice 1: Sword"), [1.0; 4], 0, |s| s.len() as i32 * 8, &[net::itemlink::ChatLink { start: 10, len: 5, id: 31 }]);
+        for _ in 0..after {
+            c.text.add_text(&crate::ui::wide("more"), [1.0; 4], 0, |s| s.len() as i32 * 8);
+        }
+        let v = crate::pointer::testing::vui();
+        for _ in 0..30 {
+            c.draw(&v, &mut crate::pointer::testing::NullRaster, 0, 0.1);
+        }
+        c
+    }
+
+    /// While a creature asks (Live petition 7677: a quest's choice names its
+    /// rewards as links in the chat, then asks) a click on a link in the chat
+    /// box opens it and the question stays; △ closes the item's window first,
+    /// the question after it. The controls: a click beside the link opens
+    /// nothing, and one where the question's own window is over the chat box
+    /// is the question's.
+    #[test]
+    fn a_link_opens_while_a_creature_asks() {
+        use crate::mouse::Click;
+        let size = (1280, 896);
+        let ids = |p: &Play| p.links.windows.iter().map(|w| w.id).collect::<Vec<_>>();
+        for mode in [7, 9] {
+            let mut p = play(true);
+            p.wnd_chat = Some(linked_chat(0));
+            p.mode = mode;
+            taken(&mut p);
+            let (x, y) = p.link_on_screen(size, 0).expect("the link drawn");
+            assert!(!p.link_tap((x - 90.0, y), size, false) && ids(&p).is_empty(), "the control: beside it");
+            assert!(p.point(Click::Target(x, y), size, false));
+            assert_eq!((ids(&p), p.mode), (vec![31], mode), "open, and the creature still waits");
+            assert_eq!(taken(&mut p), vec![vec![0x52, 0x7E, 31, 0, 0, 0]], "its item asked for");
+            assert!(p.other_window_key(132, true));
+            assert_eq!((ids(&p), p.mode), (vec![], mode), "△: the item's window alone");
+        }
+        // the question's window over the chat box: its own click
+        let mut p = play(true);
+        p.wnd_chat = Some(linked_chat(4));
+        p.mode = 7;
+        let (x, y) = p.link_on_screen(size, 0).expect("the link drawn");
+        let v = crate::pointer::testing::vui();
+        let long = crate::ui::wide(&"a line\n".repeat(60));
+        p.response.set_dialog(&v, crate::dialog::DialogBox { id: 1, text: long, options: vec![crate::ui::wide("Yes")] });
+        p.response.draw(&v, &mut crate::pointer::testing::NullRaster);
+        let f = render::ui::frame_from_window(size, [x as f32, y as f32]);
+        assert!(p.response.covers(f), "{f:?}");
+        assert!(!p.link_tap((x, y), size, false) && ids(&p).is_empty());
+    }
+
+    /// In play a finger's tap on a link opens it (it opened the chat line). The
+    /// controls: with Item Links off it does not, and the mouse's click there is
+    /// the chat box's own (`chat_press`), not this one.
+    #[test]
+    fn a_finger_opens_a_link_in_play() {
+        let size = (1280, 896);
+        let mut p = play(true);
+        p.wnd_chat = Some(linked_chat(0));
+        let at = p.link_on_screen(size, 0).expect("the link drawn");
+        assert!(!p.link_tap(at, size, false), "the control: the mouse's is the box's");
+        crate::settings::set_client(crate::settings::ClientOptions { item_links: false, ..crate::settings::client() });
+        assert!(!p.link_tap(at, size, true), "the control: Item Links off");
+        crate::settings::set_client(crate::settings::ClientOptions { item_links: true, ..crate::settings::client() });
+        assert!(p.point(crate::mouse::Click::Target(at.0, at.1), size, true));
+        assert_eq!(p.links.windows.iter().map(|w| w.id).collect::<Vec<_>>(), [31]);
+        assert_eq!(p.mode, 0, "and no chat line");
+    }
+
+    /// Live petition 7930: a linked item's text longer than its window says
+    /// "□ Page 1/2", and □ turned the page only while R2 was held. In play,
+    /// aiming and beside a creature's words □ turns it now (and talks to
+    /// nobody), whichever window goes on; △ closes the window and □ is play's
+    /// again. The controls: a window whose text fits leaves □ to play, and
+    /// with R2 held it turns the page as before.
+    #[test]
+    fn square_turns_a_links_page() {
+        for mode in [0, 38, 7, 9, 33] {
+            let mut p = play(true);
+            p.loading.wait = None;
+            p.open_link(9, "Robe");
+            p.mode = mode;
+            if mode == 33 {
+                p.wnd_chat = Some(crate::chat::WndChat::new());
+            }
+            // whether □ was a window's (play's own otherwise: `set_key` asks here first)
+            let press = |p: &mut Play| {
+                let was = p.window_key(133, true);
+                p.window_key(133, false);
+                was
+            };
+            let play_s = matches!(mode, 0 | 38);
+            assert_eq!(press(&mut p), !play_s, "mode {mode}: the control, a text that fits");
+            assert_eq!(p.links.windows[0].page_of().0, 0, "mode {mode}: nothing to turn");
+            p.links.windows[0].set_lines(30, 12);
+            taken(&mut p);
+            assert!(press(&mut p), "mode {mode}: □ is the window's");
+            assert_eq!(p.links.windows[0].page_of().0, 12, "mode {mode}: a page on");
+            assert!(press(&mut p) && press(&mut p));
+            assert_eq!(p.links.windows[0].page_of().0, 0, "mode {mode}: round to the top");
+            // a newer window that fits: the older one's page still turns
+            p.links.open(10, "Ring");
+            p.links.windows[1].set_lines(4, 4);
+            assert!(press(&mut p));
+            assert_eq!(p.links.windows.iter().map(|w| w.page_of().0).collect::<Vec<_>>(), [12, 0], "mode {mode}");
+            assert!(taken(&mut p).is_empty(), "mode {mode}: nobody talked to");
+            assert_eq!(p.mode, mode);
+            // both closed (△): □ is play's again
+            while p.close_link_window() {}
+            assert_eq!(press(&mut p), !play_s, "mode {mode}: no window up");
+        }
     }
 
     /// With the history held, ✕ on the walk's lit link opens it; △ closes the

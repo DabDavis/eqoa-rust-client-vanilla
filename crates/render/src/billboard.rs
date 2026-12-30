@@ -150,26 +150,15 @@ impl Decorations {
     }
 }
 
-/// `view` taken to its own eye, and `verts` moved there with it: what the
-/// billboard program draws, from the eye, as `shader.wgsl` draws the models.
-/// A world position is tens of thousands (Freeport is at x 25,300, where a
-/// float steps 2 mm), and `view * center` on the GPU cancelled nearly all of
-/// it, a few millimetres wrong and differently wrong for every place of the
-/// eye: a String of Lights' cord (14 mm across) and glass beads shimmered
-/// as the camera zoomed (the owner, 2026-12-01: "the christmas lights on
-/// the christmas light cape glitch visually when zooming in and out"). The
-/// eye (`o`, a float) taken off each centre is exact (two floats within a
-/// factor of two of each other), and the view's translation back to it is
-/// worked in doubles, so the GPU's sums are of small numbers. A view with no
-/// translation (the sky's) has its eye at 0: nothing moves.
-fn eye_relative(view: Mat4, verts: &[Vert]) -> (Mat4, Vec<Vert>) {
-    let d = view.as_dmat4();
-    let o = d.inverse().transform_point3(glam::DVec3::ZERO).as_vec3();
-    if !o.is_finite() || o == Vec3::ZERO {
-        return (view, verts.to_vec());
-    }
-    let rel = (d * glam::DMat4::from_translation(o.as_dvec3())).as_mat4();
-    (rel, verts.iter().map(|v| Vert { center: (Vec3::from(v.center) - o).to_array(), ..*v }).collect())
+/// The frame's matrix from the eye, and `verts` moved to that eye: what the
+/// billboard program draws. The matrix is worked as the models' is
+/// (`from_eye`), so a ribbon or a ball keeps its place on what it hangs on. A
+/// view with no translation (the sky's) has its eye at 0: nothing moves.
+fn eye_relative(view: Mat4, proj: Mat4, verts: &[Vert]) -> (Mat4, Vec<Vert>) {
+    let o = view.as_dmat4().inverse().transform_point3(glam::DVec3::ZERO).as_vec3();
+    let o = if o.is_finite() { o } else { Vec3::ZERO };
+    let verts = verts.iter().map(|v| Vert { center: (Vec3::from(v.center) - o).to_array(), ..*v }).collect();
+    (crate::from_eye(proj, view, o), verts)
 }
 
 fn append_strips(strips: &[Strips], verts: &mut Vec<Vert>, draws: &mut Vec<Run>) {
@@ -191,36 +180,54 @@ fn append_strips(strips: &[Strips], verts: &mut Vec<Vert>, draws: &mut Vec<Run>)
 mod decor_tests {
     use super::*;
 
-    /// A point at Freeport's x (25,300) seen from a camera zooming in toward
-    /// it: the billboard program's `view * center` in floats, against the
-    /// same matrix applied in doubles. From the eye (`eye_relative`) it is
-    /// within a hundredth of a millimetre at every step; the control, the
-    /// world position as it was drawn, is out by a millimetre or more, a
-    /// different way at each step (a String of Lights' cord, 14 mm across,
-    /// shimmered as the camera zoomed).
+    /// The billboard program puts a point where the models' program puts it,
+    /// seen from a camera stepping 2 mm at a time by Freeport's Christmas
+    /// tree: the same place on the screen and the same depth, at every step.
+    /// The controls are how it was: the models through `proj * view` in
+    /// floats and the billboards through the view and the projection apart,
+    /// tens of centimetres apart in depth, a different way at each step (the
+    /// tree's ribbon, cords and balls fought the boughs as the camera moved;
+    /// the owner, 2026-12-23), and the whole picture that far off where it
+    /// should have been.
     #[test]
-    fn billboards_are_drawn_from_the_eye() {
-        let pivot = glam::DVec3::new(25300.37, 52.1, 1312.6);
-        let p = (pivot + glam::DVec3::new(0.1, -0.3, -0.25)).as_vec3();
-        let dir = glam::DVec3::new(0.2, 0.35, -1.0).normalize();
-        let vert = Vert { center: p.to_array(), corner: [0.0; 2], uv: [0.0; 2], color: [1.0; 4] };
-        let (mut worst, mut worst_world) = (0.0f64, 0.0f64);
-        for k in 0..=40 {
-            let eye = pivot + dir * (3.0 + 0.2 * k as f64);
-            let view = glam::camera::rh::view::look_at_mat4(eye.as_vec3(), pivot.as_vec3(), Vec3::Y);
-            let truth = view.as_dmat4().transform_point3(p.as_dvec3());
-            let (rel, verts) = eye_relative(view, &[vert]);
-            let drawn = rel * Vec3::from(verts[0].center).extend(1.0);
-            worst = worst.max((drawn.truncate().as_dvec3() - truth).length());
-            let world = view * p.extend(1.0);
-            worst_world = worst_world.max((world.truncate().as_dvec3() - truth).length());
+    fn billboards_are_drawn_where_the_models_are() {
+        let tree = glam::DVec3::new(25270.0, 68.0, 15755.0);
+        let proj = glam::camera::rh::proj::directx::perspective(40f32.to_radians(), 16.0 / 9.0, 0.3, 800.0);
+        let vert = |p: Vec3| Vert { center: p.to_array(), corner: [0.0; 2], uv: [0.0; 2], color: [1.0; 4] };
+        // how far along the view a depth of this projection is
+        let distance = |c: glam::Vec4| f64::from(proj.w_axis.z) / (f64::from(c.z / c.w) + f64::from(proj.z_axis.z));
+        let (mut screen, mut depth, mut apart, mut wobble) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+        for k in 0..200 {
+            let eye = (tree + glam::DVec3::new(-30.0, 10.0, -30.0 - 0.002 * k as f64)).as_vec3();
+            let view = glam::camera::rh::view::look_at_mat4(eye, tree.as_vec3(), Vec3::Y);
+            let p = (tree + glam::DVec3::new(-5.0, 3.0, -6.0)).as_vec3();
+            // the models': the frame's `View`, as `viewer::lit` makes it
+            let frame = crate::View { camera: Some((proj, view)), eye: view.inverse().w_axis.truncate(), ..crate::View::daylight(proj * view) };
+            let want = frame.from_eye() * (p - frame.eye).extend(1.0);
+            let (rel, verts) = eye_relative(view, proj, &[vert(p)]);
+            let got = rel * Vec3::from(verts[0].center).extend(1.0);
+            screen = screen.max(f64::from((got.truncate() / got.w - want.truncate() / want.w).truncate().length()));
+            depth = depth.max((distance(got) - distance(want)).abs());
+            // as it was
+            let old = crate::View { camera: None, ..frame };
+            let old_models = old.from_eye() * (p - old.eye).extend(1.0);
+            let o = view.as_dmat4().inverse().transform_point3(glam::DVec3::ZERO);
+            let own = (view.as_dmat4() * glam::DMat4::from_translation(o)).as_mat4();
+            let old_billboard = proj * (own * (p - o.as_vec3()).extend(1.0));
+            apart = apart.max((distance(old_billboard) - distance(old_models)).abs());
+            wobble = wobble.max((distance(old_models) - distance(want)).abs());
         }
-        assert!(worst < 1e-5, "from the eye: {worst} off");
-        assert!(worst_world > 1e-3, "the control, from the world's origin: {worst_world} off");
+        eprintln!("billboards off the models by at most {screen:e} of the screen, {depth:.5} m of depth; as it was {apart:.3} m apart, the picture {wobble:.3} m off");
+        assert!(screen < 1e-5, "on the screen: {screen} off the models'");
+        assert!(depth < 0.01, "in depth: {depth} m off the models'");
+        assert!(apart > 0.1, "the control, as it was: {apart} m apart");
+        assert!(wobble > 0.1, "the control, `proj * view` in floats: {wobble} m off");
         // the sky's view (no translation): nothing moves
         let sky = glam::camera::rh::view::look_at_mat4(Vec3::ZERO, Vec3::NEG_Z, Vec3::Y);
-        let (rel, verts) = eye_relative(sky, &[vert]);
-        assert_eq!((rel, verts[0].center), (sky, vert.center));
+        let p = vert(Vec3::new(1.0, 2.0, -3.0));
+        let (rel, verts) = eye_relative(sky, proj, &[p]);
+        assert!(rel.abs_diff_eq(proj * sky, 1e-6), "{rel} {}", proj * sky);
+        assert_eq!(verts[0].center, p.center);
     }
 
     #[test]
@@ -248,14 +255,64 @@ mod decor_tests {
         assert_eq!(bytemuck::cast_slice::<Vert, u8>(&actual), bytemuck::cast_slice::<Vert, u8>(&expected));
         assert_eq!(actual_runs, expected_runs);
     }
+
+    /// Two eyes of one frame (`Renderer::set_eye`) each draw the strips and
+    /// the decorations queued for it, and the last lets them go. The control:
+    /// two frames of one view, the second has neither. Needs a graphics
+    /// adapter; without one it says so and passes.
+    #[test]
+    fn what_is_queued_for_a_frame_is_drawn_for_each_of_its_eyes() {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
+            eprintln!("SKIP: no graphics adapter");
+            return;
+        };
+        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+        let mut r = Renderer::new(&device, &queue, crate::TARGET_FORMAT);
+        let strip = |x: f32| Strips { texture: 0, blend: 0, ztest: true, zwrite: true, color: [1.0; 4], strips: vec![vec![([0.0; 2], [x, -0.5, -2.0]), ([0.0; 2], [x, 0.5, -2.0]), ([0.0; 2], [x + 0.4, -0.5, -2.0])]], colors: vec![] };
+        let proj = glam::camera::rh::proj::directx::perspective(1.0, 1.0, 0.1, 100.0);
+        // the pixels drawn left and right of the middle: a decoration, a strip
+        let mut draw = |eyes: [(u32, u32); 2]| {
+            r.strips = vec![strip(0.2)];
+            r.set_decor(Decorations { cords_and_presents: vec![strip(-0.6)], ..Default::default() });
+            eyes.map(|(k, n)| {
+                r.set_eye(k, n, None);
+                let size = wgpu::Extent3d { width: 64, height: 64, depth_or_array_layers: 1 };
+                let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC;
+                let target = device.create_texture(&wgpu::TextureDescriptor { label: None, size, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format: crate::TARGET_FORMAT, usage, view_formats: &[] });
+                let (color, depth) = (target.create_view(&Default::default()), crate::depth_view(&device, 64, 64));
+                let mut enc = device.create_command_encoder(&Default::default());
+                r.draw(&queue, &mut enc, &color, &depth, &crate::View { clear: Vec3::ZERO, ..crate::View::daylight(proj) }, &[]);
+                r.draw_decor(&device, &queue, &mut enc, &color, &depth, Mat4::IDENTITY, proj, &|_: i32| None);
+                r.draw_queued_strips(&device, &queue, &mut enc, &color, &depth, Mat4::IDENTITY, proj, &|_: i32| None);
+                let buffer = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: 64 * 256, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
+                enc.copy_texture_to_buffer(target.as_image_copy(), wgpu::TexelCopyBufferInfo { buffer: &buffer, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(256), rows_per_image: Some(64) } }, size);
+                queue.submit([enc.finish()]);
+                buffer.slice(..).map_async(wgpu::MapMode::Read, |r| r.expect("map"));
+                device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+                let px = crate::read_mapped(&buffer).expect("mapped");
+                let lit = |right: bool| px.chunks(4).enumerate().filter(|(i, p)| (i % 64 >= 32) == right && p[0] > 0).count();
+                (lit(false), lit(true))
+            })
+        };
+        let [left, right] = draw([(0, 2), (1, 2)]);
+        assert!(left.0 > 50 && left.1 > 50, "{left:?}");
+        assert_eq!(left, right, "the second eye the same");
+        let [first, second] = draw([(0, 1), (0, 1)]);
+        assert_eq!(first, left);
+        assert_eq!(second, (0, 0), "the control: let go by the first");
+        assert!(r.strips.is_empty() && r.decor.is_empty());
+    }
 }
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct FrameU {
-    view: [[f32; 4]; 4],
+    view_proj: [[f32; 4]; 4],
     proj: [[f32; 4]; 4],
     flags: [f32; 4],
+    fog: [f32; 4],
+    fog_color: [f32; 4],
 }
 
 pub(crate) struct Billboards {
@@ -456,7 +513,7 @@ impl Billboards {
                 multisample: Default::default(),
                 fragment: Some(wgpu::FragmentState {
                     module: &self.shader,
-                    entry_point: Some("fs_main"),
+                    entry_point: Some(if blend == 4 { "fs_dims" } else { "fs_main" }),
                     compilation_options: Default::default(),
                     // colour only: the target's alpha stays 1 (render's model pipelines)
                     targets: &[Some(wgpu::ColorTargetState { format, blend: state, write_mask: wgpu::ColorWrites::COLOR })],
@@ -628,6 +685,9 @@ impl Renderer {
         if !strips.is_empty() {
             self.draw_strips(device, queue, encoder, target, depth, view, proj, &strips, textures);
         }
+        if !self.last_eye() {
+            self.strips = strips;
+        }
     }
 
     /// Queue the world's solid decorations in their original depth-write order.
@@ -665,6 +725,9 @@ impl Renderer {
         let mut draws = Vec::new();
         decor.vertices(&mut verts, &mut draws);
         self.draw_verts(device, queue, encoder, target, depth, view, proj, &verts, &draws, &[], textures, Slot::Decor, None);
+        if !self.last_eye() {
+            self.set_decor(decor);
+        }
     }
 
     /// Triangle strips (lightning), over what `draw` drew, in the order given.
@@ -722,13 +785,13 @@ impl Renderer {
             let key = gs_key(key, tex.is_some());
             draws.push((key, start, end, tex.is_some().then(|| textures.key(texture)), tex, ps2));
         }
-        let (format, sequential) = (self.format, self.ps2_sequential);
+        let (format, sequential, one_view) = (self.format, self.ps2_sequential, self.eye_pass.1 <= 1);
         let white = self.white.clone();
         // the renderer's one copy and sums (the fans' too, `draw_fans`)
         let fog16 = &mut self.fog16;
         let bb = self.billboards.get_or_insert_with(|| Billboards::new(device));
-        // the vertices from the eye, as the models' (`eye_relative`)
-        let (view, verts) = eye_relative(view, verts);
+        // the vertices from the eye, through the models' matrix (`eye_relative`)
+        let (rel, verts) = eye_relative(view, proj, verts);
         let bytes: &[u8] = bytemuck::cast_slice(&verts);
         let size = bytes.len() as u64;
         let kept = &mut bb.slots[slot as usize];
@@ -746,12 +809,18 @@ impl Renderer {
             *kept = Some(Kept { verts, capacity, frames });
         }
         let Some(kept) = bb.slots[slot as usize].as_ref() else { return };
-        queue.write_buffer(&kept.verts, 0, bytes);
+        crate::pieces::write(queue, &kept.verts, 0, bytes);
+        // the world's particles behind a storm's fog (not the weather's own,
+        // `Late`, nor the sky's)
+        let (fog, fog_color) = match self.storm.get().filter(|_| rect.is_none() && !matches!(slot, Slot::Sky | Slot::Late)) {
+            Some((near, far, share, c)) => ([near, far, share, 0.0], c.extend(1.0).to_array()),
+            None => ([0.0, 1.0, 0.0, 0.0], [0.0; 4]),
+        };
         // an opaque run alpha-tests at 128 (the TEST of an unblended layer)
         for (i, opaque) in [true, false].into_iter().enumerate() {
             if draws.iter().any(|d| (d.0.0 == 0) == opaque) {
-                let u = FrameU { view: view.to_cols_array_2d(), proj: proj.to_cols_array_2d(), flags: [opaque as i32 as f32, far as i32 as f32, crate::effects_lod_k(), 0.0] };
-                queue.write_buffer(&kept.frames[i].0, 0, bytemuck::bytes_of(&u));
+                let u = FrameU { view_proj: rel.to_cols_array_2d(), proj: proj.to_cols_array_2d(), flags: [opaque as i32 as f32, far as i32 as f32, crate::effects_lod_k(), 0.0], fog, fog_color };
+                crate::pieces::write(queue, &kept.frames[i].0, 0, bytemuck::bytes_of(&u));
             }
         }
         for (_, _, _, id, tex, _) in &draws {
@@ -773,7 +842,7 @@ impl Renderer {
         // The PS2 runs where the target can be copied (`fog16`); elsewhere
         // every run is drawn as it is.
         let t = target.texture();
-        let copyable = t.usage().contains(wgpu::TextureUsages::COPY_SRC) && t.format() == format && u64::from(t.width()) * u64::from(t.height()) <= crate::fog16::MAX_PIXELS;
+        let copyable = one_view && t.usage().contains(wgpu::TextureUsages::COPY_SRC) && t.format() == format && u64::from(t.width()) * u64::from(t.height()) <= crate::fog16::MAX_PIXELS;
         let first = if copyable { draws.iter().position(|d| d.5) } else { None };
         let frame_size = (t.width(), t.height());
         let ps2_rect = first.and_then(|_| crate::fog16::rect_quads(ps2_corners, proj, frame_size));

@@ -82,8 +82,8 @@ fn water_traced_reflection(rel: vec3<f32>, n: vec3<f32>, dir: vec3<f32>, d: f32)
     let start = rel + n * (0.04 + d * 0.001);
     var rq: ray_query<vertex_return>;
     // with Character Reflections' mirror drawn, the characters are its (the
-    // models' instances, `rt::MODELS`, left out of the ray)
-    let mask = select(0xFFu, 0xFDu, water.mirror.y > 0.5);
+    // models' instances, all but `rt::STILL`, left out of the ray)
+    let mask = select(0xFFu, 1u, water.mirror.y > 0.5);
     rayQueryInitialize(&rq, sun_tlas, RayDesc(0u, mask, 0.02, reach, start + sun.eye_off.xyz, dir));
     while (rayQueryProceed(&rq)) {
         let c = rayQueryGetCandidateIntersection(&rq);

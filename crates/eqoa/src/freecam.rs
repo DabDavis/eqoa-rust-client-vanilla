@@ -56,12 +56,13 @@ use vi::vect::Vect3;
 /// distance in all directions". A body is 1.8 (the walk's, `m_parm30`).
 /// Freeport's walls stand 21 over its streets (their tops at 75, their
 /// towers to 89; the street by the bank at 54.1: read off the world's
-/// collision along the walls north and south of Banker Cordin), so 28 from
-/// the head (1.68 over the feet) takes the camera 8.8 over the walls' tops
-/// straight up from the street: 4.9 bodies (`over_freeports_walls`), 16
-/// bodies in all. 25 bodies (45) would be 13 bodies over the walls: the
-/// walls' measure is the one taken.
-pub const REACH: f32 = 28.0;
+/// collision along the walls north and south of Banker Cordin). The walls'
+/// measure was taken first, 28; then the owner, 2026-12-16: "double the
+/// range but keep the limitations". So 56 from the head (1.68 over the feet)
+/// takes the camera 36.8 over the walls' tops straight up from the street:
+/// 20.4 bodies (`over_freeports_walls`), 31 bodies in all. The walls, the
+/// character left open to attack and the ends (`Cam::step`) are as before.
+pub const REACH: f32 = 56.0;
 
 /// The camera's sphere: the game camera's `m_collisionRadius`.
 pub const RADIUS: f32 = 0.5;
@@ -288,9 +289,14 @@ impl Cam {
         self.vel += fwd * (i.nudge * NUDGE);
         let to = within(head, self.at + self.vel * dt);
         let at = slide(scene, self.at, to, actor);
-        // what stopped it takes its speed
+        // what stopped it takes its speed, and only that: the move made is
+        // never taken for more speed than there was. Far out in the world
+        // an f32 steps 0.002 (Freeport, 25344 out), so a slow move rounds
+        // to a whole step, which over a short frame reads as a faster one;
+        // taken as the speed, it kept the camera creeping on after it was
+        // let go, as if on ice.
         if dt > 0.0 {
-            self.vel = (at - self.at) / dt;
+            self.vel = ((at - self.at) / dt).clamp_length_max(self.vel.length());
         }
         self.at = at;
         self.at.distance(head) <= REACH + HELD
@@ -437,6 +443,30 @@ mod tests {
         assert!((s / f - SLOW).abs() < 0.01, "{s} of {f}");
     }
 
+    /// Let go far out in the world (Freeport's street, 25344 out, where an
+    /// f32 steps 0.002) at a fast frame rate, the camera comes to a full
+    /// stop and stays: it does not creep on as if on ice. The control: the
+    /// same at the world's middle.
+    #[test]
+    fn let_go_far_out_it_stops_dead() {
+        for (head, fps) in [(Vec3::new(25344.5, 55.8, 15473.9), 144.0), (Vec3::new(25344.5, 55.8, 15473.9), 60.0), (Vec3::new(25344.5, 55.8, 15473.9), 240.0), (Vec3::new(0.0, 1.68, 0.0), 144.0)] {
+            let mut room = Room { wall: 1.0e6, walls: false };
+            let mut c = Cam::start(&eye(head + Vec3::new(0.0, 2.0, -8.0), Vec3::new(0.6, 0.0, 1.0)), head, &mut room, -1);
+            let frames = |s: f32| (s * fps) as usize;
+            let mut go = |c: &mut Cam, input: Input, s: f32| {
+                for _ in 0..frames(s) {
+                    c.input = input;
+                    assert!(c.step(&mut room, head, -1, 1.0 / fps));
+                }
+            };
+            go(&mut c, Input { fwd: 1.0, side: 0.4, ..Default::default() }, 1.0);
+            go(&mut c, Input::default(), 3.0);
+            let rest = c.at;
+            go(&mut c, Input::default(), 5.0);
+            assert_eq!(c.at, rest, "still at {fps} fps by {head}: crept {:?}", c.at - rest);
+        }
+    }
+
     /// The look: a drag right turns the view right (the heading down), a
     /// drag down looks down, the Camera Pitch Axis turns that round, and
     /// the stick looks as the drag does; the pitch stops short of straight
@@ -527,7 +557,7 @@ mod tests {
         let at = Vec3::new(0.0, 4.0, -8.0);
         let c = Cam::start(&eye(at, Vec3::Z), head, &mut room, -1);
         assert_eq!(c.at, at, "where the follow orbit was");
-        let c = Cam::start(&eye(Vec3::new(0.0, 1.68, -50.0), Vec3::Z), head, &mut room, -1);
+        let c = Cam::start(&eye(Vec3::new(0.0, 1.68, -100.0), Vec3::Z), head, &mut room, -1);
         assert!((c.at.distance(head) - REACH).abs() < 1e-3);
     }
 
@@ -565,7 +595,7 @@ mod tests {
         let mut c = Cam::start(&eye(Vec3::new(x, feet + 4.0, z), Vec3::Z), head, &mut world, -1);
         assert!(run(&mut c, &mut world, head, Input { rise: 1.0, ..Default::default() }, 30 * 10));
         let over = (c.at.y - 75.0) / 1.8;
-        assert!((4.0..=5.0).contains(&over), "{over} bodies over the wall ({:?})", c.at);
+        assert!((20.0..=21.0).contains(&over), "{over} bodies over the wall ({:?})", c.at);
         // north into the wall, 14 up it, under its top
         let (wx, wz) = (x - 40.0, z + 192.0);
         let g = crate::walker::ground(&mut world, wx, wz).expect("the street by the wall");

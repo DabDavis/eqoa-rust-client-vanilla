@@ -67,7 +67,7 @@ impl Info<'_> {
     }
 
     fn name_line(&self, it: &NetItem) -> String {
-        format!("{}\n \n", it.item.name)
+        format!("{}\n \n", lang::server(&it.item.name))
     }
 
     fn charges(&self, d: &mut String, v: i64) {
@@ -233,7 +233,7 @@ impl Info<'_> {
         self.level(&mut d, it.item.level_req);
         d += "\n";
         self.flags(&mut d, it, false);
-        d += &it.item.desc;
+        d += &lang::server(&it.item.desc);
         d
     }
 
@@ -285,7 +285,7 @@ impl Info<'_> {
         if !it.item.stats.is_empty() {
             d += " \n";
         }
-        d += &it.item.desc;
+        d += &lang::server(&it.item.desc);
         d
     }
 
@@ -313,7 +313,7 @@ impl Info<'_> {
             d += "\n";
         }
         self.flags(&mut d, it, false);
-        d += &it.item.desc;
+        d += &lang::server(&it.item.desc);
         d
     }
 
@@ -330,7 +330,7 @@ impl Info<'_> {
             d += "\n";
         }
         self.flags(&mut d, it, false);
-        d += &it.item.desc;
+        d += &lang::server(&it.item.desc);
         d
     }
 
@@ -356,7 +356,7 @@ impl Info<'_> {
         let Some(it) = self.item(i) else { return String::new() };
         let mut d = format!("{} {}/{}\n", self.w(233), self.hp[0], self.hp[1]);
         d += &format!("{} {}/{}\n \n", self.w(235), self.hp[2], self.hp[3]);
-        d += &it.item.name;
+        d += &lang::server(&it.item.name);
         d += "\n \n";
         if it.charges > 0 {
             self.charges(&mut d, it.charges);
@@ -417,7 +417,7 @@ impl Info<'_> {
     /// `DescribeLootItem`: a corpse's item, its name; the masks and level
     /// for something typed or wearable; the flags.
     pub fn loot_item(&self, it: &NetItem) -> String {
-        let mut d = it.item.name.clone();
+        let mut d = lang::server(&it.item.name).into_owned();
         if it.item.p4c != 0 || it.item.wear_slot != -1 {
             d += "\n";
             self.mask(&mut d, 289, it.item.race_mask, &RACE_SHORT);
@@ -436,7 +436,7 @@ impl Info<'_> {
     /// fields (`m_noTrade`, `m_lore`), where the corpse's ask `> 0`.
     pub fn describe_item(&self, it: &NetItem) -> String {
         let it = &it.item;
-        let mut d = it.name.clone();
+        let mut d = lang::server(&it.name).into_owned();
         if it.p4c != 0 || it.wear_slot != -1 {
             d += "\n";
             self.mask(&mut d, 289, it.race_mask, &RACE_SHORT);
@@ -466,7 +466,7 @@ impl Info<'_> {
     /// stack instead of the maximum stack, no charges.
     fn list_item(&self, it: &NetItem, flags: i32, merchant: bool) -> String {
         let full = flags & 1 != 0;
-        let mut d = format!("{}\n", it.item.name);
+        let mut d = format!("{}\n", lang::server(&it.item.name));
         if full {
             d += " \n";
         }
@@ -548,7 +548,7 @@ impl Info<'_> {
         }
         if !it.item.desc.is_empty() {
             d += " \n";
-            d += &it.item.desc;
+            d += &lang::server(&it.item.desc);
         }
         d
     }
@@ -566,7 +566,7 @@ impl Info<'_> {
         }
         if !it.item.desc.is_empty() {
             d += "\n \n";
-            d += &it.item.desc;
+            d += &lang::server(&it.item.desc);
         }
         d
     }
@@ -621,7 +621,7 @@ impl Info<'_> {
     /// `DescribeTradeInvItem` / `DescribeTradeOffer` (the same lines):
     /// attack, slot, hit points, masks, level, flags.
     pub fn trade_item(&self, it: &NetItem) -> String {
-        let mut d = format!("{}\n", it.item.name);
+        let mut d = format!("{}\n", lang::server(&it.item.name));
         if it.item.attack_type != 0 {
             self.attack_type(&mut d, it.item.attack_type);
             d += "\n";
@@ -678,7 +678,7 @@ impl Info<'_> {
     /// `DescribeAuctionEquipment`.
     fn auction_equipment(&self, lot: &AuctionItem) -> String {
         let it = &lot.item;
-        let mut d = format!("{}\n\n", it.name);
+        let mut d = format!("{}\n\n", lang::server(&it.name));
         if it.damage > 0 {
             d += &format!("{}: {}", self.w(493), it.damage);
             d += " ";
@@ -722,14 +722,14 @@ impl Info<'_> {
             self.auction_stats(&mut d, it);
             d += " \n";
         }
-        d += &it.desc;
+        d += &lang::server(&it.desc);
         d
     }
 
     /// `DescribeAuctionMisc`: charges, masks and level only with a type.
     fn auction_misc(&self, lot: &AuctionItem) -> String {
         let it = &lot.item;
-        let mut d = format!("{}\n\n", it.name);
+        let mut d = format!("{}\n\n", lang::server(&it.name));
         if it.max_stack >= 2 {
             self.stack(&mut d, lot.quantity, it.max_stack);
             d += "\n";
@@ -747,14 +747,14 @@ impl Info<'_> {
             d += "\n";
         }
         self.item_flags(&mut d, it, false);
-        d += &it.desc;
+        d += &lang::server(&it.desc);
         d
     }
 
     /// `DescribeAuctionUsable`.
     fn auction_usable(&self, lot: &AuctionItem) -> String {
         let it = &lot.item;
-        let mut d = format!("{}\n\n", it.name);
+        let mut d = format!("{}\n\n", lang::server(&it.name));
         if it.max_stack >= 2 {
             self.stack(&mut d, lot.quantity, it.max_stack);
             d += "\n";
@@ -770,14 +770,14 @@ impl Info<'_> {
         self.level(&mut d, it.level_req);
         d += "\n";
         self.item_flags(&mut d, it, false);
-        d += &it.desc;
+        d += &lang::server(&it.desc);
         d
     }
 
     /// `DescribeAuctionCharged`: the stack and the hit points.
     fn auction_charged(&self, lot: &AuctionItem) -> String {
         let it = &lot.item;
-        let mut d = format!("{}\n\n", it.name);
+        let mut d = format!("{}\n\n", lang::server(&it.name));
         if it.max_stack >= 2 {
             self.stack(&mut d, lot.quantity, it.max_stack);
             d += "\n";
@@ -787,7 +787,7 @@ impl Info<'_> {
             d += "\n";
         }
         self.item_flags(&mut d, it, false);
-        d += &it.desc;
+        d += &lang::server(&it.desc);
         d
     }
 
@@ -1005,6 +1005,29 @@ mod tests {
     /// record, which the describers read where the inventory's read a slot.
     fn lot(item: Item) -> AuctionItem {
         AuctionItem { lot_id: 9, quantity: 3, cur_hp: 40, charges: 2, item, ..Default::default() }
+    }
+
+    /// An item's name and words are the server's, before the client's string
+    /// of the same English ("Amber", a colour), in every describer. The
+    /// control: with no entry of the server's, as they are.
+    #[test]
+    fn an_items_words_are_the_servers() {
+        let words = numbered();
+        let item = Item { name: "Amber".into(), desc: "A stone.".into(), wear_slot: -1, ..Default::default() };
+        let it = NetItem { item: item.clone(), equip_slot: -1, quick_slot: -1, ..Default::default() };
+        let (inv, base) = (ItemList { items: vec![it.clone()], ..Default::default() }, [0; 29]);
+        let info = Info { words: &words, inv: &inv, hp: [0; 4], base: &base, cur: None, class: 0, level: 0, attack_words: &[] };
+        let all = || [info.inv_item(0, 0), info.inv_misc(0), info.inv_charged(0), info.inv_stats(0), info.loot_item(&it), info.describe_item(&it), info.inspect_item(&it), info.merchant_item(&it), info.bank_item(&it), info.trade_item(&it), info.auction_item(&lot(Item { max_stack: 2, ..item.clone() }))];
+        let own = "u\tAmber\tColor\n";
+        {
+            let _l = lang::testing("xx", &format!("{own}g\t{:016x}\tPiedra\ng\t{:016x}\tUna piedra.\n", lang::hash("Amber"), lang::hash("A stone.")));
+            for (k, s) in all().iter().enumerate().filter(|(_, s)| !s.is_empty()) {
+                assert!(s.contains("Piedra") && !s.contains("Amber") && !s.contains("Color") && !s.contains("A stone."), "{k}: {s:?}");
+            }
+            assert!(info.inv_stats(0).ends_with("Una piedra."));
+        }
+        let _l = lang::testing("xx", own);
+        assert!(info.inv_stats(0).starts_with("Color") && info.inv_stats(0).ends_with("A stone."));
     }
 
     /// `DescribeAuctionItem` by the lot's kind, as the four describers write

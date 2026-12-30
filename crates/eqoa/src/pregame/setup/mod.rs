@@ -230,6 +230,11 @@ impl Setup {
         (self.net_visible && self.net.editing) || (self.focus == Some(Focus::Options) && self.options_wnd.typing())
     }
 
+    /// The title's Options are up.
+    pub fn in_options(&self) -> bool {
+        self.focus == Some(Focus::Options)
+    }
+
     /// What the Options window's Controls or Macros page waits for, if
     /// anything: the window then wants the next key's name (`capture_key`)
     /// or button's bit (`capture_button`), and for a trigger their releases

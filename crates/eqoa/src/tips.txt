@@ -65,6 +65,7 @@ heirloom: A master looter can type /abandon to let every item on the corpse go t
 
 # This client's own commands
 all: You can type /dps to show the DPS meter, and /dps reset to start it over.
+all: You can target a player and type /inspect to see the gear they are wearing.
 all: You can type /autocast to list or set the abilities your quick bars fire by themselves.
 all: You can type /autotarget to have whatever is attacking you targeted whenever you have no target.
 all: You can type /hud to drag the pieces of your HUD wherever you like, and /hud reset to put them back.

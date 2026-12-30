@@ -119,10 +119,12 @@ pub fn panel(vui: &Vui, r: &mut dyn Raster, at: [i32; 2], w: i32, h: i32) {
 /// A button drawn: its frame rectangle (x0, y0, x1, y1) and its key.
 pub type Button = ([i32; 4], i32);
 
-/// The cells' names (under the marker, which goes over them).
-pub fn names(r: &mut dyn Raster, vui: &Vui, c: &Chrome) {
+/// The cells' names (under the marker, which goes over them); a town's in its
+/// side's colour, `town_world` the map's world (Town Names on), else None.
+pub fn names(r: &mut dyn Raster, vui: &Vui, c: &Chrome, town_world: Option<i32>) {
     for (at, name) in &c.names {
-        vui.draw_centered_string_ex(r, &wide(name), at[0] as i32, at[1] as i32, NAME, 0, true);
+        let color = town_world.and_then(|w| super::markers::area_color(w, name)).unwrap_or(NAME);
+        vui.draw_centered_string_ex(r, &wide(name), at[0] as i32, at[1] as i32, color, 0, true);
     }
 }
 
@@ -460,6 +462,78 @@ mod tests {
         assert!(low(&rects) > low(&without) + 10.0, "a line more under the title: {} {}", low(&rects), low(&without));
         assert!(KEY_LEGEND.contains(&"N Suggest") && PAD_LEGEND.contains(&(214, "Suggest")));
         assert!(BUTTONS.contains(&("Suggest", key::L3)));
+    }
+
+    #[test]
+    fn tapping_quests_above_the_phone_pad_toggles_the_marks() {
+        use crate::touch::{Opts, Phase, TouchPad};
+        use render::ui::{frame_from_window, window_from_frame};
+
+        let size = (844, 390);
+        let mut c = chrome(false);
+        c.corners = [[0.0, 0.0], [size.0 as f32, size.1 as f32]].map(|p| frame_from_window(size, p));
+        c.quests = Some(false);
+        let buttons = draw(&mut NullRaster, &vui(), &c);
+        let rect = buttons.iter().find(|b| b.1 == key::R3).unwrap().0;
+        let start = crate::touch::layout(size, &Opts::default()).buttons.into_iter()
+            .find(|b| b.bit == crate::input::bit::START).unwrap();
+        // The point on the visible Quests button nearest the underlying Start button.
+        let centre = frame_from_window(size, start.at);
+        let at = window_from_frame(size, [
+            centre[0].clamp(rect[0] as f32 + 1., rect[2] as f32 - 1.),
+            centre[1].clamp(rect[1] as f32 + 1., rect[3] as f32 - 1.),
+        ]);
+        assert!((at[0] - start.at[0]).hypot(at[1] - start.at[1]) < start.r, "fixture must overlap: {at:?} {start:?}");
+        let mut map = super::super::Map { open: true, buttons, ..Default::default() };
+        let mut pad = TouchPad::new(true);
+        pad.window = true;
+        let saved = crate::settings::client();
+        crate::settings::set_client(crate::settings::ClientOptions { quest_helper: true, quest_markers: false, ..saved });
+        for phase in [Phase::Started, Phase::Ended] {
+            if !map.touch_button(1, phase, at, size) {
+                pad.touch(1, phase, at, web_time::Instant::now(), size);
+            }
+        }
+        assert!(crate::settings::quest_markers(), "the tap must turn on quest marks");
+        assert!(pad.take_clicks().is_empty(), "a handled map tap cannot also place a waypoint");
+        assert!(map.touch_button(2, Phase::Started, at, size));
+        assert!(map.touch_button(2, Phase::Cancelled, at, size));
+        assert!(map.touch_button(3, Phase::Started, at, size));
+        assert!(map.touch_button(3, Phase::Moved, [at[0], at[1] + 50.], size));
+        assert!(map.touch_button(3, Phase::Ended, at, size));
+        assert!(crate::settings::quest_markers(), "canceling or dragging must leave the button alone");
+        assert!(!map.touch_button(4, Phase::Started, [400., 200.], size), "the map still receives pan and pinch");
+        crate::settings::set_client(saved);
+    }
+
+    /// Heirloom 5010: the map's buttons in window pixels, what the touch pad
+    /// drawn over the map leaves clear: Quests over the phone pad's Start
+    /// covers it, and every tap `touch_button` owns lies in one. Shut: none.
+    #[test]
+    fn the_map_buttons_rects_are_where_its_taps_are() {
+        use crate::touch::Opts;
+        use render::ui::frame_from_window;
+
+        let size = (844, 390);
+        let mut c = chrome(false);
+        c.corners = [[0.0, 0.0], [size.0 as f32, size.1 as f32]].map(|p| frame_from_window(size, p));
+        c.quests = Some(false);
+        let buttons = draw(&mut NullRaster, &vui(), &c);
+        let mut map = super::super::Map { open: true, buttons, ..Default::default() };
+        let rects = map.button_rects(size);
+        assert_eq!(rects.len(), map.buttons.len());
+        let inside = |p: [f32; 2]| rects.iter().any(|r| p[0] >= r[0] && p[0] < r[2] && p[1] >= r[1] && p[1] < r[3]);
+        for r in &rects {
+            let mid = [(r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0];
+            assert!(map.touch_button(9, crate::touch::Phase::Started, mid, size), "{r:?}: a tap inside is the map's");
+            map.touch_button(9, crate::touch::Phase::Cancelled, mid, size);
+        }
+        let start = crate::touch::layout(size, &Opts::default()).buttons.into_iter().find(|b| b.bit == crate::input::bit::START).unwrap();
+        let near = rects.iter().any(|r| start.at[0] + start.r > r[0] && start.at[0] - start.r < r[2] && start.at[1] + start.r > r[1] && start.at[1] - start.r < r[3]);
+        assert!(near, "the fixture: Quests overlaps Start");
+        assert!(!inside([400., 200.]));
+        map.open = false;
+        assert!(map.button_rects(size).is_empty());
     }
 
     /// While a server offers quest marks the chrome has their button, R3's

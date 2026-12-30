@@ -117,6 +117,16 @@ pub fn is_swapchain_held(message: &str) -> bool {
     message.contains("SwapchainAcquireSemaphore") && message.contains("still in use")
 }
 
+/// Whether a panic's message is wgpu's for an acquire from a surface never
+/// configured (petition 7159, an AMD laptop): configure said nothing when
+/// the device was lost under it (wgpu reports a lost device to no error
+/// scope), so the surface was marked ready, and wgpu has no handler to give
+/// the acquire's error to. `viewer`'s `Gfx` catches it natively and takes it
+/// as the device lost (`gpulost`).
+pub fn is_unconfigured(message: &str) -> bool {
+    message.contains("Surface is not configured for presentation")
+}
+
 /// The surface's state after configuring it: without an error, ready; with
 /// one (wgpu's "Invalid surface": the window's surface lost, or in use by a
 /// surface let go too late; a size it does not take), made again.
@@ -127,6 +137,16 @@ pub fn after_configure(error: bool) -> State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// wgpu's own panic words for an unconfigured surface's acquire (petition
+    /// 7159); any other panic is left to stop the game.
+    #[test]
+    fn only_an_unconfigured_surfaces_panic_is_taken() {
+        assert!(is_unconfigured(
+            "Error in Surface::get_current_texture_view: Validation Error\n\nCaused by:\n  Surface is not configured for presentation\n"
+        ));
+        assert!(!is_unconfigured("Error in Surface::get_current_texture_view: Validation Error\n\nCaused by:\n  Parent device is lost\n"));
+    }
 
     /// A minimised window (Windows sends a size of nothing) is neither
     /// configured nor acquired from, whatever the surface's state; with a

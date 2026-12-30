@@ -226,6 +226,8 @@ impl Eula {
         }
         if self.dirty {
             let max = self.window.size[0] - 100;
+            // (the agreement stays in English, whatever its rows read as: `lang`)
+            let _keep = lang::keep();
             let width = |s: &[u16]| vui.string_width(r, s);
             self.rows = compute_rows(&mut self.text, max, &width);
             self.dirty = false;
@@ -250,7 +252,7 @@ impl Eula {
         for i in 0..16 {
             let Some(row) = self.rows.get((i + self.top) as usize) else { break };
             let line = row_text(&self.text, row).to_vec();
-            self.window.text(vui, r, &line, 40, i, UI_COLORS[0], 0);
+            lang::plain(|| self.window.text(vui, r, &line, 40, i, UI_COLORS[0], 0));
         }
         let w = |id: i32| vui.words.get(id, vui.language).to_string();
         let lit = |id: i32, on: bool| wide(&if on { format!("|q{}|w", w(id)) } else { w(id) });

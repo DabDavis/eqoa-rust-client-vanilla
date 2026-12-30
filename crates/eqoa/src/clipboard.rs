@@ -1,6 +1,6 @@
 //! The system's clipboard for the game's edit boxes (the user, 2026-11-07: "we
-//! can add the copy/paste into vanilla client", `editbox`'s `paste_chars` holding
-//! it to what a console's keyboard can type) and the chat box's lines
+//! can add the copy/paste into vanilla client", `EditBox::paste` applying the
+//! active box's character rules) and the chat box's lines
 //! (`chat::copy_text`). Natively: `arboard`, on a thread of
 //! its own (another program answers a read when it answers, and the game does not
 //! wait for it; on X11 the text copied is served from the one `Clipboard` kept for

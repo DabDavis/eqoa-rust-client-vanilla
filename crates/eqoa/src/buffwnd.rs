@@ -48,6 +48,11 @@
 //!   we need this to display for everyone on their debuffs with a stacking
 //!   icon"): a line the server sends with a count (the Sky Twins' hardening)
 //!   carries it at its icon's top right, Buff Timers on or off (`stacks`).
+//! - A vampire's blood (Heirloom petition 4730; Extended's Blood Count): a
+//!   character with Feed has its Units of Blood, a pack item, on an icon of
+//!   its own, first in the row so it stays put as buffs come and go, the count
+//!   where a stack's is, 0 too (`blood_line`). The client's own line: the
+//!   server never sends it, and it does not come off.
 
 use net::buffs::{Line, NO_END, ON_PET, ON_PLAYER};
 use vi::ui::{FrameParam, Raster, Vui, Window, icon_id, wide};
@@ -79,6 +84,21 @@ pub fn player_size(n: usize) -> (f32, usize, usize) {
 /// The pet's row's scale, and its height (`hud::PET_FX_ROW_H`'s).
 pub const PET_SCALE: f32 = 0.5;
 pub const PET_ROW_H: i32 = 20;
+/// The blood's line's id, no spell's, and its icon: Feed's own (UI.CSF's heart
+/// and drop of blood; the item's is a brown flask).
+pub const BLOOD_ID: u32 = u32::MAX;
+pub const BLOOD_ICON: u32 = 2036326070;
+
+/// The line of a vampire's Units of Blood, counted over the pack's stacks;
+/// none without Feed among `abilities`.
+pub fn blood_line<'a>(mut abilities: impl Iterator<Item = &'a str>, pack: &[net::dump::NetItem]) -> Option<Line> {
+    if !abilities.any(|n| n == "Feed") {
+        return None;
+    }
+    let n: i64 = pack.iter().filter(|i| i.item.name == "Unit of Blood").map(|i| i.quantity.max(0)).sum();
+    Some(Line { whose: ON_PLAYER, removable: false, id: BLOOD_ID, icon: BLOOD_ICON, left_ms: NO_END, name: "Units of Blood".into(), stacks: n.min(255) as u8 })
+}
+
 /// How long a click's name and time stay up.
 pub const INFO_MS: i64 = 6000;
 
@@ -148,8 +168,9 @@ pub fn time_text(ms: u32) -> String {
 
 /// A time left as a buff's icon carries it (Buff Timers): whole seconds
 /// under a minute ("45s"), whole minutes under an hour ("12m"), then whole
-/// hours ("2h"), each rounded up as `time_text` rounds its seconds, so "1m"
-/// is never shown for less than a minute; none for no end.
+/// hours ("2h"), each rounded up, so a buff of three minutes reads "3m" from
+/// its start and not "2m" a second later (Live petition 8139: "supposed to be
+/// only 2 mins?"); none for no end.
 pub fn short_time(ms: u32) -> String {
     if ms == NO_END {
         return String::new();
@@ -157,8 +178,8 @@ pub fn short_time(ms: u32) -> String {
     let s = ms.div_ceil(1000);
     match s {
         0..60 => format!("{s}s"),
-        60..3600 => format!("{}m", s / 60),
-        _ => format!("{}h", s / 3600),
+        60..3600 => format!("{}m", s.div_ceil(60)),
+        _ => format!("{}h", s.div_ceil(3600)),
     }
 }
 
@@ -394,8 +415,9 @@ impl BuffWnd {
             .filter(|c| c.row < PLAYER_ROWS)
             .filter_map(|c| {
                 let k = scale_of(c);
-                let n = self.lines.get(c.line)?.stacks;
-                (n > 0).then(|| ([c.r[0] + 3.0 * k, c.r[1] + 6.0 * k, 32.0 * k, 32.0 * k], n.to_string()))
+                let l = self.lines.get(c.line)?;
+                let n = l.stacks;
+                (n > 0 || l.id == BLOOD_ID).then(|| ([c.r[0] + 3.0 * k, c.r[1] + 6.0 * k, 32.0 * k, 32.0 * k], n.to_string()))
             })
             .collect()
     }
@@ -431,6 +453,17 @@ impl BuffWnd {
         pieces
     }
 
+    pub fn marks(&self) -> impl Iterator<Item=([f32;4], crate::accessibility::Effect)> + '_ {
+        use crate::accessibility::Effect;
+        self.cells.iter().filter_map(|c| {
+            let line = self.lines.get(c.line)?;
+            if line.id == BLOOD_ID || line.id == 0 { return None; }
+            let k = scale_of(c);
+            let at = [c.r[0]+3.0*k, c.r[1]+6.0*k, 32.0*k, 32.0*k];
+            Some((at, if line.removable { Effect::Removable } else { Effect::Other }))
+        })
+    }
+
     /// Over the rows (`pieces`): the lit buff framed, and under the rows its
     /// name, its time left at `now` and what may be done with it; with none
     /// lit, the one the mouse is over (`hover`), unframed. The box is drawn
@@ -461,9 +494,9 @@ impl BuffWnd {
         }
         let l = &lines[i];
         let fh = vui.font_height(r);
-        let name = wide(&if l.whose == ON_PET { format!("{} (pet)", l.name) } else { l.name.clone() });
+        let name = wide(&if l.whose == ON_PET { lang::fill("{} (pet)", &[&lang::text(&l.name)]) } else { l.name.clone() });
         let left = wide(&time_text(l.left_ms));
-        let hint = wide(hint(focused, info, l.removable, self.finger && framed));
+        let hint = wide(if l.id == BLOOD_ID && !focused { BLOOD_HINT } else { hint(focused, info, l.removable, self.finger && framed) });
         let mut win = Window::default();
         let w = if info { vui.string_width(r, &name) + vui.string_width(r, &left) + 36 } else { 0 }.max(win.text_width(vui, r, &hint) + 20).max(180);
         let h = if info { fh * 2 + 12 } else { fh + 12 };
@@ -493,6 +526,9 @@ pub fn info_at(cell: [f32; 4], [w, h]: [i32; 2], screen: [i32; 4]) -> [i32; 2] {
     let x = (cell[0] + cell[2] / 2.0).round() as i32 - w / 2;
     [x.min(screen[2] - w).max(screen[0]), y.min(screen[3] - h).max(screen[1])]
 }
+
+/// The line under the blood's name, for a pointer.
+pub const BLOOD_HINT: &str = "Drawn by Feed, spent by vampire abilities";
 
 /// The line under a selected buff's name: what may be done with it, for the
 /// d-pad (`focused`; `info` one selected) or a pointer (`finger` a touch's).
@@ -563,10 +599,13 @@ mod tests {
         assert_eq!(short_time(1), "1s");
         assert_eq!(short_time(59_000), "59s");
         assert_eq!(short_time(60_000), "1m");
-        assert_eq!(short_time(754_000), "12m");
-        assert_eq!(short_time(3_599_000), "59m");
+        assert_eq!(short_time(61_000), "2m");
+        assert_eq!((short_time(180_000), short_time(179_000), short_time(120_001)), ("3m".into(), "3m".into(), "3m".into()), "a buff of three minutes");
+        assert_eq!(short_time(120_000), "2m");
+        assert_eq!(short_time(754_000), "13m");
+        assert_eq!(short_time(3_599_000), "60m");
         assert_eq!(short_time(3_600_000), "1h");
-        assert_eq!(short_time(7_300_000), "2h");
+        assert_eq!(short_time(7_100_000), "2h");
         assert_eq!(short_time(NO_END), "");
     }
 
@@ -591,6 +630,34 @@ mod tests {
         assert_eq!((s[0].0, s[0].1.as_str()), (timer.0, "7"), "on the second icon, where its time is");
     }
 
+    /// A vampire's blood (Heirloom petition 4730): counted over its stacks, 0
+    /// with none left, and drawn with no time; the controls: no Feed, no line,
+    /// whatever the pack holds, and an ordinary buff's 0 is not drawn.
+    #[test]
+    fn a_vampires_blood_is_counted_on_its_own_icon() {
+        let item = |name: &str, quantity: i64| {
+            let mut i = net::dump::NetItem { quantity, ..Default::default() };
+            i.item.name = name.into();
+            i
+        };
+        let pack = [item("Unit of Blood", 30), item("Blood Vial", 9), item("Unit of Blood", 4)];
+        assert!(blood_line(["Kick", "Feed Pet"].into_iter(), &pack).is_none(), "no Feed");
+        let l = blood_line(["Kick", "Feed"].into_iter(), &pack).expect("a vampire");
+        assert_eq!((l.stacks, l.whose, l.removable, l.left_ms), (34, ON_PLAYER, false, NO_END));
+        let mut atlas = vec![vi::ui::UiTexEntry::default(); 161];
+        atlas[157].uv1 = [32, 32];
+        atlas[159].uv1 = [5, 34];
+        atlas[160].uv1 = [3, 34];
+        let vui = Vui::new(Default::default(), Default::default(), atlas);
+        let mut b = BuffWnd::default();
+        let mut lines = vec![blood_line(["Feed"].into_iter(), &[]).expect("a vampire with none left")];
+        lines.extend(set(2, 0));
+        b.pieces(&vui, &lines, true, [0.0; 2]);
+        let s = b.stacks();
+        assert_eq!((s.len(), s[0].1.as_str(), s[0].0[0]), (1, "0", AT[0] as f32 + 8.0), "first in the row: {s:?}");
+        assert_eq!(b.timers().len(), 2, "the two buffs' alone");
+    }
+
     /// Through the drawing: a timer on each of the player's icons that has an
     /// end, at its icon's place and scale, none on the pet's row, none for a
     /// buff with no end. The control: before `pieces`, none.
@@ -610,7 +677,7 @@ mod tests {
         let t = b.timers();
         assert_eq!(t.len(), 2, "the player's two with an end, not the pet's");
         assert_eq!(t[0], ([AT[0] as f32 + 5.0 + 3.0, AT[1] as f32 + 6.0, 32.0, 32.0], "1m".to_string()));
-        assert_eq!(t[1].1, "12m");
+        assert_eq!(t[1].1, "13m", "12:34 left");
         let many = set(12, 0);
         b.pieces(&vui, &many, true, [0.0; 2]);
         let t = b.timers();

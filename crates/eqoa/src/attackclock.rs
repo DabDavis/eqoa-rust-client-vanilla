@@ -48,9 +48,6 @@ pub struct AttackClock {
     /// hostile target, waiting for the server to take it (its lockout): the
     /// ability's id, the target and when
     pub ability_sent: Option<(i64, u32, u32)>,
-    /// the auto-attack was started by an ability (it then ends with its
-    /// target's death, as the Auto Attack option's does)
-    pub by_ability: bool,
 }
 
 impl AttackClock {

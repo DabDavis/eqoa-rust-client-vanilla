@@ -20,7 +20,8 @@ pub struct MailWindows {
     reply: Tell,
     compose: Compose,
     inbox: Inbox,
-    /// `VIWndBuddy::m_compose`: a reply-style compose over the buddy list
+    /// `VIWndBuddy::m_compose`: a reply-style compose over the buddy list, and
+    /// `VIWndWhoList::m_compose`'s, over the who list
     buddy: Compose,
     /// the mode opened, set up with the next HUD frame
     opening: Option<i32>,
@@ -42,11 +43,21 @@ pub struct MailWindows {
     /// `EQOA_MAIL_TEXT`: the playshot's fields, typed one a field as each
     /// editor opens: (field, character)
     script: (usize, usize, bool),
+    /// what the server said of the box, for the HUD's icon (`mailicon`)
+    pub status: crate::mailicon::Status,
 }
 
 impl Default for MailWindows {
     fn default() -> Self {
-        MailWindows { grams: Grams::default(), tell: Tell::new(false), reply: Tell::new(true), compose: Compose::new(false), inbox: Inbox::default(), buddy: Compose::new(true), opening: None, buddy_open: None, board: Board::default(), board_wnd: BoardWnd::default(), board_open: false, friend: Compose::new(true), friend_open: None, form: FormWnd::default(), form_open: false, keys: Vec::new(), script: (0, 0, false) }
+        MailWindows { grams: Grams::default(), tell: Tell::new(false), reply: Tell::new(true), compose: Compose::new(false), inbox: Inbox::default(), buddy: Compose::new(true), opening: None, buddy_open: None, board: Board::default(), board_wnd: BoardWnd::default(), board_open: false, friend: Compose::new(true), friend_open: None, form: FormWnd::default(), form_open: false, keys: Vec::new(), script: (0, 0, false), status: Default::default() }
+    }
+}
+
+impl MailWindows {
+    /// The lists' 295, opened from outside: their compose is not up.
+    pub(super) fn close_buddy(&mut self) {
+        self.buddy.visible = false;
+        self.buddy_open = None;
     }
 }
 
@@ -68,7 +79,7 @@ impl Play {
             24 => m.inbox.point(f),
             28 => m.tell.point(f),
             29 => m.reply.point(f),
-            18 if m.buddy.visible => m.buddy.point(f),
+            18 | 35 if m.buddy.visible => m.buddy.point(f),
             memoryboard::MODE if m.form.visible => m.form.point(f),
             memoryboard::MODE if m.friend.visible => m.friend.point(f),
             memoryboard::MODE => m.board_wnd.point(f),
@@ -76,9 +87,10 @@ impl Play {
         }
     }
 
-    /// The mode is one of these windows', or the buddy list's compose is up.
+    /// The mode is one of these windows', or the buddy list's or the who
+    /// list's compose is up.
     pub fn mail_owns(&self) -> bool {
-        matches!(self.mode, 23 | 24 | 28 | 29 | memoryboard::MODE) || (self.mode == 18 && (self.mail.buddy.visible || self.mail.buddy_open.is_some()))
+        matches!(self.mode, 23 | 24 | 28 | 29 | memoryboard::MODE) || (matches!(self.mode, 18 | 35) && (self.mail.buddy.visible || self.mail.buddy_open.is_some()))
     }
 
     /// An editor in them is up (it takes the keyboard).
@@ -89,7 +101,7 @@ impl Play {
             24 => m.inbox.typing(),
             28 => m.tell.typing(),
             29 => m.reply.typing(),
-            18 => m.buddy.visible && m.buddy.typing(),
+            18 | 35 => m.buddy.visible && m.buddy.typing(),
             memoryboard::MODE if m.form.visible => m.form.typing(),
             memoryboard::MODE if m.friend.visible => m.friend.typing(),
             memoryboard::MODE => m.board_wnd.typing(),
@@ -106,8 +118,11 @@ impl Play {
         self.mail.script = (0, 0, false);
     }
 
-    /// The buddy list's Mail: its compose, addressed to the buddy.
+    /// The buddy list's Mail: its compose, addressed to the buddy; the who
+    /// list's (`VIWndWhoList::Mail`), to the row's player. The buddy list's has
+    /// a reply's title (`Init(1)`), the who list's a new letter's (`Init(2)`).
     pub(super) fn buddy_mail(&mut self, name: String) {
+        self.mail.buddy.reply = self.mode == 18;
         self.mail.buddy_open = Some(name);
         self.mail.keys.clear();
     }
@@ -198,6 +213,13 @@ impl Play {
             self.session.send(&crate::mailattach::answer());
             eprintln!("mail: the server's mail carries items and tunar ({:?})", self.mail.grams.attach.offer);
         }
+    }
+
+    /// go-eqoa-server's mail status (`mailicon::OP_MAIL_STATUS`): whether
+    /// the HUD shows its icon. Kept over a world change, which is told
+    /// nothing again.
+    pub(super) fn mail_status(&mut self, data: &[u8]) {
+        self.mail.status.recv(data);
     }
 
     /// The pump's 0xFF: a new connection (`OnConnect`).
@@ -303,7 +325,7 @@ impl Play {
                 24 => inbox_ups.extend(m.inbox.key(vui, r, &mut m.grams, k, down, now, &mut cues)),
                 28 => tell_ups.extend(m.tell.key(vui, r, k, down, now, &mut cues)),
                 29 => tell_ups.extend(m.reply.key(vui, r, k, down, now, &mut cues)),
-                18 if m.buddy.visible => buddy_ups.extend(m.buddy.key(vui, r, &mut m.grams, k, down, now, &mut cues)),
+                18 | 35 if m.buddy.visible => buddy_ups.extend(m.buddy.key(vui, r, &mut m.grams, k, down, now, &mut cues)),
                 memoryboard::MODE if m.form.visible => form_ups.extend(m.form.key(vui, r, k, down, now, &mut cues)),
                 memoryboard::MODE if m.friend.visible => friend_ups.extend(m.friend.key(vui, r, &mut m.grams, k, down, now, &mut cues)),
                 memoryboard::MODE => board_ups.extend(m.board_wnd.key(vui, r, &m.board, k, down, now, &mut cues)),
@@ -317,7 +339,7 @@ impl Play {
                 24 => m.inbox.draw(vui, r, &m.grams, true, now, &mut cues),
                 28 => m.tell.draw(vui, r, now, &mut cues),
                 29 => m.reply.draw(vui, r, now, &mut cues),
-                18 if m.buddy.visible => buddy_ups.extend(m.buddy.draw(vui, r, &m.grams, now, &mut cues)),
+                18 | 35 if m.buddy.visible => buddy_ups.extend(m.buddy.draw(vui, r, &m.grams, now, &mut cues)),
                 memoryboard::MODE if m.form.visible => m.form.draw(vui, r, now, &mut cues),
                 memoryboard::MODE if m.friend.visible => friend_ups.extend(m.friend.draw(vui, r, &m.grams, now, &mut cues)),
                 memoryboard::MODE => m.board_wnd.draw(vui, r, &m.board, now, &mut cues),
@@ -348,7 +370,8 @@ impl Play {
         }
         for up in buddy_ups {
             match up {
-                // VIWndBuddy 260 / 309: the compose put away, the list again
+                // VIWndBuddy's and VIWndWhoList's 260 / 309: the compose put
+                // away, the list again
                 ComposeUp::Close | ComposeUp::Sent => self.mail.buddy.visible = false,
                 ComposeUp::Warn(id) => self.warn(id),
             }
@@ -586,5 +609,76 @@ mod tests {
         press(&mut p, &mut r, key::CROSS);
         let out = sent(&mut p);
         assert!(out.len() == 1 && out[0][..2] == [0x01, 0x0D] && out[0].windows(3).any(|w| w == b"Ann"), "{out:?}");
+    }
+
+    /// `VIWndWhoList::Mail` (a player's ticket 7636: "Clicking that does
+    /// nothing"): the popup's third choice opens a letter over the list,
+    /// addressed to the row's player, its subject and body empty; the keys
+    /// and the pointer are the letter's until it is put away, then the list's
+    /// again; sent, it goes to that name by the mail. The controls: Tell opens
+    /// the chat line and no letter, and a list opened again has none over it.
+    #[test]
+    fn the_who_lists_mail_writes_to_its_player() {
+        use crate::pointer::key;
+        let vui = crate::pointer::testing::vui();
+        let mut r = crate::pointer::testing::NullRaster;
+        let mut p = play();
+        let press = |p: &mut Play, r: &mut crate::pointer::testing::NullRaster, keys: &[i32]| {
+            for &k in keys {
+                for down in [true, false] {
+                    if p.mail_owns() { p.mail_key(k, down) } else { p.who_key(k, down) }
+                }
+                p.run_who(&vui, r);
+                p.run_mail(&vui, r);
+            }
+        };
+        let list = |p: &mut Play, r: &mut crate::pointer::testing::NullRaster| {
+            p.who.list = ["Ann", "Bob"].map(|n| crate::wholist::WhoRow { name: n.into(), ..Default::default() }).to_vec();
+            p.mode = 35;
+            p.who_open = true;
+            p.run_who(&vui, r);
+            p.run_mail(&vui, r);
+        };
+        list(&mut p, &mut r);
+        assert!(!p.mail_owns());
+        // Bob's row, its popup, down to Mail
+        press(&mut p, &mut r, &[key::DOWN, key::CROSS, key::DOWN, key::DOWN, key::CROSS]);
+        let wide = crate::ui::wide;
+        assert!(p.mode == 35 && p.mail_owns() && p.mail.buddy.visible);
+        assert!(p.mail.buddy.to == wide("Bob") && p.mail.buddy.subject.is_empty() && p.mail.buddy.body.is_empty());
+        assert!(p.mail.buddy.sel == 0 && !p.mail.buddy.reply, "a new letter's title, the cursor on the To");
+        assert!(!p.mail_point([320.0, 180.0]).contains(&key::TRIANGLE));
+        p.mail.buddy.set_subject(&wide("s"));
+        p.mail.buddy.set_body(&wide("t"));
+        p.mail.buddy.sel = 3;
+        sent(&mut p);
+        press(&mut p, &mut r, &[key::CROSS]);
+        let out = sent(&mut p);
+        assert!(out.len() == 1 && out[0][..2] == [0x01, 0x0D] && out[0].windows(3).any(|w| w == b"Bob"), "{out:?}");
+        p.mail.buddy.visible = false;
+
+        // put away: the list again, its keys its own
+        press(&mut p, &mut r, &[key::CROSS, key::DOWN, key::DOWN, key::CROSS]);
+        assert!(p.mail_owns());
+        press(&mut p, &mut r, &[key::TRIANGLE]);
+        assert!(p.mode == 35 && !p.mail_owns());
+
+        // a letter left up as the mode went elsewhere: not over a list opened again
+        press(&mut p, &mut r, &[key::CROSS, key::DOWN, key::DOWN, key::CROSS]);
+        p.mode = 0;
+        list(&mut p, &mut r);
+        assert!(!p.mail_owns() && !p.mail.buddy.visible);
+
+        // the buddy list's has a reply's title still
+        p.mode = 18;
+        p.buddy_mail("Ann".into());
+        p.run_mail(&vui, &mut r);
+        assert!(p.mail_owns() && p.mail.buddy.sel == 0 && p.mail.buddy.reply && p.mail.buddy.to == wide("Ann"));
+        list(&mut p, &mut r);
+        assert!(!p.mail_owns());
+
+        // the control: Tell is the chat line's
+        press(&mut p, &mut r, &[key::CROSS, key::CROSS]);
+        assert!(p.mode == 2 && p.who_tell.as_deref() == Some("Ann") && !p.mail.buddy.visible);
     }
 }

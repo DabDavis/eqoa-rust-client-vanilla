@@ -151,6 +151,9 @@ pub fn ask() -> bool {
     if ASKER.with(|c| c.borrow().as_ref().map(|f| f()).is_some()) {
         return available();
     }
+    // the game waits on the dialog: no freeze (`freeze`)
+    #[cfg(not(target_arch = "wasm32"))]
+    let _waits = crate::freeze::resting();
     #[cfg(not(target_arch = "wasm32"))]
     match crate::discs::pick_2002() {
         Ok(path) => {

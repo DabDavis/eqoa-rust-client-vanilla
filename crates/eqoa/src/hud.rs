@@ -32,6 +32,8 @@ pub struct HudState {
     pub chat_open: bool,
     /// The target's name when it is a creature (`GetTargetName` answering 0).
     pub target_name: Option<String>,
+    /// The target's known difficulty band, independent of disposition and level.
+    pub target_con: Option<u8>,
     /// The target's level, drawn after "Target" (Live petition 5130): only a
     /// creature's, only on a server that offered it (`Session::con_level_offer`)
     /// with Extended's Target Level on; `None` is the game's box.
@@ -77,6 +79,9 @@ pub struct HudState {
     /// The minimap is up (`map::mini`, drawn by the map's own layer under
     /// the HUD): its place noted for a pointer, which opens the map there.
     pub minimap: bool,
+    /// The group finder's icon at the minimap's corner (`groupfinder`), while the
+    /// server has one: a pointer on it opens the finder.
+    pub finder: Option<crate::groupfinder::Icon>,
     /// The quest tracker's quests (`tracker`), none while it is not up: drawn
     /// under the minimap, a pointer on it opens the quest journal.
     pub tracker: Vec<net::session::TrackedQuest>,
@@ -87,6 +92,11 @@ pub struct HudState {
     /// The faction tracker (`factiontrack`), while it is up: drawn above the
     /// DPS meter (or the chat box), under the quest tracker.
     pub faction: Option<crate::factiontrack::Shown>,
+    /// The player has mail, or the HUD is being moved: the mail icon at the
+    /// bottom right (`mailicon`).
+    pub mail: bool,
+    /// One-Handed Mode's buttons (`onehand`)
+    pub one_hand: Option<crate::onehand::View>,
     /// `m_selfId` and `m_target`.
     pub self_id: Option<u32>,
     pub target: u32,
@@ -296,10 +306,8 @@ pub fn self_number(s: &HudState) -> Option<HealthNumber> {
 /// 59 in and 21 down.
 const PLAYER_GAUGE: [i32; 2] = [69, 36];
 
-/// A health number drawn: small (`NUMBER_H`), white with a black shadow a
-/// pixel down and right (as the raid list's names), centred on its gauge and
-/// inside it, so it never widens the HUD piece it is drawn in
-/// (`hudlayout::covered`).
+/// Center the percentage on the gauge. For bar markers and high contrast,
+/// outline the digits like buff timers so the fill edge stays visible.
 fn draw_health_number(ui: &mut UiRaster, n: &HealthNumber) {
     let Some(f) = ui.assets.font else { return };
     let s = wide(&n.text);
@@ -307,7 +315,14 @@ fn draw_health_number(ui: &mut UiRaster, n: &HealthNumber) {
     let scale = NUMBER_H / font.height.max(1) as f32;
     let w = font.string_width(&s) as f32 * scale;
     let (x, y) = (n.at[0] as f32 - w / 2.0, n.at[1] as f32 - NUMBER_H / 2.0);
-    ui.ui.text_scaled(f, x + 1.0, y + 1.0, scale, [0.0, 0.0, 0.0, 0.85], &s);
+    let vision = crate::accessibility::current();
+    if vision.contrast || vision.cue(crate::accessibility::Cue::Meters) {
+        for (dx, dy) in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)] {
+            ui.ui.text_scaled(f, x + dx, y + dy, scale, [0.0, 0.0, 0.0, 0.95], &s);
+        }
+    } else {
+        ui.ui.text_scaled(f, x + 1.0, y + 1.0, scale, [0.0, 0.0, 0.0, 0.85], &s);
+    }
     ui.ui.text_scaled(f, x, y, scale, [1.0; 4], &s);
 }
 
@@ -376,7 +391,9 @@ pub fn pet_effects_pieces(vui: &Vui, at: [i32; 2], icons: &[u32]) -> Vec<FxPiece
 /// The row drawn: each piece's texels over its rectangle, in floats (half the
 /// strip's size falls between the frame's pixels), as `Blit` draws them.
 fn draw_pet_effects(vui: &Vui, ui: &mut UiRaster, at: [i32; 2], icons: &[u32]) {
-    draw_fx_pieces(vui, ui, &pet_effects_pieces(vui, at, icons), 1.0);
+    let pieces = pet_effects_pieces(vui, at, icons);
+    draw_fx_pieces(vui, ui, &pieces, 1.0);
+    draw_effect_marks(ui, pieces.iter().filter(|p| matches!(p.art, FxArt::Icon(_))).map(|p| (p.r, crate::accessibility::Effect::Other)));
 }
 
 /// Group Effects (jibrish, 2026-11-22: "add very small / tiny icon versions
@@ -428,17 +445,18 @@ fn bar_effects_pieces(at: [i32; 2], slots: usize, icons: &[u32], compact: bool) 
 fn draw_member_effects(vui: &Vui, ui: &mut UiRaster, at: [i32; 2], status: usize, fx: &[MemberFx], timers: bool) -> Vec<FxPiece> {
     let icons: Vec<u32> = fx.iter().map(|e| e.icon).collect();
     let pieces = member_effects_pieces(at, status, &icons);
-    draw_tiny_pieces(vui, ui, &pieces, fx, timers);
+    draw_tiny_pieces(vui, ui, &pieces, fx, timers, crate::accessibility::Effect::Other);
     pieces
 }
 
 /// Tiny icons' `pieces` drawn (a member's, the target box's): each one's
 /// translucent tile, the icons whole, then with `timers` their times.
-fn draw_tiny_pieces(vui: &Vui, ui: &mut UiRaster, pieces: &[FxPiece], fx: &[MemberFx], timers: bool) {
+fn draw_tiny_pieces(vui: &Vui, ui: &mut UiRaster, pieces: &[FxPiece], fx: &[MemberFx], timers: bool, effect: crate::accessibility::Effect) {
     for p in pieces {
         ui.blit(icon_id("black"), 0, [p.r[0] as i32, p.r[1] as i32], [0, 0], [p.r[2] as i32, p.r[3] as i32], 3, MEMBER_FX_SHADE);
     }
     draw_fx_pieces(vui, ui, pieces, 1.0);
+    draw_effect_marks(ui, pieces.iter().map(|p| (p.r,effect)));
     if timers {
         draw_icon_times(ui, &member_fx_times(pieces, fx), IconTimes::Tiny);
     }
@@ -561,6 +579,17 @@ fn draw_member_fx_name(vui: &Vui, r: &mut UiRaster, cell: [f32; 4], name: &str, 
     vui.draw_string_ex(r, &left, at[0] + w - 10 - lw, at[1] + 5, [1.0; 4], true);
 }
 
+pub fn draw_effect_marks(ui: &mut UiRaster, marks: impl Iterator<Item=([f32;4],crate::accessibility::Effect)>) {
+    use crate::ui::Layout;
+    let vision = crate::accessibility::current();
+    if !vision.cue(crate::accessibility::Cue::Effects) { return; }
+    for (at, effect) in marks {
+        crate::accessibility::effect_mark(&vision, effect, at, |[x,y,w,h],color| {
+            ui.solid(3, color, [[x,y],[x+w,y],[x+w,y+h],[x,y+h]]);
+        });
+    }
+}
+
 /// Pieces of an effects' row drawn (the pet's, `buffwnd`'s), each at `alpha`.
 pub fn draw_fx_pieces(vui: &Vui, ui: &mut UiRaster, pieces: &[FxPiece], alpha: f32) {
     for &p in pieces {
@@ -668,19 +697,24 @@ pub enum Pick {
     RaidGroup(u8),
     /// the minimap (`map::mini`): the map opened
     Minimap,
+    /// the icon at the minimap's corner (`groupfinder`): the group finder opened
+    GroupFinder,
     /// the quest tracker (`tracker`): the quest journal opened
     Quests,
     Settings,
     /// the DPS meter (`dpsmeter`): its title's view or Reset, or its rows
     Meter(crate::dpsmeter::Hit),
+    /// one of One-Handed Mode's buttons
+    OneHand(crate::onehand::Press),
 }
 
 /// Where `DrawGroup` starts the group's bars and `DrawTarget` the target's.
 const GROUP_AT: [i32; 2] = [20, 93];
 pub(crate) const TARGET_AT: [i32; 2] = [20, 348];
 const TARGET_NAMEPLATE_WIDTH: i32 = 174;
-/// The PC pet's fixed origin, matching the old solo position for saved offsets.
-const PC_PET_AT: [i32; 2] = [20, 93];
+/// The pet's fixed origin, its solo position: saved offsets are from it. The
+/// Controller's goes down under the group by `hudlayout::stack_pet`.
+const PET_AT: [i32; 2] = GROUP_AT;
 
 // Leave room below the target's disposition icon in the Controller layout.
 pub(crate) const TARGET_OF_TARGET_AT: [f32; 2] = [46.0, 422.0];
@@ -706,6 +740,8 @@ pub(crate) fn draw_target_of_target(vui: &Vui, ui: &mut UiRaster, health: Option
 
     let (name, hp) = health.unwrap_or(("", 0));
     let mut name = wide(name);
+    // (a name, not a word of the client's: `lang`)
+    let _keep = lang::keep();
     while !name.is_empty() && vui.string_width(ui, &name) > TARGET_NAMEPLATE_WIDTH - 16 {
         name.pop();
     }
@@ -876,10 +912,14 @@ impl Hud {
             self.raid_panel = Some(([a[0], a[1], c[0], c[1]], self.raid_more));
             b[3] + 2
         };
+        let corner = |x: i32, y: i32| ui.ui.placed([x as f32, y as f32]);
+        let (a, z) = (corner(GROUP_AT[0], GROUP_AT[1]), corner(GROUP_AT[0] + 174, stacked_pet_y));
         crate::hudlayout::end(ui.ui, m);
+        let down = if pc { 0 } else { stacked_pet_y - GROUP_AT[1] };
+        let b = crate::hudlayout::Beyond { side: ui.ui.side(), top: ui.ui.top() };
+        crate::hudlayout::stack_pet(down, [PET_AT[0], PET_AT[1], PET_AT[0] + 174, PET_AT[1] + 46], [a[0], a[1], z[0], z[1]], b);
         let m = crate::hudlayout::begin(ui.ui, Piece::Pet);
-        let pet_at = if pc { PC_PET_AT } else { [GROUP_AT[0], stacked_pet_y] };
-        self.draw_pet(vui, ui, pet_at, s);
+        self.draw_pet(vui, ui, PET_AT, s);
         crate::hudlayout::end(ui.ui, m);
         ui.ui.vertical = Vertical::Bottom;
         let p = [-3, 331];
@@ -905,6 +945,10 @@ impl Hud {
             // drawn on the map's own layer: noted where it lies
             let (a, b) = (ui.ui.placed([f[0] as f32, f[1] as f32]), ui.ui.placed([f[2] as f32, f[3] as f32]));
             crate::hudlayout::note(Piece::Minimap, [a[0], a[1], b[0], b[1]], ui.ui.shift);
+            if let Some(icon) = s.finder {
+                crate::groupfinder::draw_icon(vui, ui, icon);
+                self.note(ui, crate::groupfinder::icon_rect(crate::settings::minimap_scroll()), Pick::GroupFinder);
+            }
             crate::hudlayout::end(ui.ui, m);
             // The tooltip has a variable size and an automatic starting
             // position. Measure its offset from the screen's top left.
@@ -967,10 +1011,19 @@ impl Hud {
             ui.ui.anchor = Anchor::Right;
             ui.ui.vertical = Vertical::Bottom;
             let mark = crate::hudlayout::begin(ui.ui, Piece::Settings);
-            let at = [536, 414];
-            vui.blit_bar(ui, &wide("Settings"), [1.0; 4], at, 25, 26, 94, 3, 1.0, 0, true);
-            self.note(ui, [at[0], at[1], at[0] + 94, at[1] + 25], Pick::Settings);
+            // as wide as a language's word for it asks, its right end kept
+            let word = wide("Settings");
+            let w = if lang::on() { (vui.string_width(ui, &word) + 20).max(94) } else { 94 };
+            let at = [630 - w, 414];
+            vui.blit_bar(ui, &word, [1.0; 4], at, 25, 26, w, 3, 1.0, 0, true);
+            self.note(ui, [at[0], at[1], at[0] + w, at[1] + 25], Pick::Settings);
             crate::hudlayout::end(ui.ui, mark);
+        }
+        if s.mail {
+            crate::mailicon::draw(vui, ui);
+        }
+        if let Some(v) = &s.one_hand {
+            self.draw_one_hand(vui, ui, v);
         }
         // the member's icon under the mouse named, over the rest of the HUD,
         // at the group's place (or the target box's) but not counted in it
@@ -981,6 +1034,121 @@ impl Hud {
             draw_effect_tooltip(ui, piece, |ui, screen| draw_member_fx_name(vui, ui, cell, &name, left, screen));
             (ui.ui.anchor, ui.ui.vertical) = (anchor, vertical);
         }
+    }
+
+    /// One of One-Handed Mode's buttons over `r` (x, y, w, h): a dark field,
+    /// an edge that is thick when it is on, and its words, cut to fit.
+    fn draw_hand_tile(&mut self, vui: &Vui, ui: &mut UiRaster, r: [i32; 4], t: &crate::onehand::Tile, sel: bool) {
+        let [x, y, w, h] = r;
+        let a = if t.ready { 1.0 } else { 0.55 };
+        vui.fill_rectangle(ui, [[x, y], [x + w, y + h]], [0.04, 0.06, 0.12, 0.82]);
+        let edge = if sel { [1.0, 1.0, 1.0, 1.0] } else if t.on { [0.35, 1.0, 0.95, 1.0] } else { [0.55, 0.62, 0.75, a] };
+        let thick = if sel || t.on { 2 } else { 1 };
+        for [ax, ay, bx, by] in [[x, y, x + w, y + thick], [x, y + h - thick, x + w, y + h], [x, y, x + thick, y + h], [x + w - thick, y, x + w, y + h]] {
+            vui.fill_rectangle(ui, [[ax, ay], [bx, by]], edge);
+        }
+        let line = vui.font_height(ui);
+        // in the language before it is parted and cut, and drawn as it is then
+        let label = lang::text(&t.label);
+        let fits = |ui: &mut UiRaster, s: &str| lang::plain(|| vui.string_width(ui, &wide(s))) <= w - 6;
+        // whole on one line, else over two where there is room for them
+        let mut lines = vec![label.to_string()];
+        if h >= 2 * line && !fits(ui, &label)
+            && let Some((a, b)) = label.match_indices(' ').map(|(i, _)| (&label[..i], &label[i + 1..])).min_by_key(|(a, b)| a.len().max(b.len()))
+        {
+            lines = vec![a.to_string(), b.to_string()];
+        }
+        let n = lines.len() as i32;
+        for (i, l) in lines.iter().enumerate() {
+            // one still too long says so
+            let mut s = l.clone();
+            while s.chars().count() > 1 && !fits(ui, &s) {
+                s = s.trim_end_matches('.').to_string();
+                s.pop();
+                s = format!("{}..", s.trim_end());
+                if s.len() <= 3 { break; }
+            }
+            let at = y + h / 2 - (n - 1) * line / 2 + i as i32 * line;
+            lang::plain(|| vui.draw_centered_string_ex(ui, &wide(&s), x + w / 2, at, [1.0, 1.0, 1.0, a], 0, true));
+        }
+        self.note(ui, [x, y, x + w, y + h], Pick::OneHand(t.press));
+    }
+
+    /// One-Handed Mode (`onehand`): the button strip at the hand's side, and
+    /// the Action Menu over the middle.
+    fn draw_one_hand(&mut self, vui: &Vui, ui: &mut UiRaster, v: &crate::onehand::View) {
+        use crate::onehand::{ACROSS, Cue, FOOT, Press, TILES, Tile, WAYS};
+        let (anchor, vertical) = (ui.ui.anchor, ui.ui.vertical);
+        let left = crate::onehand::current().layout.left();
+        if !v.strip.is_empty() || v.cue.is_some() {
+            ui.ui.anchor = if left { Anchor::Left } else { Anchor::Right };
+            ui.ui.vertical = Vertical::Middle;
+            let mark = crate::hudlayout::begin(ui.ui, Piece::OneHand);
+            const W: i32 = 74;
+            const H: i32 = 20;
+            const GAP: i32 = 3;
+            let x = if left { 8 } else { 640 - 8 - 2 * W - GAP };
+            // its foot stands just over the chat box and the target at every
+            // On-Screen Button Size (the piece grows about the screen's
+            // middle, 224): a larger one grows up, never under the chat
+            const TALL: i32 = H + 8 + 4 * (H + GAP);
+            let mut y = 224 + (10300 / i32::from(crate::onehand::current().size.max(1))) - TALL;
+            if let Some(cue) = v.cue {
+                // beside the strip, toward the middle
+                let (x, y) = (if left { x + 2 * W + GAP + 8 } else { x - 2 * W - GAP - 8 }, y + 50);
+                let say = |vui: &Vui, ui: &mut UiRaster, s: &str| {
+                    vui.fill_rectangle(ui, [[x, y - 50], [x + 2 * W + GAP, y - 28]], [0.0, 0.0, 0.0, 0.85]);
+                    vui.draw_centered_string_ex(ui, &wide(s), x + W + GAP / 2, y - 39, [1.0, 1.0, 1.0, 1.0], 0, true);
+                };
+                match cue {
+                    Cue::Walk => say(vui, ui, "Take a few steps"),
+                    Cue::Way(asked) => {
+                        say(vui, ui, &format!("Press {}", WAYS[asked]));
+                        let w = (2 * W + GAP - 3 * GAP) / 4;
+                        for (i, name) in ["^", "v", "<", ">"].into_iter().enumerate() {
+                            let t = Tile::new(name, Press::Way(i as u8)).lit(i == asked);
+                            self.draw_hand_tile(vui, ui, [x + i as i32 * (w + GAP), y - 26, w, H - 1], &t, false);
+                        }
+                    }
+                }
+            }
+            if let Some((first, rest)) = v.strip.split_first() {
+                self.draw_hand_tile(vui, ui, [x, y, 2 * W + GAP, H + 8], first, false);
+                if v.wait > 0.0 {
+                    let w = ((2 * W + GAP - 8) as f32 * v.wait) as i32;
+                    vui.fill_rectangle(ui, [[x + 4, y + H + 2], [x + 4 + w, y + H + 5]], [1.0, 0.85, 0.3, 1.0]);
+                }
+                y += H + 8 + GAP;
+                for (i, t) in rest.iter().enumerate() {
+                    let (col, row) = (i as i32 % 2, i as i32 / 2);
+                    self.draw_hand_tile(vui, ui, [x + col * (W + GAP), y + row * (H + GAP), W, H], t, false);
+                }
+            }
+            crate::hudlayout::end(ui.ui, mark);
+        }
+        if let Some(m) = &v.menu {
+            ui.ui.anchor = Anchor::Middle;
+            ui.ui.vertical = Vertical::Middle;
+            const W: i32 = 116;
+            const H: i32 = 46;
+            const GAP: i32 = 6;
+            let wide_all = ACROSS as i32 * (W + GAP) - GAP;
+            let (x, y) = (320 - wide_all / 2, 130);
+            vui.fill_rectangle(ui, [[x - 8, y - 30], [x + wide_all + 8, y + 3 * (H + GAP) + 2]], [0.0, 0.0, 0.0, 0.7]);
+            lang::plain(|| vui.draw_centered_string_ex(ui, &wide(&m.title), 320, y - 14, [1.0, 1.0, 1.0, 1.0], 0, true));
+            for (i, t) in m.tiles.iter().enumerate() {
+                let r = [x + (i % ACROSS) as i32 * (W + GAP), y + (i / ACROSS) as i32 * (H + GAP), W, H];
+                match t {
+                    Some(t) => self.draw_hand_tile(vui, ui, r, t, m.sel == i),
+                    None => self.draw_hand_tile(vui, ui, r, &Tile::new("", Press::Way(0)).ready(false), m.sel == i),
+                }
+            }
+            let w = (wide_all - 2 * GAP) / 3;
+            for (i, (name, press)) in FOOT.iter().enumerate() {
+                self.draw_hand_tile(vui, ui, [x + i as i32 * (w + GAP), y + 2 * (H + GAP), w, H], &Tile::new(*name, *press), m.sel == TILES + i);
+            }
+        }
+        (ui.ui.anchor, ui.ui.vertical) = (anchor, vertical);
     }
 
     /// `DrawGroup`: a bar for each other active member, 48 apart: its name,
@@ -997,7 +1165,7 @@ impl Hud {
             let mut w = vi::ui::Window::default();
             w.init(vui, ui, [p[0] + 87, p[1] + 12], 160, 1, 0);
             w.open(true);
-            w.text_box(vui, ui, &wide(&m.name), 0, 0, 160, 1, [0.0, 0.0, 0.0, glow], 10);
+            lang::plain(|| w.text_box(vui, ui, &wide(&m.name), 0, 0, 160, 1, [0.0, 0.0, 0.0, glow], 10));
             if m.marks != 0 {
                 crate::raidlist::draw_marks(ui, p[0] + 168, p[1] + 5, m.marks);
             }
@@ -1055,7 +1223,7 @@ impl Hud {
         let mut w = vi::ui::Window::default();
         w.init(vui, ui, [p[0] + 87, p[1] + 12], 160, 1, 0);
         w.open(true);
-        w.text_box(vui, ui, &wide(&pet.name), 0, 0, 160, 1, [0.0, 0.0, 0.0, g], 10);
+        lang::plain(|| w.text_box(vui, ui, &wide(&pet.name), 0, 0, 160, 1, [0.0, 0.0, 0.0, g], 10));
         draw_pet_effects(vui, ui, p, fx);
         if let Some(v) = pet.power {
             draw_gauge(vui, ui, 9, 136, power_at(p), pet.is_target, v as f32 / 255.0);
@@ -1084,7 +1252,29 @@ impl Hud {
         let has = s.target_name.is_some();
         self.glow0_on = if has { 1 } else { -1 };
         let name = wide(s.target_name.as_deref().unwrap_or(""));
-        vui.draw_word_ex(ui, 408, p[0], p[1], [1.0, 1.0, 1.0, self.glow0], true);
+        let vision = crate::accessibility::current();
+        // A con prefix in the scrolling name would vanish on long names.
+        // Keep the band stationary and leave room for the server's level.
+        let con = vision.con_label(s.target_con.filter(|_| has));
+        if let Some(label) = con {
+            let target = vui.words.get(408, vui.language);
+            let mut title = wide(&format!("{target} [{}]", lang::text(label)));
+            if let Some(level) = s.target_level {
+                let level = wide(&target_level_text(vui.words.get(503, vui.language), level));
+                let available = TARGET_NAMEPLATE_WIDTH - vui.string_width(ui, &level) - 4;
+                if vui.string_width(ui, &title) > available {
+                    title = wide(&format!("[{}]", lang::text(label)));
+                    if vui.string_width(ui, &title) > available { title = wide(label); }
+                }
+            }
+            if vision.contrast {
+                let h = vui.font_height(ui);
+                vui.fill_rectangle(ui, [p, [p[0]+TARGET_NAMEPLATE_WIDTH,p[1]+h]], [0.0,0.0,0.0,1.0]);
+            }
+            vui.draw_string_ex(ui, &title, p[0], p[1], [1.0, 1.0, 1.0, self.glow0], true);
+        } else {
+            vui.draw_word_ex(ui, 408, p[0], p[1], [1.0, 1.0, 1.0, self.glow0], true);
+        }
         // a server's: the level, "Level" (word 503) and the number, ending
         // where the bar under it ends (Live petition 5130)
         if let (Some(level), true) = (s.target_level, has) {
@@ -1099,7 +1289,7 @@ impl Hud {
         if name.is_empty() {
             self.scroll.reset();
         }
-        self.scroll.text_scroll(vui, ui, &name, [0.0, 0.0, 0.0, self.glow0], 8);
+        lang::plain(|| self.scroll.text_scroll(vui, ui, &name, [0.0, 0.0, 0.0, self.glow0], 8));
         p = [p[0] + GAUGE_IN[0], p[1] + GAUGE_IN[1]];
         draw_gauge(vui, ui, 7, 136, p, has, s.target_hp as f32 / 255.0);
         if let Some(n) = target_number(at, s) {
@@ -1134,7 +1324,7 @@ impl Hud {
         // beside its con, as a member's bar carries its tiny icons
         let pieces = target_effects_pieces(at, s);
         if !pieces.is_empty() {
-            draw_tiny_pieces(vui, ui, &pieces, &s.target_effects, crate::settings::buff_timers());
+            draw_tiny_pieces(vui, ui, &pieces, &s.target_effects, crate::settings::buff_timers(), crate::accessibility::Effect::Debuff);
             if let Some(f) = self.fx_point {
                 let ui = &*ui;
                 if let Some((r, name, left)) = member_fx_at(&pieces, &s.target_effects, f, |q| ui.ui.placed(q)) {
@@ -1279,6 +1469,30 @@ pub fn draw_gauge(vui: &Vui, ui: &mut dyn Raster, bar: i32, frame: i32, at: [i32
     let inset = if bar == 152 { [3, 1] } else { [2, 2] };
     let at = [at[0] + inset[0], at[1] + inset[1]];
     let size = [(fill.uv1[0] as f32 * v) as i32, -1];
+    if matches!(bar, 7 | 9) {
+        use crate::accessibility::{Cue, Ink};
+        let vision = crate::accessibility::current();
+        let [x,y] = at;
+        let [w,h] = fill.uv1;
+        if let Some(color) = vision.color(if bar == 7 { Ink::Health } else { Ink::Power }) {
+            vui.fill_rectangle(ui, [at, [x+w, y+h]], [0.025, 0.035, 0.055, 1.0]);
+            let width = size[0].clamp(0,w);
+            if width > 0 {
+                vui.fill_rectangle(ui, [at, [x+width, y+h]], color);
+            }
+        } else {
+            vui.blit_ex_size(ui, fill.x00, at, size, 3, alpha, 0);
+        }
+        // Power carries three divisions. Health carries a number where allowed.
+        if bar == 9 && vision.cue(Cue::Meters) {
+            for i in 1..4 {
+                let t = x + i*w/4;
+                vui.fill_rectangle(ui, [[t,y], [t+1,y+h]], [0.0,0.0,0.0,1.0]);
+                vui.fill_rectangle(ui, [[t+1,y], [t+2,y+2]], [1.0;4]);
+            }
+        }
+        return;
+    }
     vui.blit_ex_size(ui, fill.x00, at, size, 3, alpha, 0);
 }
 
@@ -1563,6 +1777,79 @@ mod tests {
             assert_eq!(hud.pick(row), want, "{} effects", effects.len());
             assert_eq!(hud.pick([60.0, 100.0]), Some(Pick::Pet), "the bar itself");
         }
+    }
+
+    /// Heirloom petition 4717: the Controller's pet bar, placed by the player,
+    /// was pushed down by every group member. Placed it stays; so it does when
+    /// the group is moved clear of it; dragged off the group's foot it starts
+    /// from where it was. The controls: with neither moved, or the group only
+    /// nudged, it is under the group as ever.
+    #[test]
+    fn the_controllers_pet_bar_stays_where_it_was_put_as_the_group_changes() {
+        use crate::hudlayout::{self, Beyond, Piece};
+
+        let _gpu = crate::GPU_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(mut ui) = crate::ui::tests::layer() else {
+            eprintln!("SKIP: no graphics adapter");
+            return;
+        };
+        crate::settings::testing::reset(false);
+        crate::settings::set_ui_mode(false).unwrap();
+        let vui = strip_vui();
+        let assets = crate::ui::UiAssets::default();
+        let size = (640, 480);
+        let beyond = Beyond::of(size);
+        let mut hud = Hud::new();
+        let mut draw = |hud: &mut Hud, n: i32| {
+            let s = HudState {
+                pet: Some(PetState { name: "Grand Animation".into(), creature: Some((255, false, false)), ..Default::default() }),
+                group_count: if n == 0 { 0 } else { n + 1 },
+                group: (0..n).map(|i| MemberState { id: 100 + i as u32, name: "Mercenary".into(), ..Default::default() }).collect(),
+                ..Default::default()
+            };
+            ui.begin(size);
+            hudlayout::frame_begin();
+            hud.draw(&vui, &mut assets.raster(&mut ui), &s);
+            // the bar's own art is not here: noted where it lies, for the press
+            let (a, z) = (hudlayout::frame_point(Piece::Pet, [20.0, 93.0], beyond), hudlayout::frame_point(Piece::Pet, [194.0, 139.0], beyond));
+            hudlayout::note(Piece::Pet, [a[0], a[1], z[0], z[1]], hudlayout::shift(Piece::Pet, beyond));
+            hudlayout::frame_end();
+        };
+        let pet = || hudlayout::frame_point(Piece::Pet, [40.0, 105.0], beyond);
+        for (layout, stacks) in [
+            ("", true),
+            ("group l 12 t 5\n", true),
+            ("pet l 245 t 125\n", false),
+            ("size pet 75\ngroup l 12 t 25\npet l 245 t 125\n", false),
+            ("group l 300 t 0\n", false),
+        ] {
+            assert!(crate::settings::save_hud_layout(layout));
+            hudlayout::testing_reset();
+            draw(&mut hud, 0);
+            let alone = pet();
+            for n in [1, 3, 1, 0] {
+                draw(&mut hud, n);
+                let down = if stacks { 48.0 * n as f32 } else { 0.0 };
+                assert_eq!(pet(), [alone[0], alone[1] + down], "{n} other members, layout {layout:?}");
+                assert_eq!(hud.pick(pet()), Some(Pick::Pet), "{n} other members, layout {layout:?}");
+            }
+        }
+        // dragged from under a group of three: it goes with the pointer, and
+        // stays there as they leave
+        assert!(crate::settings::save_hud_layout(""));
+        hudlayout::testing_reset();
+        draw(&mut hud, 2);
+        let from = pet();
+        hudlayout::set_unlocked(true);
+        assert_eq!(hudlayout::press(from, beyond), hudlayout::Press::Piece(Piece::Pet));
+        hudlayout::drag_to([from[0] + 200.0, from[1] + 30.0], beyond);
+        assert!(hudlayout::release());
+        hudlayout::set_unlocked(false);
+        for n in [2, 3, 0] {
+            draw(&mut hud, n);
+            assert_eq!(pet(), [from[0] + 200.0, from[1] + 30.0], "{n} other members after the drag");
+        }
+        hudlayout::reset();
     }
 
     #[test]

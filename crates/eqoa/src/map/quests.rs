@@ -232,9 +232,9 @@ pub fn card(m: &QuestMark) -> Vec<(String, [f32; 4])> {
             (a, b) => format!(" (levels {a}-{b})"),
         };
         if q.ability {
-            out.push((format!("{}{levels}{ABILITY_TAG}", q.name), ABILITY));
+            out.push((format!("{}{}{}", lang::server(&q.name), lang::text(&levels), lang::text(ABILITY_TAG)), ABILITY));
         } else {
-            out.push((format!("{}{levels}", q.name), NAME));
+            out.push((format!("{}{}", lang::server(&q.name), lang::text(&levels)), NAME));
         }
         // a filter's quest for later: the level it is taken at
         if q.later {
@@ -242,7 +242,7 @@ pub fn card(m: &QuestMark) -> Vec<(String, [f32; 4])> {
         }
         for (text, color) in [(&q.line, LINE), (&q.detail, DETAIL)] {
             if !text.trim().is_empty() {
-                out.push((text.clone(), color));
+                out.push((lang::server(text).into_owned(), color));
             }
         }
     }

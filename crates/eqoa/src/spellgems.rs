@@ -3,7 +3,9 @@
 use super::Play;
 use crate::hudlayout::{self, Beyond, Piece};
 use crate::mouse::Click;
+use crate::spellbook::AbilityTip;
 use net::dump::Ability;
+use hudlayout::Edge;
 use render::ui::{Anchor, Vertical, frame_from_window};
 use vi::ui::Vui;
 
@@ -354,13 +356,69 @@ impl Play {
         }
     }
 
+    /// The piece the spells are in: the stacked bars, or the Controller's
+    /// quick menus.
+    fn spells_piece(&self) -> Piece {
+        if self.hud_menus.stacked { Piece::SpellBars } else { Piece::QuickMenus }
+    }
+
+    /// The spell gem the mouse rests on, and where, in either interface.
+    fn described_gem(&self, size: (u32, u32)) -> Option<(&Ability, [f32; 2])> {
+        if self.touched || self.mode != 0 || self.typing.is_some() || self.search.open || self.map.open
+            || self.loading.up() || crate::hideui::hidden() || self.hud_moving()
+        {
+            return None;
+        }
+        let at = self.pc_gems.cursor?;
+        if crate::binds::pc_shortcuts() {
+            if !self.spell_gems_active() || self.pc_gems.left.is_some() || self.carried_gem().is_some() || self.macro_gems.held.is_some() {
+                return None;
+            }
+            return Some((self.pc_gem_at(at, size).and_then(|slot| self.gem_in_slot(slot))?, at));
+        }
+        let p = hudlayout::local_point(self.spells_piece(), frame_from_window(size, at), Beyond::of(size));
+        Some((self.abilities.get(&self.hud_menus.ability_at(p)?)?, at))
+    }
+
+    /// A key or a pad's button in the Controller interface puts the tooltip
+    /// away until the mouse moves: the pointer may be left lying on a gem.
+    pub(super) fn gem_tooltip_away(&mut self) {
+        if !crate::binds::pc_shortcuts() {
+            self.pc_gems.cursor = None;
+        }
+    }
+
+    /// The spell gem the mouse rests on, described by it (petition 7142:
+    /// "tooltips on spells when hovering over them on spellbar so i dont have
+    /// to open ability tab"): none while one is pressed or held, nor after a
+    /// finger. Over or under the whole bar, not only the gem's row, or where
+    /// the player placed it (`Piece::SpellTooltip`).
+    pub(super) fn draw_gem_tooltip(&self, vui: &Vui, r: &mut crate::ui::UiRaster<'_>, size: (u32, u32)) {
+        let Some((gem, at)) = self.described_gem(size) else { return };
+        let tip = AbilityTip::of(vui, r, gem);
+        let [x, y] = frame_from_window(size, at);
+        let [top, foot] = hudlayout::drawn(self.spells_piece()).map_or([y - 24.0, y + 24.0], |[_, y0, _, y1]| [y0, y1]);
+        draw_tip(vui, r, &tip, [x - 18.0, top, 36.0, foot - top], Beyond::of(size));
+    }
+
+    /// Move HUD's sample of the tooltip, noted as its piece (before
+    /// `hudlayout::frame_end`): where one for the bar's middle goes, or where
+    /// it was placed.
+    pub(super) fn draw_gem_tooltip_sample(&self, vui: &Vui, r: &mut crate::ui::UiRaster<'_>, size: (u32, u32)) {
+        let b = Beyond::of(size);
+        let tip = AbilityTip::sample(vui, r);
+        let [x0, y0, x1, y1] = hudlayout::drawn(self.spells_piece()).unwrap_or([320.0, 224.0, 320.0, 224.0]);
+        let rect = draw_tip(vui, r, &tip, [x0, y0, x1 - x0, y1 - y0], b);
+        hudlayout::note(Piece::SpellTooltip, rect, [rect[0] + b.side, rect[1] + b.top]);
+    }
+
     pub(super) fn draw_cursor_gem(&self, vui: &Vui, r: &mut crate::ui::UiRaster<'_>, size: (u32, u32)) {
         // a macro gem held (`macrogems`): by the pointer, as a carried gem
         if let Some(held) = self.macro_gems.held.as_ref() {
             let Some(at) = self.pc_gems.cursor.filter(|_| self.spell_gems_active()) else { return };
             let (anchor, vertical) = (r.ui.anchor, r.ui.vertical);
             (r.ui.anchor, r.ui.vertical) = (Anchor::Middle, Vertical::Middle);
-            crate::hudmenu::draw_cursor_macro(r, &held.gem.name, frame_from_window(size, at), Beyond::of(size).screen());
+            crate::hudmenu::draw_cursor_macro(vui, r, &crate::macroicon::Plate::of(&held.gem), frame_from_window(size, at), Beyond::of(size).screen());
             (r.ui.anchor, r.ui.vertical) = (anchor, vertical);
             return;
         }
@@ -374,6 +432,50 @@ impl Play {
         crate::hudmenu::draw_cursor_gem(vui, r, gem, frame_from_window(size, at), Beyond::of(size).screen());
         (r.ui.anchor, r.ui.vertical) = (anchor, vertical);
     }
+}
+
+/// Where a tooltip of `size` goes on screen `b`: by `cell` (x, y, w, h: under
+/// it, else over it), or where the player put Move HUD's `sample`. A placed
+/// one keeps the sample's edge that is nearest the screen's side, so a long
+/// description put at the bottom grows up and one at the right grows left.
+fn tip_rect(size: [f32; 2], sample: [f32; 2], cell: [f32; 4], b: Beyond) -> [f32; 4] {
+    let screen = b.screen();
+    let [left, top] = [screen[0], screen[1]];
+    let [x, y] = match hudlayout::layout().get(Piece::SpellTooltip) {
+        None => crate::buffwnd::info_at(cell, size.map(|v| v.ceil() as i32), screen.map(|v| v as i32)).map(|v| v as f32),
+        Some(place) => {
+            let shift = place.shift(Piece::SpellTooltip, b);
+            let [dx, dy] = hudlayout::clamp(shift, [left, top, left + sample[0], top + sample[1]], b);
+            let spare = [sample[0] - size[0], sample[1] - size[1]];
+            let grown = [
+                dx + match place.h { Edge::Start => 0.0, Edge::Middle => spare[0] / 2.0, Edge::End => spare[0] },
+                dy + if place.v == Edge::End { spare[1] } else { 0.0 },
+            ];
+            let [dx, dy] = hudlayout::clamp(grown, [left, top, left + size[0], top + size[1]], b);
+            [left + dx, top + dy]
+        }
+    };
+    [x, y, x + size[0], y + size[1]]
+}
+
+/// `tip` drawn at `tip_rect`'s place and the piece's size (the whole box, its
+/// text too), over the whole screen: the rectangle it covers.
+fn draw_tip(vui: &Vui, r: &mut crate::ui::UiRaster<'_>, tip: &AbilityTip, cell: [f32; 4], b: Beyond) -> [f32; 4] {
+    let factor = f32::from(hudlayout::piece_scale_percent(Piece::SpellTooltip)) / 100.0;
+    let sized = |t: &AbilityTip| t.size.map(|v| v as f32 * factor);
+    let rect = tip_rect(sized(tip), sized(&AbilityTip::sample(vui, r)), cell, b);
+    let (anchor, vertical) = (r.ui.anchor, r.ui.vertical);
+    (r.ui.anchor, r.ui.vertical) = (Anchor::Middle, Vertical::Middle);
+    let from = r.ui.quads.len();
+    let at = [rect[0].round(), rect[1].round()];
+    tip.draw(vui, r, at.map(|v| v as i32));
+    let grow = render::ui::HudScale { origin: at, factor };
+    for q in &mut r.ui.quads[from..] {
+        grow.quad(q);
+        q.clip = Some(render::ui::WHOLE);
+    }
+    (r.ui.anchor, r.ui.vertical) = (anchor, vertical);
+    [at[0], at[1], at[0] + rect[2] - rect[0], at[1] + rect[3] - rect[1]]
 }
 
 #[cfg(test)]
@@ -426,6 +528,106 @@ mod tests {
     fn click(play: &mut Play, at: [f32; 2], now: u32) {
         assert!(play.spell_gem_press(at, SIZE, now));
         assert!(play.spell_gem_release(at, SIZE, now, Some(glam::Mat4::IDENTITY)));
+    }
+
+    /// The Controller interface's quick menus and stacked bars describe their
+    /// spells too; a pad's button puts it away until the mouse moves.
+    #[test]
+    fn the_controllers_spells_are_described() {
+        let mut play = fixture();
+        crate::settings::set_ui_mode(false).unwrap();
+        hudlayout::testing_reset();
+        for a in play.abilities.values_mut() {
+            a.p14 = 1;
+        }
+        let bars = play.hud_bars();
+        play.hud_menus.build(&play.abilities, &play.dump.inventory, &play.gear, bars);
+        for stacked in [true, false] {
+            play.hud_menus.stacked = stacked;
+            if stacked {
+                play.hud_menus.draw_stacked(&crate::pointer::testing::vui(), &mut crate::pointer::testing::NullRaster, 331, 150, bars, crate::hudmenu::Layout::default());
+            }
+            let b = Beyond::of(SIZE);
+            let piece = play.spells_piece();
+            let on = (0..640).step_by(6).flat_map(|x| (0..448).step_by(6).map(move |y| [x as f32, y as f32]))
+                .find(|&p| play.hud_menus.ability_at(p) == Some(10)).expect("the spell on the bars");
+            let at = window_from_frame(SIZE, hudlayout::frame_point(piece, on, b));
+            play.gem_pointer(Some(at), SIZE);
+            assert_eq!(play.described_gem(SIZE).map(|(a, _)| a.id), Some(10), "stacked {stacked}");
+            play.gem_tooltip_away();
+            assert!(play.described_gem(SIZE).is_none(), "stacked {stacked}: a button pressed");
+            play.gem_pointer(Some([640.0, 360.0]), SIZE);
+            assert!(play.described_gem(SIZE).is_none(), "stacked {stacked}: off the bars");
+        }
+        crate::settings::testing::reset(false);
+        hudlayout::testing_reset();
+    }
+
+    /// Placed in Move HUD the tooltip stays there whatever spell it is of,
+    /// in each interface apart: at the bottom right a long one grows up and
+    /// left, and none leaves the screen.
+    #[test]
+    fn a_placed_tooltip_stays_where_it_was_put() {
+        crate::settings::testing::reset(false);
+        let piece = Piece::SpellTooltip;
+        let sample = [200.0, 60.0];
+        let cell = [300.0, 400.0, 36.0, 40.0];
+        for pc in [false, true] {
+            crate::settings::set_ui_mode(pc).unwrap();
+            hudlayout::testing_reset();
+            hudlayout::set_unlocked(true);
+            for b in [Beyond::default(), Beyond::of(SIZE)] {
+                let auto = tip_rect(sample, sample, cell, b);
+                assert_eq!(auto, [218.0, 338.0, 418.0, 398.0], "over the bar");
+                let [l, t, r, f] = b.screen();
+                let drag = |to: [f32; 2]| {
+                    let a = tip_rect(sample, sample, cell, b);
+                    hudlayout::frame_begin();
+                    hudlayout::note(piece, a, [a[0] - l, a[1] - t]);
+                    hudlayout::frame_end();
+                    assert_eq!(hudlayout::press([a[0] + 50.0, a[1] + 30.0], b), hudlayout::Press::Piece(piece));
+                    hudlayout::drag_to([to[0] + 50.0, to[1] + 30.0], b);
+                    assert!(hudlayout::release());
+                };
+                drag([l, t]);
+                assert!(hudlayout::layout().get(piece).is_some(), "the corner is a place too");
+                let long = [300.0, 200.0];
+                assert_eq!(tip_rect(long, sample, cell, b), [l, t, l + 300.0, t + 200.0]);
+                drag([r - 210.0, f - 70.0]);
+                let at = tip_rect(sample, sample, cell, b);
+                assert!((at[2] - (r - 10.0)).abs() <= 1.0 && (at[3] - (f - 10.0)).abs() <= 1.0, "{at:?}");
+                let grown = tip_rect(long, sample, cell, b);
+                assert_eq!([grown[2], grown[3]], [at[2], at[3]]);
+                let huge = tip_rect([600.0, 440.0], sample, cell, b);
+                assert!(huge[0] >= l && huge[1] >= t && huge[2] <= r && huge[3] <= f, "{huge:?}");
+                hudlayout::reset();
+                assert_eq!(tip_rect(sample, sample, cell, b), auto);
+            }
+        }
+        crate::settings::testing::reset(false);
+        hudlayout::testing_reset();
+    }
+
+    #[test]
+    fn the_gem_under_the_mouse_is_described() {
+        let mut play = fixture();
+        let start = play.session.now();
+        let source = pointer(167.0, 433.0);
+        let empty = pointer(201.0, 433.0);
+        let described = |play: &Play| play.described_gem(SIZE).map(|(a, _)| a.id);
+        play.gem_pointer(Some(source), SIZE);
+        assert_eq!(described(&play), Some(10));
+        play.touched = true;
+        assert_eq!(described(&play), None, "a finger's");
+        play.touched = false;
+        play.gem_pointer(Some(empty), SIZE);
+        assert_eq!(described(&play), None, "an empty slot");
+        play.spell_gem_leave();
+        assert_eq!(described(&play), None, "the pointer gone");
+        assert!(play.spell_gem_press(source, SIZE, start));
+        assert_eq!(described(&play), None, "pressed");
+        assert!(play.spell_gem_release(source, SIZE, start + PICKUP_MS, None));
+        assert_eq!(described(&play), None, "carried");
     }
 
     fn pick_first(play: &mut Play, start: u32) {

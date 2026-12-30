@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 bytemuck = { version = "1.25.2", features = ["derive"] }
 esf.workspace = true
+lang.workspace = true
 glam = "0.34.1"
 # `counters`: the device counts its buffers and bind groups and the bytes
 # under its buffers and textures, which the log's memory line reads (the

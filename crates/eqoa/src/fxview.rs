@@ -839,6 +839,8 @@ impl App {
     }
 
     fn frame(&mut self) {
+        // what was let go before the last frame (`render::dropped`)
+        render::dropped::sweep();
         self.stage.take_commands();
         let now = self.start.elapsed().as_millis() as i64;
         self.stage.step(now);

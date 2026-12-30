@@ -273,8 +273,12 @@ pub fn set_gi(g: Option<Gi>) {
     }
 }
 
-/// Traced Light, if set.
+/// Traced Light, if set (on the thread that makes programs ahead, as it
+/// makes them: `ahead::asked`).
 pub fn gi() -> Option<Gi> {
+    if let Some(w) = crate::ahead::asked() {
+        return w.gi;
+    }
     GI.lock().ok().and_then(|g| *g)
 }
 
@@ -291,8 +295,12 @@ pub fn set_reflect(on: bool) {
     REFLECT.store(on, Ordering::Relaxed);
 }
 
-/// Traced Reflections, as set.
+/// Traced Reflections, as set (`gi`'s way on the thread that makes programs
+/// ahead).
 pub fn reflect() -> bool {
+    if let Some(w) = crate::ahead::asked() {
+        return w.reflect;
+    }
     REFLECT.load(Ordering::Relaxed)
 }
 
@@ -653,10 +661,15 @@ pub(crate) struct Uniform {
     /// Light Shadows traced (`sunrt.wgsl`'s `rt_lamp`, `Sun::draw` sets
     /// it): x 1 while they are, y the lights (a bit each, in the order the
     /// receivers take them: `lit::listed`) inside a model's box, whose rays
-    /// only the zones' groups stop ([`STILL`]); z Traced Reflections' debug
+    /// only the zones' groups stop ([`STILL`]; a fixed light's, all but the
+    /// models [`ROUND`] one), and bit 16 [`near_personal`];
+    /// z Traced Reflections' debug
     /// view; w 1 where Traced Light made the fixed lamps' shadows last frame
     /// (`rtgi`, `gi.wgsl`'s `gi_lamps_at`)
     pub lamps: [u32; 4],
+    /// The player's own body under the personal light (`own`)
+    pub own: [f32; 4],
+    pub own_box: [f32; 4],
 }
 
 /// The instances' masks: the zones' groups (still and moving members), and
@@ -664,8 +677,70 @@ pub(crate) struct Uniform {
 /// (`sunrt.wgsl`'s `rt_lamp`).
 pub(crate) const STILL: u8 = 1;
 pub(crate) const MODELS: u8 = 2;
-/// Traced Light can recheck a shadow against just the posed models.
-const POSED: u8 = 4;
+/// A model's instead of [`MODELS`]: the body under the personal light
+/// (`lightshadow::under_personal`), and any other model whose own box holds
+/// that light, which casts nothing for it. Every other ray meets them all.
+pub(crate) const OWN: u8 = 4;
+pub(crate) const HOLDS: u8 = 8;
+/// Any of the three moved up by this many bits: a model whose own box holds
+/// a fixed light too, left out of such a light's rays.
+pub(crate) const ROUND: u8 = 3;
+
+/// In `Uniform::lamps`' y, over the lights' bits (`lit::MAX_LIGHTS`) and
+/// [`near_personal`]'s: no ray may ask for a near face turned to the light.
+pub(crate) const NO_FACES: u32 = 1 << 17;
+
+/// Whether rays on `backend` heed `RAY_FLAG_CULL_FRONT_FACING`. naga 30 writes
+/// no culling of faces for Metal: there a thin thing's own underside would
+/// answer that ray and shadow its top, so none is sent and a near hit counts
+/// for nothing alone.
+fn culls_faces(backend: wgpu::Backend) -> bool {
+    backend != wgpu::Backend::Metal
+}
+
+/// The personal light where the frame has one (`lit::listed`'s first).
+fn personal(view: &View) -> Option<glam::Vec3> {
+    view.point.filter(|p| p.1 > 0.0).map(|p| p.0)
+}
+
+/// `m`'s instances' mask, the personal light at `at`, the frame's fixed
+/// lights at `fixed`.
+fn model_mask(m: &GpuModel, at: Option<glam::Vec3>, fixed: &[glam::Vec3]) -> u8 {
+    let mask = match at {
+        Some(at) if crate::lightshadow::under_personal(m, at) => OWN,
+        Some(at) if m.holds(at) => HOLDS,
+        _ => MODELS,
+    };
+    if fixed.iter().any(|&f| m.holds(f)) { mask << ROUND } else { mask }
+}
+
+/// Whether a model that casts for the personal light comes within 0.5 of it
+/// (`sunrt.wgsl`'s `RT_LAMP_NEAR`, where every other ray to a light ends).
+pub(crate) fn near_personal(view: &View, items: &[Draw]) -> bool {
+    let Some(at) = personal(view) else { return false };
+    items.iter().any(|i| {
+        let Draw::Model(m) = i else { return false };
+        // (a body's box as its pose has it, else the widest it may take)
+        m.casts && m.visible && m.posed_box().or(m.world.get()).is_none_or(|(lo, hi)| (at.clamp(lo, hi) - at).length() < 0.55) && model_mask(m, Some(at), &[]) == MODELS
+    })
+}
+
+/// How the player's own body casts for the personal light (`sunrt.wgsl`'s
+/// `rt_own`): x 0 no body under it, 1 as it stands, 2 as one standing round
+/// it (`lightshadow::own_cast`: its feet less the eye, the height it casts
+/// from, its own); and its footprint less the eye, as its pose has it.
+pub(crate) fn own(view: &View, items: &[Draw]) -> ([f32; 4], [f32; 4]) {
+    let Some(at) = personal(view) else { return Default::default() };
+    let bodies: Vec<&GpuModel> = items.iter().filter_map(|i| if let Draw::Model(m) = i { Some(*m) } else { None }).filter(|m| m.casts && m.visible && crate::lightshadow::under_personal(m, at)).collect();
+    let Some((lo, hi)) = bodies.iter().filter_map(|m| m.posed_box().or(m.core.get())).reduce(|a, b| (a.0.min(b.0), a.1.max(b.1))) else { return Default::default() };
+    let cast = crate::lightshadow::own_cast(at, bodies.iter().filter_map(|m| m.core.get()));
+    let (lo, hi) = (lo - view.eye, hi - view.eye);
+    (cast.map_or([1.0, 0.0, 0.0, 0.0], |(feet, over, height)| [2.0, feet - view.eye.y, over, height]), [lo.x, lo.z, hi.x, hi.z])
+}
+/// Beside a mover's own of the above: Traced Light rechecks a shadow against
+/// just the models posed by their bones (`rtgi.wgsl`'s `POSED`). No other
+/// ray asks for this bit alone.
+const POSED: u8 = 128;
 
 /// An entry of the cutouts' table (`sunrt.wgsl`'s `RtGeo`): in the look
 /// test every geometry has one, for its colour at a bounce.
@@ -940,9 +1015,9 @@ struct Movers {
     /// the buffer, its bind group (the pass's group 1) and the vertices it
     /// has room for
     buf: Option<(wgpu::Buffer, wgpu::BindGroup, u32)>,
-    /// the bottom level and its geometries' (vertices, indices), made again
-    /// when they change
-    blas: Option<(wgpu::Blas, Vec<(u32, u32, bool)>)>,
+    /// the bottom levels, one a mask (`MASKED`), and their geometries'
+    /// (vertices, indices), made again when they change
+    blas: [Option<(wgpu::Blas, Vec<(u32, u32, bool)>)>; 6],
     /// the cutouts' table entries of its geometries, and where they are
     entries: Vec<Geo>,
     table: Option<(u32, u32)>,
@@ -952,6 +1027,10 @@ struct Movers {
     /// pass's group 2) and its size
     places: Option<(wgpu::Buffer, wgpu::BindGroup, u64)>,
 }
+
+/// The posed models' masks, in the order their geometries lie: a mask is an
+/// instance's, so each has its own bottom level.
+const MASKED: [u8; 6] = [MODELS, OWN, HOLDS, MODELS << ROUND, OWN << ROUND, HOLDS << ROUND];
 
 /// What the last frame traced through: the top level's instances, the
 /// bottom levels built (or updated) and the models posed.
@@ -987,6 +1066,9 @@ struct Kept {
 /// Ray Tracing is on).
 pub(crate) struct Rt {
     device: wgpu::Device,
+    /// whether a ray can leave out the faces turned to the light
+    /// ([`culls_faces`]); else `Uniform::lamps`' y has [`NO_FACES`]
+    pub(crate) faces: bool,
     pub(crate) tlas: RefCell<wgpu::Tlas>,
     pub(crate) geo: wgpu::Buffer,
     pub(crate) uv: wgpu::Buffer,
@@ -1007,6 +1089,9 @@ pub(crate) struct Rt {
     /// lights inside a model's box (`Uniform::lamps`' y), for Traced Light's
     /// lamps' shadows (`rtgi`)
     pub(crate) lamps: Cell<(bool, u32)>,
+    /// how often `update` ran
+    #[cfg(test)]
+    updates: Cell<u32>,
 }
 
 impl Rt {
@@ -1028,10 +1113,12 @@ impl Rt {
                 mapped_at_creation: false,
             })
         };
-        let geo = pool("ray tracing cutouts", geometries() as u64 * size_of::<Geo>() as u64);
-        let uv = pool("ray tracing cutout uvs", UV_TRIANGLES as u64 * 24);
-        let mask = pool("ray tracing masks", MASKS as u64 * MASK_WORDS as u64 * 4);
-        let skin_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        // (made to be thrown away, `ahead`: a few entries do)
+        let few = |n: u32| if crate::ahead::dry() { 64 } else { n };
+        let geo = pool("ray tracing cutouts", few(geometries()) as u64 * size_of::<Geo>() as u64);
+        let uv = pool("ray tracing cutout uvs", few(UV_TRIANGLES) as u64 * 24);
+        let mask = pool("ray tracing masks", few(MASKS) as u64 * MASK_WORDS as u64 * 4);
+        let skin_layout = crate::kept::bind_group_layout(device, &wgpu::BindGroupLayoutDescriptor {
             label: Some("ray tracing skin"),
             entries: &[
                 wgpu::BindGroupLayoutEntry {
@@ -1043,7 +1130,7 @@ impl Rt {
                 crate::uniform_entry(1, wgpu::ShaderStages::COMPUTE),
             ],
         });
-        let places_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        let places_layout = crate::kept::bind_group_layout(device, &wgpu::BindGroupLayoutDescriptor {
             label: Some("ray tracing places"),
             entries: &[wgpu::BindGroupLayoutEntry {
                 binding: 0,
@@ -1052,7 +1139,7 @@ impl Rt {
                 count: None,
             }],
         });
-        let posed_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        let posed_layout = crate::kept::bind_group_layout(device, &wgpu::BindGroupLayoutDescriptor {
             label: Some("ray tracing posed"),
             entries: &[wgpu::BindGroupLayoutEntry {
                 binding: 0,
@@ -1061,9 +1148,9 @@ impl Rt {
                 count: None,
             }],
         });
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("ray tracing skin"), source: wgpu::ShaderSource::Wgsl(include_str!("rtskin.wgsl").into()) });
-        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("ray tracing skin"), bind_group_layouts: &[Some(&skin_layout), Some(&posed_layout), Some(&places_layout)], immediate_size: 0 });
-        let skin = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        let module = crate::kept::shader_module(device, wgpu::ShaderModuleDescriptor { label: Some("ray tracing skin"), source: wgpu::ShaderSource::Wgsl(include_str!("rtskin.wgsl").into()) });
+        let layout = crate::kept::pipeline_layout(device, &wgpu::PipelineLayoutDescriptor { label: Some("ray tracing skin"), bind_group_layouts: &[Some(&skin_layout), Some(&posed_layout), Some(&places_layout)], immediate_size: 0 });
+        let skin = crate::kept::compute_pipeline(device, &wgpu::ComputePipelineDescriptor {
             label: Some("ray tracing skin"),
             layout: Some(&layout),
             module: &module,
@@ -1074,6 +1161,7 @@ impl Rt {
         let pools = Pools { geo: Spans::new(geometries()), uv: Spans::new(UV_TRIANGLES), masks: Spans::new(MASKS), held: Default::default(), writes: Vec::new(), said_full: false };
         Some(Rt {
             device: device.clone(),
+            faces: culls_faces(crate::device_info(device).backend),
             tlas: RefCell::new(tlas),
             geo,
             uv,
@@ -1089,6 +1177,8 @@ impl Rt {
             traced: Default::default(),
             gi: (gi().is_some() && look().is_none()).then(|| crate::rtgi::GiGpu::new(device)),
             lamps: Default::default(),
+            #[cfg(test)]
+            updates: Default::default(),
         })
     }
 
@@ -1277,6 +1367,8 @@ impl Rt {
     /// origin, for the receivers' uniform.
     pub(crate) fn update(&self, r: &Renderer, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, view: &View, items: &[Draw]) -> [f32; 3] {
         let start = web_time::Instant::now();
+        #[cfg(test)]
+        self.updates.set(self.updates.get() + 1);
         if let Ok(mut p) = self.pools.lock() {
             for (pool, at, bytes) in p.writes.drain(..) {
                 queue.write_buffer([&self.geo, &self.uv, &self.mask][pool as usize], at, &bytes);
@@ -1318,7 +1410,12 @@ impl Rt {
         }
         // the skinned ones posed, every instance placed, into the movers'
         // buffer: each one's first vertex there, and its instances
-        let posing: Vec<&GpuModel> = models.iter().copied().filter(|m| m.rt.borrow().as_ref().is_some_and(|x| x.posed.is_some())).collect();
+        // (those of a mask together, `MASKED`)
+        let lamp = personal(view);
+        let fixed: Vec<glam::Vec3> = view.lights.iter().flat_map(|l| l.as_slice()).filter(|l| l.fixed).map(|l| l.at).collect();
+        let mut posing: Vec<(usize, &GpuModel)> = models.iter().copied().filter(|m| m.rt.borrow().as_ref().is_some_and(|x| x.posed.is_some())).map(|m| (MASKED.iter().position(|&k| k == model_mask(m, lamp, &fixed)).unwrap_or(0), m)).collect();
+        posing.sort_by_key(|&(k, _)| k);
+        let (parts, posing): (Vec<usize>, Vec<&GpuModel>) = posing.into_iter().unzip();
         let mut firsts: Vec<(u32, u32)> = Vec::with_capacity(posing.len());
         let mut total = 0u32;
         for m in &posing {
@@ -1369,7 +1466,7 @@ impl Rt {
                 movers.places = Some((buf, bg, size));
             }
             let (places_buf, places_bg, _) = movers.places.as_ref().expect("made above");
-            queue.write_buffer(places_buf, 0, &bytes);
+            crate::pieces::write(queue, places_buf, 0, &bytes);
             let (_, out, _) = movers.buf.as_ref().expect("made above");
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("ray tracing skin"), timestamp_writes: None });
             pass.set_pipeline(&self.skin);
@@ -1386,16 +1483,16 @@ impl Rt {
                 traced.posed += 1;
             }
         }
-        // the movers' bottom level: a geometry an instance and batch, made
+        // the movers' bottom levels: a geometry an instance and batch, made
         // again where they are not the last frame's
-        let mut shapes: Vec<(u32, u32, bool)> = Vec::new();
+        let mut shapes: [Vec<(u32, u32, bool)>; 6] = Default::default();
         let mut entries: Vec<Geo> = Vec::new();
-        for (m, &(_, n)) in posing.iter().zip(&firsts) {
+        for ((m, &(_, n)), &part) in posing.iter().zip(&firsts).zip(&parts) {
             let rt = m.rt.borrow();
             let x = rt.as_ref().expect("filtered");
             let p = x.posed.as_ref().expect("filtered");
             for _ in 0..n {
-                shapes.extend(x.batches.iter().zip(&x.geos).map(|(&b, g)| (p.vertices, m.batches[b].1, g.mask == !0)));
+                shapes[part].extend(x.batches.iter().zip(&x.geos).map(|(&b, g)| (p.vertices, m.batches[b].1, g.mask == !0)));
                 entries.extend_from_slice(&x.geos);
             }
         }
@@ -1424,13 +1521,19 @@ impl Rt {
             }
             movers.entries = entries;
         }
-        if shapes.is_empty() {
-            movers.blas = None;
-        } else if movers.blas.as_ref().is_none_or(|(_, s)| *s != shapes) {
-            let sizes: Vec<_> = shapes.iter().map(|&(v, i, o)| size_of_shape(v, i, o)).collect();
-            movers.blas = Some((r.rt_device_blas(&self.device, &sizes, true), shapes.clone()));
+        let mover_sizes = shapes.each_ref().map(|s| s.iter().map(|&(v, i, o)| size_of_shape(v, i, o)).collect::<Vec<_>>());
+        // where each one's table entries start
+        let mut starts = [0u32; 6];
+        for k in 1..6 {
+            starts[k] = starts[k - 1] + shapes[k - 1].len() as u32;
         }
-        let mover_sizes: Vec<wgpu::BlasTriangleGeometrySizeDescriptor> = shapes.iter().map(|&(v, i, o)| size_of_shape(v, i, o)).collect();
+        for ((blas, shapes), sizes) in movers.blas.iter_mut().zip(shapes).zip(&mover_sizes) {
+            if shapes.is_empty() {
+                *blas = None;
+            } else if blas.as_ref().is_none_or(|(_, s)| *s != shapes) {
+                *blas = Some((r.rt_device_blas(&self.device, sizes, true), shapes));
+            }
+        }
         // the bottom levels to build: the new groups' members, the models
         // not yet built and every posed one
         {
@@ -1497,10 +1600,11 @@ impl Rt {
                 entries.push(wgpu::BlasBuildEntry { blas, geometry: wgpu::BlasGeometries::TriangleGeometries(geometry) });
             }
             // the movers', every frame
-            if let (Some((blas, _)), Some((buf, _, _))) = (movers.blas.as_ref(), movers.buf.as_ref()) {
-                let mut geometry = Vec::with_capacity(mover_sizes.len());
-                let mut sizes = mover_sizes.iter();
-                for ((m, &(first, n)), rt) in posing.iter().zip(&firsts).zip(&posed_rts) {
+            for (part, blas) in movers.blas.iter().enumerate() {
+                let (Some((blas, _)), Some((buf, _, _))) = (blas, movers.buf.as_ref()) else { continue };
+                let mut geometry = Vec::with_capacity(mover_sizes[part].len());
+                let mut sizes = mover_sizes[part].iter();
+                for (((m, &(first, n)), rt), _) in posing.iter().zip(&firsts).zip(&posed_rts).zip(&parts).filter(|(_, k)| **k == part) {
                     let x = rt.as_ref().expect("filtered");
                     let vertices = x.posed.as_ref().expect("filtered").vertices;
                     for k in 0..n {
@@ -1561,13 +1665,16 @@ impl Rt {
             for (m, rt) in models.iter().zip(&model_rts) {
                 let Some(blas) = rt.as_ref().and_then(|x| x.blas.as_ref()) else { continue };
                 let custom = rt.as_ref().map_or(NONE, |x| x.custom);
+                let mask = model_mask(m, lamp, &fixed);
                 for mat in m.mats.borrow().iter().take(m.instance_count as usize) {
-                    put(&mut *tlas, &mut n, blas, place(mat), custom, MODELS);
+                    put(&mut *tlas, &mut n, blas, place(mat), custom, mask);
                 }
             }
             // the movers, placed already
-            if let Some((blas, _)) = movers.blas.as_ref() {
-                put(&mut *tlas, &mut n, blas, [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0], movers.table.map_or(NONE, |t| t.0), MODELS | POSED);
+            for ((blas, start), mask) in movers.blas.iter().zip(starts).zip(MASKED) {
+                if let Some((blas, _)) = blas {
+                    put(&mut *tlas, &mut n, blas, [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0], movers.table.map_or(NONE, |t| t.0 + start), mask | POSED);
+                }
             }
             for k in n..kept.used {
                 tlas[k as usize] = None;
@@ -1792,6 +1899,104 @@ impl Renderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The ray that asks for a face turned to the light goes only where the
+    /// shader's culling of faces is written, and its bit is no light's.
+    #[test]
+    fn metal_sends_no_ray_for_near_faces() {
+        use wgpu::Backend::*;
+        assert!(!culls_faces(Metal) && culls_faces(Vulkan) && culls_faces(Dx12));
+        assert!(NO_FACES >= 1 << (crate::lit::MAX_LIGHTS + 1), "over the lights' bits and near_personal's");
+        assert!(include_str!("sunrt.wgsl").contains(&format!("RT_NO_FACES: u32 = {NO_FACES:#x}u")));
+    }
+
+    /// Two eyes of one frame (`Renderer::set_eye`): the structure is brought
+    /// up to it once, with the first, and each eye, its camera to one side,
+    /// sees the sun's and a lamp's traced shadows where they fall, over a
+    /// model and a group, by day and by night. The controls: the same two
+    /// views as frames of their own take two updates and give the same
+    /// pictures; the open floor is lit. Needs an adapter that traces rays;
+    /// without one it says so and passes.
+    #[test]
+    fn the_structure_is_updated_once_for_two_eyes() {
+        const SIZE: u32 = 128;
+        const HALF: f32 = 20.0;
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, ..Default::default() })) else {
+            eprintln!("SKIP: no graphics adapter");
+            return;
+        };
+        if !supported(&adapter) {
+            eprintln!("SKIP: {} does not trace rays", adapter.get_info().name);
+            return;
+        }
+        set_wanted(true);
+        let (device, queue) = pollster::block_on(adapter.request_device(&crate::packed::device_descriptor(&adapter))).unwrap();
+        let mut r = Renderer::new(&device, &queue, crate::TARGET_FORMAT);
+        r.set_dynamic_lighting(&device, true);
+        r.set_sun_shadows(&device, true);
+        r.set_ray_tracing(&device, true);
+        r.set_light_shadows(&device, true);
+        assert!(r.ray_tracing() && r.lamps_traced());
+        // a level square facing up
+        let square = |[x, y, z]: [f32; 3], h: f32| esf::Model {
+            pos: vec![[x - h, y, z - h], [x - h, y, z + h], [x + h, y, z + h], [x + h, y, z - h]],
+            uv: vec![[0.0; 2]; 4],
+            normal: vec![[0.0, 1.0, 0.0]; 4],
+            color: vec![[0.0, 0.0, 0.0, 1.0]; 4],
+            batches: vec![esf::Batch {
+                material: 0,
+                layers: vec![esf::Layer { flags: 0, texture: 0, wrap: 1, blend: 0, color: [255; 4], uv_transform: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], lod_bias: 0.8, uv_rate: [0.0; 2], emissive: [0; 4] }],
+                indices: vec![0, 1, 2, 0, 2, 3],
+                lod: None,
+            }],
+            ..Default::default()
+        };
+        let none = |_: i32| None;
+        let floor = r.upload(&device, &queue, &square([0.0; 3], HALF), &[crate::IDENTITY], &none);
+        let under_sun = r.upload(&device, &queue, &square([0.0, 3.0, 0.0], 1.0), &[crate::IDENTITY], &none);
+        let under_lamp = square([-10.0, 2.0, -10.0], 0.9);
+        let group = r.upload_group(&device, &queue, &[crate::GroupPart { model: &under_lamp, instances: &[crate::IDENTITY], statics: &[], moves: false, baked: false }], &none);
+        let items = [Draw::Model(&floor), Draw::Model(&under_sun), Draw::Group(&group)];
+        let lamp = crate::PointLight { at: glam::Vec3::new(-10.0, 4.0, -10.0), range: 16.0, color: glam::Vec3::Y, fixed: false, over_bake: false, key: 7 };
+        let eye = glam::Vec3::new(0.0, HALF, 0.0);
+        let proj = glam::camera::rh::proj::directx::perspective(90f32.to_radians(), 1.0, 0.3, 800.0);
+        // the frame's view through a camera `side` to the right of its eye
+        let view = |side: f32, sun_dir: glam::Vec3| {
+            let at = eye + glam::Vec3::X * side;
+            let v = glam::camera::rh::view::look_at_mat4(at, at - glam::Vec3::Y, glam::Vec3::NEG_Z);
+            View { eye, camera: Some((proj, v)), sun: glam::Vec3::X, sun_dir: sun_dir.normalize(), ambient: glam::Vec3::splat(0.1), clear: glam::Vec3::ZERO, lights: Some(crate::Lights::new(&[lamp])), ..View::daylight(proj * v) }
+        };
+        let updates = |r: &Renderer| r.sun.as_ref().unwrap().rt.as_ref().unwrap().updates.get();
+        const SIDES: [f32; 2] = [-2.0, 2.0];
+        for (day, sun_dir) in [(true, glam::Vec3::new(1.0, -1.0, 0.0)), (false, glam::Vec3::new(1.0, 1.0, 0.0))] {
+            let mut two = |eyes: [(u32, u32); 2]| {
+                let before = updates(&r);
+                let px = [0, 1].map(|k| {
+                    r.set_eye(eyes[k].0, eyes[k].1, None);
+                    crate::capture(&device, &queue, &mut r, SIZE, SIZE, &view(SIDES[k], sun_dir), &items, None)
+                });
+                r.set_eye(0, 1, None);
+                (px, updates(&r) - before)
+            };
+            let (eyes, once) = two([(0, 2), (1, 2)]);
+            let (frames, twice) = two([(0, 1), (0, 1)]);
+            assert_eq!((once, twice), (1, 2), "one update for both eyes; the control, one a frame");
+            assert!(eyes == frames, "each eye as a frame of its own (day {day})");
+            for (px, side) in eyes.iter().zip(SIDES) {
+                let at = |x: f32, z: f32, c: usize| {
+                    let p = |v: f32| ((v / HALF * 0.5 + 0.5) * SIZE as f32) as usize;
+                    px[(p(z) * SIZE as usize + p(x - side)) * 4 + c] as f32 / 255.0
+                };
+                // by brightness: a shadow keeps the lit floor's hue (`SUN_TAKEN`), here a red sun's
+                let shade = 0.299 * at(3.0, 0.0, 0) + 0.587 * at(3.0, 0.0, 1) + 0.114 * at(3.0, 0.0, 2);
+                assert!((shade - 0.1).abs() < 0.01, "the sun's shadow from {side}: {shade}");
+                assert_eq!(at(8.0, 8.0, 0) > 0.7, day, "the open floor from {side}: {}", at(8.0, 8.0, 0));
+                assert!((at(-9.0, -9.0, 1) - 0.1).abs() < 0.01, "the lamp's shadow from {side}: {}", at(-9.0, -9.0, 1));
+                assert!(at(-10.0, -6.0, 1) > 0.3, "the floor by the lamp from {side}: {}", at(-10.0, -6.0, 1));
+            }
+        }
+    }
 
     /// A place's own Torches Only knobs (`Gi::torches`) change Torches Only's
     /// lamps, exposure ceiling and key and nothing else, the knobs alone

@@ -74,7 +74,9 @@ pub struct Stage {
     pub world: World<Ee>,
     /// `m_walkCam`
     pub cam: WalkCamera<Ee>,
+    /// the eye the frame is drawn from (`Turn`)
     pub eye: Eye<Ee>,
+    turn: Turn,
     /// the arena's zone on the GPU (`Arena`)
     arena: Arena,
     /// the sky's models, drawn through the view's rotation alone
@@ -83,6 +85,29 @@ pub struct Stage {
     particles: Option<crate::particles::Particles>,
     /// their billboards this frame (`particles_frame`)
     pub fx: Vec<render::billboard::Batch>,
+}
+
+/// The camera's turn round its subject, kept on the console's frames as the
+/// walk is (`walker::Kept`), whatever the display's rate: each console frame
+/// steps the camera by the game clock's step (`console_step`), with the push
+/// the page last gave it, and each frame drawn shows it as far on its way to
+/// the next as the clock is. Stepped once a frame of the game's (30 a second,
+/// each on whichever of the display's frames was due) and drawn from there
+/// until the next, the view turned 30 times a second at any rate (Live
+/// petition 8106: "The character select screen is capped at 30 fps").
+#[derive(Default)]
+struct Turn {
+    /// `OrbitRight`'s push asked for since the last `process`, and the one
+    /// the console's frames take until the next
+    asked: f32,
+    push: f32,
+    /// the console frames' first time (ms; None: to begin at the next frame),
+    /// and the frames stepped from it
+    origin: Option<i64>,
+    frames: i64,
+    /// the eye of the last console frame, and of the next
+    from: Eye<Ee>,
+    to: Eye<Ee>,
 }
 
 /// The arena on the GPU, room by room, and the terrain patches no room owns.
@@ -110,7 +135,7 @@ impl Stage {
         let mut cam = WalkCamera::<Ee>::default();
         let eye = cam.init(Vect3::of(0.0, 0.0, 0.0), Vect3::of(0.0, 0.0, 0.0), &mut world);
         let sky = sky(lib, &mut world, &eye, g).unwrap_or_default();
-        Some(Stage { world, cam, eye, arena, sky, particles: None, fx: Vec::new() })
+        Some(Stage { world, cam, eye, turn: Turn::default(), arena, sky, particles: None, fx: Vec::new() })
     }
 
     /// The arena and the sky uploaded again in the art drawn now (F9: the
@@ -128,13 +153,71 @@ impl Stage {
     pub fn aim(&mut self, at: [f32; 3], hpr: [f32; 3]) {
         self.eye = self.cam.init(Vect3::of(at[0], at[1], at[2]), Vect3::of(hpr[0], hpr[1], hpr[2]), &mut self.world);
         self.cam.set_camera_mode(1);
+        self.turn = Turn::default();
+    }
+
+    /// `OrbitRight(t)`: the camera's turn round its subject, the push of the
+    /// frame `process` takes next.
+    pub fn orbit(&mut self, t: f32) {
+        self.turn.asked = t;
     }
 
     /// `VIWalkCamera::Process`, after whatever the window set (the race
     /// camera's framing, `OrbitRight`): the eye this frame.
     pub fn process(&mut self, now: i64) {
-        self.world.time = now;
-        self.eye = self.cam.process(&mut self.world);
+        self.turn.push = std::mem::take(&mut self.turn.asked);
+        self.turn_to(now, true);
+    }
+
+    /// A frame of the display's between two of the game's (`frames.rs`), at
+    /// `now`: the camera on its way (`Turn`).
+    pub fn between(&mut self, now: i64) {
+        self.turn_to(now, false);
+    }
+
+    /// The camera at `now` (`Turn`): the console frames come since stepped,
+    /// and the eye put on its way to the next. `set`: the window may have set
+    /// the camera since (its framing, its angle), which shows at once. After
+    /// a stall, or the page not drawn for a while, the frames begin again
+    /// from now: no burst to catch up.
+    fn turn_to(&mut self, now: i64, set: bool) {
+        use crate::walker::{CONSOLE_FRAME_MS, console_step};
+        let come = |origin: i64| ((now - origin) as f64 / CONSOLE_FRAME_MS).floor() as i64;
+        let mut set = set;
+        if !self.turn.origin.is_some_and(|o| (0..=8).contains(&(come(o) - self.turn.frames))) {
+            (self.turn.origin, self.turn.frames) = (Some(now), 0);
+            set = true;
+        }
+        let origin = self.turn.origin.unwrap_or(now);
+        let due = come(origin);
+        if set && due == self.turn.frames {
+            // on no time gone by: the camera placed as it was set
+            self.turn.from = self.cam.process(&mut self.world);
+        }
+        let push = F::<Ee>::new(self.turn.push);
+        while self.turn.frames < due {
+            self.turn.frames += 1;
+            self.cam.orbit_right(push);
+            self.world.time += console_step(self.turn.frames);
+            self.turn.from = self.cam.process(&mut self.world);
+            set = true;
+        }
+        if set {
+            // the next console frame, on a copy
+            let (mut next, at) = (self.cam, self.world.time);
+            next.orbit_right(push);
+            self.world.time = at + console_step(due + 1);
+            self.turn.to = next.process(&mut self.world);
+            self.world.time = at;
+        }
+        let t = ((now - origin) as f64 / CONSOLE_FRAME_MS - due as f64).clamp(0.0, 1.0);
+        let (from, to) = (self.turn.from, self.turn.to);
+        let on = |a: Vect3<Ee>, b: Vect3<Ee>| {
+            let (a, b) = (a.to_array(), b.to_array());
+            let c = [0, 1, 2].map(|i| (a[i] as f64 + (b[i] as f64 - a[i] as f64) * t) as f32);
+            Vect3::of(c[0], c[1], c[2])
+        };
+        self.eye = Eye { position: on(from.position, to.position), direction: on(from.direction, to.direction) };
     }
 
     /// The view the window's viewport shows: `m_camera` (55 degrees, the
@@ -149,6 +232,7 @@ impl Stage {
         let rgb = |c: [F<Ee>; 3]| glam::Vec3::new(c[0].0, c[1].0, c[2].0);
         let mut v = render::View {
             view_proj: proj * view,
+            camera: Some((proj, view)),
             eye,
             sun_dir: glam::Vec3::from(dir.to_array()),
             sun: rgb(sun),
@@ -404,6 +488,63 @@ mod room_tests {
         let open = open.expect("a spot in an open room");
         assert_eq!(room_alone(&w, &open), None);
         assert_eq!(room_alone(&w, &Vect3::of(5000.0, 1.0, 5000.0)), None, "off the arena");
+    }
+
+    /// Character select's camera turns round the character at the display's
+    /// rate: drawn at 165 frames a second for two seconds, the eye moves on
+    /// every frame, as far as the clock did (`Turn`; Live petition 8106: "The
+    /// character select screen is capped at 30 fps"), and the game's own
+    /// frames are to the bit what they are with nothing drawn between them.
+    /// The control: with nothing between, four frames in five stand still.
+    #[test]
+    fn the_select_camera_turns_on_every_frame_drawn() {
+        let Some((_, _, world)) = arena() else { return };
+        let stage = |world: World<Ee>| {
+            let mut st = Stage { world, cam: WalkCamera::default(), eye: Eye::default(), turn: Turn::default(), arena: Arena::default(), sky: Vec::new(), particles: None, fx: Vec::new() };
+            // the dark elf's set
+            st.aim([-14.0, 0.0, 1.8], [0.0; 3]);
+            st.cam.min_orbit_distance = F::new(0.5);
+            st.cam.max_orbit_distance = F::new(25.0);
+            st.cam.min_collision_dist = F::new(3.5);
+            st
+        };
+        // the eye of each frame drawn, with its time and whether it is the game's
+        let run = |mut st: Stage, between: bool| {
+            let mut clock = crate::frames::Frames::default();
+            let mut out = Vec::new();
+            for i in 0..330 {
+                let ms = i as f64 * 1000.0 / 165.0;
+                let game = clock.due(ms);
+                if game {
+                    super::super::client::create::frame_camera(&mut st, [1.1, 1.7, 0.2, 3.0]);
+                    st.orbit(0.3);
+                    st.process(ms as i64);
+                } else if between {
+                    st.between(ms as i64);
+                }
+                out.push((ms as i64, game, st.eye.position.to_array(), st.eye.direction.to_array()));
+            }
+            out
+        };
+        // how far round the character each frame turned it, and in how long,
+        // past the first half second, the turn up to its speed (by the angle:
+        // the set's wall takes the eye nearer on the way)
+        let moves = |f: &[(i64, bool, [f32; 3], [f32; 3])]| -> Vec<(f32, f32)> {
+            let round = |e: [f32; 3]| (e[0] + 14.0).atan2(e[2] - 1.8);
+            f.windows(2).skip(82).map(|w| (round(w[1].2) - round(w[0].2), (w[1].0 - w[0].0) as f32)).collect()
+        };
+        let Some((_, _, again)) = arena() else { return };
+        let (old, new) = (run(stage(again), false), run(stage(world), true));
+        let game = |f: &[(i64, bool, [f32; 3], [f32; 3])]| f.iter().filter(|f| f.1).map(|f| (f.2.map(f32::to_bits), f.3.map(f32::to_bits))).collect::<Vec<_>>();
+        assert_eq!(game(&old), game(&new), "the game's frames are as they were");
+        let still = moves(&old).iter().filter(|m| m.0 == 0.0).count();
+        assert!(still > 190, "the control: {still} of 247 frames stand still");
+        let m = moves(&new);
+        let pace = m.iter().map(|m| m.0).sum::<f32>() / m.iter().map(|m| m.1).sum::<f32>();
+        assert!(pace > 0.0003, "it turns: {pace} a ms");
+        for (i, (d, ms)) in m.iter().enumerate() {
+            assert!((d / ms - pace).abs() < pace * 0.2, "frame {i}: {d} in {ms} ms, against {pace} a ms");
+        }
     }
 }
 

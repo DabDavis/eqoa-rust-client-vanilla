@@ -353,6 +353,7 @@ impl MasterLooter {
                 let y = LIST_AT[1] + 26 + row as i32 * ROW_H;
                 let lit = k == self.member_sel;
                 let mut name = wide(&members[k].1);
+                let _keep = lang::keep();
                 while !name.is_empty() && vui.string_width(r, &name) > LIST_W - 44 {
                     name.pop();
                 }

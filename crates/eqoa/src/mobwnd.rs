@@ -58,7 +58,7 @@ pub struct MobWnd {
 /// percent.
 pub fn chance_text(basis: u16) -> String {
     if basis >= 10000 {
-        return "every kill".into();
+        return lang::text("every kill").into_owned();
     }
     let word = if basis >= 2500 { "common" } else if basis >= 500 { "uncommon" } else { "rare" };
     // whole from 10%, a tenth from 1%, else hundredths; cut, never rounded up
@@ -70,7 +70,7 @@ pub fn chance_text(basis: u16) -> String {
     } else {
         format!("0.{:02}", basis)
     };
-    format!("{word} {n}%")
+    format!("{} {n}%", lang::text(word))
 }
 
 /// A consider colour's word (0x0010's: 0 red .. 5 green).
@@ -88,7 +88,7 @@ pub fn con_word(con: u8) -> &'static str {
 
 /// A row's line: its text and its chance.
 fn row_line(r: &Row) -> String {
-    format!("  {} - {}", r.text, chance_text(r.chance))
+    format!("  {} - {}", lang::server(&r.text), chance_text(r.chance))
 }
 
 /// The window's text for a creature's details: its level, class and con, its
@@ -211,6 +211,8 @@ impl MobWnd {
     /// The window at the band's middle (`side`: the frame pixels shown beyond
     /// each side, which widen the band), its place and its X noted.
     pub fn draw(&mut self, vui: &Vui, r: &mut dyn Raster, side: i32) {
+        // (text the server sent: `lang::sent`)
+        let _sent = lang::sent();
         let Some(w) = self.wnd.as_mut() else { return };
         let (white, yellow) = ([1.0, 1.0, 1.0, 1.0], [1.0, 1.0, 0.0, 1.0]);
         let step = vui.font_height(r) - 4;
@@ -218,9 +220,11 @@ impl MobWnd {
         let band = [BAND[0] - side.max(0), BAND[1] + side.max(0)];
         let at = [(band[0] + band[1]) / 2 - W / 2, TOP];
         let shown = match &w.answer {
-            Some(Answer { details: Some(d), .. }) => d.name.clone(),
-            _ => w.name.clone(),
+            Some(Answer { details: Some(d), .. }) => &d.name,
+            _ => &w.name,
         };
+        // (a creature's: no player's window is opened here)
+        let shown = lang::named(shown).unwrap_or_else(|| shown.clone());
         let text = wide(&Self::text(w));
         let head = 6 + step + 6;
         let room_rows = ((BOTTOM - TOP - head - 8) / step).clamp(1, ROWS_MOST);
