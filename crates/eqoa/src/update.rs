@@ -1153,13 +1153,32 @@ mod native {
         }
     }
 
-    /// The programs updates moved aside, removed (`asides`): on Windows one
-    /// may still be running, for a moment or as another window of the game
-    /// that has not restarted yet, and a later start removes it then.
+    /// The programs updates moved aside, removed (`asides`). On Windows one
+    /// may still be running: the program that has just started this one and
+    /// is still closing (so the old program stayed beside the new after every
+    /// update, ticket 8490), or another window of the game. Those that stay
+    /// are tried again a while after the start, and a later start removes
+    /// what is left then.
     pub fn clean_up() {
-        if let Ok(exe) = std::env::current_exe() {
-            for p in asides(&exe) {
-                remove(&p);
+        let Ok(exe) = std::env::current_exe() else { return };
+        let held: Vec<PathBuf> = asides(&exe).into_iter().filter(|p| !remove(p)).collect();
+        if cfg!(windows) && !held.is_empty() {
+            std::thread::spawn(move || retry(held, &RETRY_AFTER_S, std::thread::sleep));
+        }
+    }
+
+    /// The waits before each further try at a program that stayed (`clean_up`).
+    const RETRY_AFTER_S: [u64; 3] = [3, 15, 60];
+
+    /// `held` removed, waiting each of `waits` seconds in turn until none is
+    /// left. Only paths that were already aside at the start: a program an
+    /// update moves aside later is the running one, which Windows keeps.
+    pub(super) fn retry(mut held: Vec<PathBuf>, waits: &[u64], mut sleep: impl FnMut(Duration)) {
+        for &s in waits {
+            sleep(Duration::from_secs(s));
+            held.retain(|p| !remove(p));
+            if held.is_empty() {
+                return;
             }
         }
     }
@@ -1399,7 +1418,7 @@ mod native {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
-    use super::native::{aside, asides, remove, sha256_file, sibling, swap, update, watch_once};
+    use super::native::{aside, asides, remove, retry, sha256_file, sibling, swap, update, watch_once};
     use super::*;
     use std::io::{Read, Write};
     use std::path::PathBuf;
@@ -1570,6 +1589,27 @@ mod tests {
         let mut left: Vec<String> = std::fs::read_dir(&d).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
         left.sort();
         assert_eq!(left, ["eqoa", "textures"]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A program still in use at the start (a folder stands for one here: it
+    /// is never removed while it is one) goes at a later try, and the waits
+    /// stop once nothing is left.
+    #[test]
+    fn a_program_still_in_use_goes_at_a_later_try() {
+        let d = dir("retry");
+        let held = d.join("eqoa.old");
+        std::fs::create_dir(&held).unwrap();
+        let mut waited = Vec::new();
+        retry(vec![held.clone()], &[3, 15, 60], |t| {
+            waited.push(t.as_secs());
+            if waited.len() == 2 {
+                std::fs::remove_dir(&held).unwrap();
+                std::fs::write(&held, OLD).unwrap();
+            }
+        });
+        assert_eq!(waited, [3, 15]);
+        assert!(!held.exists());
         let _ = std::fs::remove_dir_all(&d);
     }
 

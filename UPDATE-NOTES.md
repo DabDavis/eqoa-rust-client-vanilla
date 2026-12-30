@@ -5,6 +5,12 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-30 · No leftover copy after an update on Windows
+
+- **Fixed: after an update on Windows, the old program (its name ending in `.old`) stayed beside the game.** It is now
+  removed a few moments after the new one starts. While another window of the game is still running the old version,
+  it stays until a later start.
+
 ## 2026-12-30 · Older graphics cards on Windows
 
 - **Fixed: on Windows PCs with an older graphics card, the game ran without the card and was very slow.** Since the end
