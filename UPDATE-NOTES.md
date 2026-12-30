@@ -37,8 +37,9 @@ is put on the page by `.github/workflows/notes.yml`.
 - **New, and still in ALPHA: choose which game your gear looks like.** If you have added your pre-Frontiers (2002) disc,
   **Item Art (ALPHA)** in Options > Extended > Graphics > World draws armor, robes, helms and item icons from either disc,
   whatever World Art is set to: **Match World** (as before), **Frontiers** or **Pre-Frontiers**.
-- **It has not been tried with a real 2002 disc yet**, so some armor or helms may not sit right on the body. If you see
-  that, press F3 and tell us your race, your sex and what you were wearing. Match World puts everything back.
+- **We have only looked at it in pictures so far**: all eight armor sets with their helms, off a real 2002 disc, on every
+  race. If something doesn't sit right on you, press F3 and tell us your race, your sex and what you were wearing.
+  Match World puts everything back.
 - Weapons and shields should not change: they have the same models on both discs. Items only Frontiers has keep their look.
 
 ## 2026-12-30 · Even snow, and Auto Cast through point notices
