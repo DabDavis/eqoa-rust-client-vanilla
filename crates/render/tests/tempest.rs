@@ -170,7 +170,8 @@ fn a_light_snow_lies_evenly() {
     }
     let (mean, apart) = ground(&s.shot(Some(snow())));
     println!("heavy: {mean:.1}, apart {apart:.1}");
-    assert!(mean > last - 3.0 && apart > 6.0, "a heavy one covers all, in drifts: {last} to {mean}, {apart}");
+    // (a light one's is under 2; a heavy one's 6.0 on one graphics card and 5.98 on another)
+    assert!(mean > last - 3.0 && apart > 5.0, "a heavy one covers all, in drifts: {last} to {mean}, {apart}");
     let (_, apart) = ground(&s.shot(Some(Storm { sand_lying: 0.45, at: AT, ..Default::default() })));
     println!("sand: apart {apart:.1}");
     assert!(apart > 8.0, "the control: sand lies in drifts: {apart}");
