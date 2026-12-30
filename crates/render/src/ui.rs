@@ -991,6 +991,9 @@ pub struct Ui {
     /// 3D went among them (`split`).
     kept: Vec<Quad>,
     kept_split: Option<usize>,
+    /// The quads that move a step a frame of the game's (a scrolling text's),
+    /// and how far this one moved each run of them, in frame pixels.
+    gliding: Vec<(std::ops::Range<usize>, [f32; 2])>,
     /// Where a window's 3D goes among the quads (character select's and
     /// creation's scene, drawn into its viewport): the quads before it are
     /// under it, the rest over it. None: no 3D.
@@ -1065,7 +1068,7 @@ impl Ui {
         let sharp = set("ui sharp text", "fs_sharp_tested", "fs_sharp");
         let smooth = set("ui smooth text", "fs_smooth_tested", "fs_smooth");
         let art_sharp = set("ui sharp", "fs_art_sharp_tested", "fs_art_sharp");
-        Ui { layout, sampler, filtering, pipelines, sharp, smooth, art_sharp, covers: Default::default(), cover_module: Default::default(), formats: [format, depth], textures: Vec::new(), fonts: Vec::new(), quads: Vec::new(), viewport: None, anchor: Anchor::Middle, vertical: Vertical::Middle, shift: [0.0; 2], hud_scale: HudScale::IDENTITY, side: 0.0, top: 0.0, sided: Vec::new(), risen: Vec::new(), opaque: Vec::new(), kept: Vec::new(), kept_split: None, split: None, lifted: None, serial: LAYERS.fetch_add(1, Ordering::Relaxed), retire: Default::default() }
+        Ui { layout, sampler, filtering, pipelines, sharp, smooth, art_sharp, covers: Default::default(), cover_module: Default::default(), formats: [format, depth], textures: Vec::new(), fonts: Vec::new(), quads: Vec::new(), viewport: None, anchor: Anchor::Middle, vertical: Vertical::Middle, shift: [0.0; 2], hud_scale: HudScale::IDENTITY, side: 0.0, top: 0.0, sided: Vec::new(), risen: Vec::new(), opaque: Vec::new(), kept: Vec::new(), kept_split: None, gliding: Vec::new(), split: None, lifted: None, serial: LAYERS.fetch_add(1, Ordering::Relaxed), retire: Default::default() }
     }
 
     /// The pipeline of `filter` (`TEXELS`) and blend `mode` under `covering`.
@@ -1099,6 +1102,31 @@ impl Ui {
         self.viewport = None;
         self.split = None;
         self.lifted = None;
+        self.gliding.clear();
+    }
+
+    /// The quads made from the `from`th on moved `by` frame pixels with this
+    /// frame of the game's, one step of many: `glide` draws them on the way.
+    pub fn gliding(&mut self, from: usize, by: [f32; 2]) {
+        if from < self.quads.len() && by != [0.0; 2] {
+            let k = self.hud_scale.factor;
+            self.gliding.push((from..self.quads.len(), [by[0] * k, by[1] * k]));
+        }
+    }
+
+    /// The gliding quads drawn `part` of the way from where the game's frame
+    /// before had them to where its last has them (1, as made), each cut to
+    /// its viewport as before: on every frame of the display's, after `keep`
+    /// or `again`, the kept ones left as they are.
+    pub fn glide(&mut self, part: f32) {
+        let back = 1.0 - part.clamp(0.0, 1.0);
+        for (run, by) in &self.gliding {
+            let Some(quads) = self.quads.get_mut(run.clone()) else { continue };
+            for p in quads.iter_mut().flat_map(|q| &mut q.pos) {
+                p[0] -= by[0] * back;
+                p[1] -= by[1] * back;
+            }
+        }
     }
 
     /// The 3D goes here: the quads made so far are drawn under it.

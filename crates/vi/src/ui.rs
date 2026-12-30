@@ -132,6 +132,14 @@ pub trait Raster {
     /// An edit box's caret is here (left, top, right, bottom), blinking or
     /// not: the client's, for an input method's window to open beside.
     fn note_caret(&mut self, _at: [i32; 4]) {}
+    /// How much has been drawn so far, for `stepped` (the client's own).
+    fn drawn(&self) -> usize {
+        0
+    }
+    /// What was drawn since `from` (`drawn`) moved `by` pixels with this frame
+    /// of the game's, one step of many: a display faster than the game may
+    /// draw it on the way there.
+    fn stepped(&mut self, _from: usize, _by: [i32; 2]) {}
     /// Whether surface `id` is there to draw (CLIENT's icon cache asks; a
     /// recorder has everything).
     fn has(&self, _id: u32) -> bool {
@@ -1203,6 +1211,7 @@ impl TextScroll {
         let y = self.window.center[1] - 2;
         let tw = self.window.text_width(vui, ui, s);
         let saved = ui.viewport();
+        let was = self.offset;
         if self.width < tw {
             match self.style {
                 0 => {
@@ -1245,10 +1254,16 @@ impl TextScroll {
             }
             let (tl, br) = (self.window.top_left(), self.window.bottom_right());
             ui.set_viewport([tl[0], tl[1], br[0], br[1]]);
+            let from = ui.drawn();
             let mut x = 0;
             for piece in s.chunks(64) {
                 self.window.draw_text_internal(vui, ui, piece, self.offset + x, 23, c, f);
                 x += self.window.text_width(vui, ui, piece);
+            }
+            // a step of its two pixels, not a row gone round to the far side
+            let by = self.offset - was;
+            if by.abs() <= 2 {
+                ui.stepped(from, [by, 0]);
             }
             ui.set_viewport(saved);
             return;
