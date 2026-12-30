@@ -124,6 +124,14 @@ public class EqoaActivity extends NativeActivity {
         setenv("HOME", getFilesDir().getPath());
         setenv("TMPDIR", getCacheDir().getPath());
         setenv("RUST_BACKTRACE", "1");
+        // the stack of the game's thread, and of every thread it starts: 8 MB,
+        // as Windows, Linux and macOS give the game (build.rs). The glue starts
+        // it at Rust's default, 2 MB, and the game fills nearly all of that as
+        // it enters the world (1.8 MB measured on a PC: its frames hold their
+        // state by value), which leaves a menu or the graphics driver next to
+        // nothing to work in. Read once, at the first thread: before the game
+        // starts (super.onCreate).
+        setenv("RUST_MIN_STACK", "8388608");
         // a debuggable build (build.sh --debug) takes the game's EQOA_*
         // settings from the start's extras, as a desktop's run takes them from
         // its environment (a test: am start -e EQOA_AUTH_PORT 19735 ...)

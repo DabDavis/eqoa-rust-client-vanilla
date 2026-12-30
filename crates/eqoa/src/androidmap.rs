@@ -135,6 +135,21 @@ pub fn key_of(code: i32, unicode: u32) -> Option<(Key, Option<String>)> {
 mod tests {
     use super::*;
 
+    /// The game's thread gets the desktops' 8 MB of stack: the activity says so
+    /// before the glue starts that thread (`super.onCreate`), and nothing takes
+    /// it back. At Rust's own 2 MB the game had less than 200 KB left in the
+    /// world (live petition 8380).
+    #[test]
+    fn the_games_thread_gets_the_desktops_stack() {
+        let java = include_str!("../../../android/java/io/github/dabdavis/eqoa/EqoaActivity.java");
+        let code: String = java.lines().map(|l| l.split("//").next().unwrap_or("")).collect::<Vec<_>>().join("\n");
+        let set: Vec<&str> = code.split("\"RUST_MIN_STACK\"").collect();
+        assert_eq!(set.len(), 2, "set once");
+        let bytes: usize = set[1].split('"').nth(1).expect("a value").parse().expect("bytes");
+        assert!(bytes >= 8 << 20, "{bytes} bytes");
+        assert!(set[0].contains("protected void onCreate(") && !set[0].contains("super.onCreate("), "before the game starts");
+    }
+
     /// A controller's face buttons by position, its d-pad from its keys or
     /// its hat, its triggers past a third of their travel, its sticks in
     /// libpad's order.
