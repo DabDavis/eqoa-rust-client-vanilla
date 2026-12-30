@@ -778,7 +778,8 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let (marker, kept) = (dir.join("gpu-start.txt"), dir.join("gpu.opt"));
         let read = |p: &PathBuf| std::fs::read_to_string(p).ok();
-        let other = if cfg!(windows) { Some(Backends::DX12) } else if cfg!(target_os = "linux") { Some(Backends::GL) } else { None };
+        // under Wine OpenGL, never DirectX 12 (`wine_asks_no_directx_12`)
+        let other = if cfg!(windows) && !under_wine() { Some(Backends::DX12) } else if cfg!(any(windows, target_os = "linux")) { Some(Backends::GL) } else { None };
         std::fs::write(&kept, "dx12").unwrap();
         // the try: the marker names Vulkan for Ray Tracing
         let r = Retry::at(Some(marker.clone()), Some(kept.clone()));
@@ -814,7 +815,7 @@ mod tests {
         Retry::at(Some(marker.clone()), Some(kept.clone())).failed();
         assert_eq!(read(&kept).as_deref(), Some(DIED_TRACING), "nothing kept: the word alone");
         let s = Start::from_files(Some(marker.clone()), Some(kept.clone()));
-        assert_eq!(s.backends, instance_backends(None, cfg!(windows), false), "the word alone chooses no API");
+        assert_eq!(s.backends, instance_backends(None, cfg!(windows), under_wine()), "the word alone chooses no API");
         s.done();
         // abandoned (Vulkan's adapter cannot trace): gpu.opt as it was
         std::fs::write(&kept, "dx12").unwrap();
