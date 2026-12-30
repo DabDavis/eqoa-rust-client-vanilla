@@ -308,6 +308,11 @@ impl Headset {
         self.frame.is_some()
     }
 
+    /// When the frame begun is to be shown (ns, by the runtime's clock).
+    pub fn shown_at(&self) -> Option<i64> {
+        self.frame.as_ref().map(|f| f.display_time_ns)
+    }
+
     /// The frame's eyes; None where the headset would not show them.
     pub fn eyes(&self) -> Option<[Eye; 2]> {
         let f = self.frame.as_ref().filter(|f| f.should_render)?;

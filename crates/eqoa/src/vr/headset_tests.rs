@@ -906,3 +906,21 @@ fn a_press_between_two_frames_is_kept() {
     assert_eq!(frame(true, true), [button::UPPER, 0]);
     assert_eq!(frame(false, true), [0, 0], "the control: let go");
 }
+
+/// A frame begun says when it is shown, a period after the last; none begun,
+/// nothing.
+#[test]
+fn a_begun_frame_says_when_it_is_shown() {
+    on_each_api(|gpu| {
+        let mut h = open(&gpu);
+        assert_eq!(h.shown_at(), None);
+        h.poll();
+        h.begin();
+        let first = h.shown_at().unwrap();
+        h.end();
+        assert_eq!(h.shown_at(), None);
+        h.begin();
+        assert_eq!(h.shown_at(), Some(first + 11_000_000));
+        h.end();
+    });
+}
