@@ -5,6 +5,13 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-30 · No more purple storms
+
+- **Fixed: a sandstorm at night turned everything purple.** The game's clear night sky is violet, and the storm's haze
+  took that color up close. A storm's air now has the storm's own color, as dark or as bright as before.
+- **Fixed: violet patches on the ground between the drifts of snow.** Snow now covers those spots first.
+- **Fixed: dark patches flickering on distant hills in snow, sand and rain** as you moved.
+
 ## 2026-12-29 · Two ranger buffs on Auto Cast, and the mouse wheel in menus
 
 - **Fixed: a click can now put Tracker's Instinct and Tracker's Wisdom on Auto Cast.** The game took these two ranger

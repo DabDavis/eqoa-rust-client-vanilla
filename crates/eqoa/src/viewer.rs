@@ -135,6 +135,10 @@ pub fn lit(
             // replaces (none, with the Extended page's Fog off: a fog as far
             // as the sky's) to the storm's, never farther than that one
             let (n0, f0, c0) = v.fog.unwrap_or((crate::fog::SKY_FAR, crate::fog::SKY_FAR, wc));
+            // none of the clear night's violet in it, nor in the sun's light
+            let veiled = |c: Vec3| Vec3::from(crate::weather_zones::veiled(c.into(), f.color, f.look));
+            let c0 = veiled(c0);
+            v.sun = veiled(v.sun);
             let (n1, f1) = (n0.min(near), f0.min(far));
             v.fog = Some((n0 + (n1 - n0) * f.look, f0 + (f1 - f0) * f.look, c0.lerp(wc, f.intensity)));
             // the far plane in to the storm's fog (`fog::set_storm_far`)
@@ -155,8 +159,9 @@ pub fn lit(
         // the sky (the dome's colour and the clear) toward the storm's by its
         // sand and whiteout
         if let Some((f, _)) = storm {
+            let own = crate::weather_zones::veiled(c.map(|v| v as f32), f.color, f.look);
             for i in 0..3 {
-                c[i] = (c[i] as f32 + (f.color[i] * 255.0 - c[i] as f32) * f.sky).round().clamp(0.0, 255.0) as u8;
+                c[i] = (own[i] + (f.color[i] * 255.0 - own[i]) * f.sky).round().clamp(0.0, 255.0) as u8;
             }
         }
         v.clear = Vec3::new(c[0] as f32, c[1] as f32, c[2] as f32) / 255.0;

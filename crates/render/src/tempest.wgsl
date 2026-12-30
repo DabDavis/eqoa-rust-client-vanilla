@@ -100,6 +100,24 @@ fn soft2(p: vec2<f32>, scale: f32, seed: i32) -> f32 {
     return grains(p, scale, seed).x;
 }
 
+// How much of a noise's cells, `scale` a unit, can be seen where a pixel is
+// `wide` units of the ground: none once a pixel spans one. Without it each
+// pixel far off took one of many cells by chance, and the drifts' and the
+// pools' edges danced in dark patches with every step of the eye (Live
+// petition 8269).
+fn cells_seen(scale: f32, wide: f32) -> f32 {
+    return 1.0 - smoothstep(0.3, 1.0, scale * wide);
+}
+
+// `soft2` less its middle, as much as can be seen of it.
+fn seen2(p: vec2<f32>, scale: f32, seed: i32, wide: f32) -> f32 {
+    let k = cells_seen(scale, wide);
+    if (k <= 0.0) {
+        return 0.0;
+    }
+    return (soft2(p, scale, seed) - 0.5) * k;
+}
+
 fn soft3(p: vec3<f32>, scale: f32, seed: i32) -> f32 {
     let y = p.y * scale;
     let k = floor(y);
@@ -386,10 +404,13 @@ fn fs_ground(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     if (up <= 0.0) {
         return as_it_was;
     }
+    let v = -at / far;
+    // the ground a pixel covers, along the way looked
+    let wide = z * length(u.inverse[0].xyz) * 2.0 / u.size.x / max(dot(n, v), 0.05);
     // the map's cells are as wide as a stride: their edges broken up, and a
     // wall's foot not bare for a cell's width
     let w = at.xz + u.eye.xz;
-    let rag = grains(w, 1.0, 61) - 0.5;
+    let rag = (grains(w, 1.0, 61) - 0.5) * cells_seen(1.0, wide);
     let sky = open_sky(at + vec3<f32>(rag.x, 0.05, rag.y));
     let open = smoothstep(0.05, 0.6, sky.x) * (1.0 - smoothstep(300.0, 400.0, far));
     // a body, or a thing of its own (`Tempest::mask`): it gets wet, and is no
@@ -400,7 +421,6 @@ fn fs_ground(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     }
     // what stands over the ground there (a head, a branch) takes less
     let lying = 1.0 - 0.75 * smoothstep(0.7, 1.3, sky.y);
-    let v = -at / far;
     var rgb = was;
 
     // the rain: the ground darkened, the hollows filled
@@ -408,7 +428,7 @@ fn fs_ground(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     // sheen that turned with each would show their edges)
     let wet = u.ground.x * open * smoothstep(0.1, 0.75, n.y) * select(lying, 0.45, mover);
     if (wet > 0.004) {
-        let broad = soft2(at.xz + u.air_eye.xz, 0.125, 5) * 0.6 + soft2(w, 0.5, 6) * 0.28 + soft2(w, 2.0, 7) * 0.12;
+        let broad = 0.5 + seen2(at.xz + u.air_eye.xz, 0.125, 5, wide) * 0.6 + seen2(w, 0.5, 6, wide) * 0.28 + seen2(w, 2.0, 7, wide) * 0.12;
         let level = 1.0 - u.ground.y * 0.55;
         let pool = smoothstep(level, level + 0.07, broad) * smoothstep(0.93, 0.985, n.y) * open * lying * min(u.ground.x * 2.0, 1.0) * select(1.0, 0.0, mover);
         rgb = mix(rgb, rgb * rgb * 0.5 + rgb * 0.5, wet * 0.7 * clear_of_fog);
@@ -424,7 +444,7 @@ fn fs_ground(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
             lean *= near * min(u.weather.x * 1.5, 1.0);
         }
         // the wind on the pools, and the ground's own grain off them
-        lean += (grains(w + u.wind.xy * 2.0, 4.0, 31) - 0.5) * (0.03 + 0.1 * (1.0 - pool));
+        lean += (grains(w + u.wind.xy * 2.0, 4.0, 31) - 0.5) * (0.03 + 0.1 * (1.0 - pool)) * cells_seen(4.0, wide);
         let m = normalize(mix(n, vec3<f32>(0.0, 1.0, 0.0), max(pool, 0.85)) + vec3<f32>(lean.x, 0.0, lean.y) * mix(0.35, 0.17, pool));
         let c = clamp(dot(m, v), 0.0, 1.0);
         let k = (1.0 - c) * (1.0 - c);
@@ -480,15 +500,19 @@ fn fs_ground(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     // snow and sand lying
     let lie = select(max(u.ground.z, u.ground.w), 0.0, mover);
     if (lie > 0.0) {
-        let ragged = soft2(w, 0.25, 41) * 0.45 + soft2(w, 1.0, 42) * 0.35 + soft2(w, 4.0, 43) * 0.2;
-        let deep = smoothstep(1.02 - lie, 1.38 - lie, ragged + up * 0.35) * up * open * lying;
+        let ragged = 0.5 + seen2(w, 0.25, 41, wide) * 0.45 + seen2(w, 1.0, 42, wide) * 0.35 + seen2(w, 4.0, 43, wide) * 0.2;
+        let snowy = u.ground.z / (u.ground.z + u.ground.w);
+        // snow country's ground is painted with a blue shade that the sun
+        // makes white: with no sun it stood out between the drifts as violet
+        // patches, so the snow lies there first
+        let blue = clamp((was.b - max(was.r, was.g)) / max(was.b, 0.02) * 2.0, 0.0, 1.0);
+        let deep = max(smoothstep(1.02 - lie, 1.38 - lie, ragged + up * 0.35), blue * snowy * smoothstep(0.0, 0.3, lie)) * up * open * lying;
         if (deep > 0.0) {
             // small drifts lean its light
             let e = 0.35;
-            let hx = soft2(w + vec2<f32>(e, 0.0), 0.5, 44) - soft2(w - vec2<f32>(e, 0.0), 0.5, 44);
-            let hz = soft2(w + vec2<f32>(0.0, e), 0.5, 44) - soft2(w - vec2<f32>(0.0, e), 0.5, 44);
+            let hx = seen2(w + vec2<f32>(e, 0.0), 0.5, 44, wide) - seen2(w - vec2<f32>(e, 0.0), 0.5, 44, wide);
+            let hz = seen2(w + vec2<f32>(0.0, e), 0.5, 44, wide) - seen2(w - vec2<f32>(0.0, e), 0.5, 44, wide);
             let m = normalize(n + vec3<f32>(-hx, 0.0, -hz) * 0.7);
-            let snowy = u.ground.z / (u.ground.z + u.ground.w);
             var light = u.ambient.rgb * 1.15 + lamps_at(at, m, snowy);
             let k = max(-dot(m, u.sun_dir.xyz), 0.0);
             if (k > 0.0) {
