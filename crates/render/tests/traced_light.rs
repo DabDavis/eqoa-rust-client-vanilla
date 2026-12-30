@@ -250,6 +250,62 @@ fn a_fixed_lamp_leaves_no_trail() {
     trail(Gi::with(GiMode::Bounce), true, false);
 }
 
+/// A dark posed body, a deep cup seen from above, is gone from where it
+/// stood: the ground it covered never takes the light of the body's own
+/// surface, which stood there last frame (a smear in the body's shape behind
+/// everyone who ran, jibrish's recording of 2026-12-30).
+#[test]
+fn ground_a_body_covered_does_not_keep_the_bodys_light() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let none = |_: i32| None;
+    let mut gi = Gi::with(GiMode::Bounce);
+    gi.debug = 1;
+    let Some((d, q, mut r)) = setup(Some(gi)) else { return };
+    let v = view(Vec3::ZERO, 0.22);
+    let f = r.upload(&d, &q, &floor(), &[Mat4::IDENTITY.to_cols_array_2d()], &none);
+    let mut body = esf::Model::default();
+    let mut indices = Vec::new();
+    let dark = || layer([16, 16, 16, 255]);
+    let (s, lo, hi) = (3.0, 3.0, 11.0);
+    let mut parts = vec![quad([Vec3::new(-s, lo, -s), Vec3::new(-s, lo, s), Vec3::new(s, lo, s), Vec3::new(s, lo, -s)], Vec3::Y, dark())];
+    for (x, z) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
+        let (out, along) = (Vec3::new(x, 0.0, z) * s, Vec3::new(z, 0.0, x) * s);
+        let (bottom, top) = (Vec3::Y * lo, Vec3::Y * hi);
+        parts.push(quad([out - along + bottom, out - along + top, out + along + top, out + along + bottom], -out, dark()));
+    }
+    for p in parts {
+        let base = body.pos.len() as u32;
+        indices.extend(p.batches[0].indices.iter().map(|i| i + base));
+        body.pos.extend(p.pos);
+        body.uv.extend(p.uv);
+        body.normal.extend(p.normal);
+        body.color.extend(p.color);
+    }
+    body.batches = vec![esf::Batch { material: 0, layers: vec![dark()], indices, lod: None }];
+    body.bones = vec![[0, 255, 255, 255]; body.pos.len()];
+    body.weights = vec![[255, 0, 0, 0]; body.pos.len()];
+    body.skinned = true;
+    let b = r.upload(&d, &q, &body, &[Mat4::IDENTITY.to_cols_array_2d()], &none);
+    let draws = [Draw::Model(&f), Draw::Model(&b)];
+    let mut shot = |x: f32, count| {
+        r.set_palette(&q, &b, &[Mat4::from_translation(Vec3::new(x, 0.0, 0.0)).to_cols_array_2d()]);
+        frames(&d, &q, &mut r, &v, &draws, count)
+    };
+    let open = shot(14.0, 32);
+    shot(0.0, 32);
+    let gone = shot(14.0, 1);
+    let mut loss = 0;
+    for y in 60..68 {
+        for x in 60..68 {
+            let i = (y * SIZE as usize + x) * 4;
+            loss += open[i].saturating_sub(gone[i]) as u32;
+        }
+    }
+    let loss = loss as f32 / 64.0;
+    eprintln!("the ground a body covered: open {}, off by {loss:.2}", open[pixel(0.0, 0.0)]);
+    assert!(loss <= 4.0, "the ground kept the light of the body that stood before it: {loss}");
+}
+
 #[test]
 fn bounce_light_carries_a_red_walls_colour_to_the_floor_beside_it() {
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
