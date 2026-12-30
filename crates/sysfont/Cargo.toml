@@ -26,6 +26,10 @@ web-sys = { version = "0.3.106", features = [
     "Window",
 ] }
 
+# all of the crate's `thread_local!`s over one of the 128 keys Android has
+[target.'cfg(target_os = "android")'.dependencies]
+locals.workspace = true
+
 [dev-dependencies]
 iso.workspace = true
 png = "0.18.1"

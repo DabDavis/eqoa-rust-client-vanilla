@@ -17,6 +17,7 @@ vi = { path = "crates/vi" }
 lang = { path = "crates/lang" }
 sysfont = { path = "crates/sysfont" }
 stackof = { path = "crates/stackof" }
+locals = { path = "crates/locals" }
 drdp = { path = "crates/drdp" }
 net = { path = "crates/net" }
 snd = { path = "crates/snd" }

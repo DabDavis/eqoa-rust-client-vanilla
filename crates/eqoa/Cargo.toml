@@ -85,6 +85,8 @@ arboard = { version = "3.6", default-features = false, features = ["wayland-data
 [target.'cfg(target_os = "android")'.dependencies]
 winit = { version = "0.30.13", features = ["android-native-activity"] }
 jni = "0.21.1"
+# all of the crate's `thread_local!`s over one of the 128 keys Android has
+locals.workspace = true
 
 # The log's pipe (`logfile`): stderr duplicated and replaced.
 [target.'cfg(unix)'.dependencies]

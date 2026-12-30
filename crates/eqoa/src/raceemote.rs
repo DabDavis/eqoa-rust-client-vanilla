@@ -1280,7 +1280,7 @@ pub fn server_has_races(races: Option<&net::creation::Creation>) -> bool {
     races.is_some_and(|c| !c.races.is_empty()) || crate::racelabel::any()
 }
 
-std::thread_local! {
+thread_local! {
     /// The server sent the races' options (0x7E23), which go-eqoa-server
     /// alone does: one of ours, with races of its own or not (`Play` says).
     static OURS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };

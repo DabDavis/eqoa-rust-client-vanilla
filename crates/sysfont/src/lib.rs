@@ -14,6 +14,10 @@
 //! edge too (`Metrics::edge`), and its accents are the face's own, which are
 //! the disc's (`parts` is ArialUI's).
 
+#[cfg(target_os = "android")]
+#[macro_use]
+extern crate locals;
+
 mod parts;
 mod shape;
 

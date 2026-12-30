@@ -1,0 +1,9 @@
+[package]
+name = "locals"
+description = "thread_local! over one of the system's keys, for Android, which has 128 a process"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.191"

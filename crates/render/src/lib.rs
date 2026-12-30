@@ -12,6 +12,10 @@
 //! second pass goes in model order, where the game's goes rooms, flora, then
 //! actors in the order its tree walk met them.
 
+#[cfg(target_os = "android")]
+#[macro_use]
+extern crate locals;
+
 pub mod ahead;
 pub mod ao;
 pub mod billboard;

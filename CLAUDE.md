@@ -49,6 +49,9 @@ README.md is the plan, the crate table and what "vanilla" keeps (README "Vanilla
   It is a GUI program (`main.rs`'s `windows_subsystem`; `dev.yml` refuses a console one): no terminal beside the
   game. Run from a terminal it writes there (`attach_console`), but neither cmd's `>` nor PowerShell's capture
   reaches it: capture a command's output with `Start-Process -Wait -NoNewWindow -RedirectStandardOutput`.
+- Android: 128 `pthread` keys a process, and std's `thread_local!` takes one each there. A crate with any starts with
+  `#[cfg(target_os = "android")] #[macro_use] extern crate locals;`, and none is written `std::thread_local!`
+  (`crates/locals/tests/roots.rs` checks both).
 - Toolchain: rustup. If `/tmp` is a small partition, build with `TMPDIR` on a larger disk.
 - A player's disc (`discs.rs`): the game (`eqoa`, `boot`, `eqoa <image>`) takes the named image, `EQOA_ISO`,
   `disc.opt` (the last pick, in the config directory), `run/eqoa.iso`; with none it asks in rfd's native dialog

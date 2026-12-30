@@ -622,6 +622,7 @@ dependencies = [
  "js-sys",
  "lang",
  "libc",
+ "locals",
  "memmap2",
  "net",
  "objc2 0.6.5",
@@ -1179,6 +1180,9 @@ checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 [[package]]
 name = "lang"
 version = "0.1.0"
+dependencies = [
+ "locals",
+]
 
 [[package]]
 name = "libc"
@@ -1241,6 +1245,13 @@ name = "litrs"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4744e383959f0db86ede514b809b1c53251889093803c05267acc7d4e7030d70"
+
+[[package]]
+name = "locals"
+version = "0.1.0"
+dependencies = [
+ "libc",
+]
 
 [[package]]
 name = "lock_api"
@@ -2115,6 +2126,7 @@ dependencies = [
  "iso",
  "js-sys",
  "lang",
+ "locals",
  "pollster 1.0.1",
  "web-time",
  "wgpu",
@@ -2498,6 +2510,7 @@ dependencies = [
  "esf",
  "iso",
  "js-sys",
+ "locals",
  "png",
  "ttf-parser",
  "wasm-bindgen",
