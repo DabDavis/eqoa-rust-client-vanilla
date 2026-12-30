@@ -376,12 +376,14 @@ fn ringed(p: vec2<f32>) -> vec2<f32> {
 }
 
 // The scene along `dir` from `at`, found on the frame: rgb, a its share.
-fn mirror_on_frame(at: vec3<f32>, dir: vec3<f32>, start: f32) -> vec4<f32> {
+fn mirror_on_frame(at: vec3<f32>, dir: vec3<f32>) -> vec4<f32> {
     let steps = select(22, 40, u.sun.w > 0.5);
     let grow = select(1.24, 1.13, u.sun.w > 0.5);
     // (far off, a pixel is wider than the first of them were)
     var step = 0.22 + 0.012 * length(at);
-    var t = step * (0.4 + start * 0.8);
+    // (every pixel sets out alike: with a start of its own for each, the edge of
+    // what a pool shows was ragged as a comb)
+    var t = step * 0.8;
     var before = 0.0;
     // its way over the frame, a straight line in clip space
     let begun = u.view_proj * vec4<f32>(at, 1.0);
@@ -498,7 +500,7 @@ fn fs_ground(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         dir = normalize(dir);
         var seen = sky_toward(dir);
         if (pool > 0.02 && share * pool > 0.02) {
-            let r = mirror(at + n * (0.03 + far * 0.002), dir, dither(pos.xy));
+            let r = mirror(at + n * (0.03 + far * 0.002), dir);
             seen = mix(seen, r.rgb, r.a);
         }
         let shine = mix(share * 0.8 * wet, share, pool);

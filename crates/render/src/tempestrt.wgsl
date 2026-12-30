@@ -68,7 +68,7 @@ fn lamp_seen(at: vec3<f32>, dir: vec3<f32>, far: f32, k: u32) -> f32 {
     return select(1.0, 0.0, rt_blocked(at, dir, far - 1.0, 1u));
 }
 
-fn mirror(at: vec3<f32>, dir: vec3<f32>, start: f32) -> vec4<f32> {
+fn mirror(at: vec3<f32>, dir: vec3<f32>) -> vec4<f32> {
     var rq: ray_query;
     rayQueryInitialize(&rq, sun_tlas, RayDesc(0u, 0xFFu, 0.02, 260.0, at + sun.eye_off.xyz, dir));
     while (rayQueryProceed(&rq)) {
