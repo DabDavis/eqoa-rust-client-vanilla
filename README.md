@@ -303,6 +303,8 @@ or a browser (each described where it lives below):
   and Ultra, each row putting its preset's Graphics rows on at a second press (`arm`),
   nothing else touched (Display's rows, Fog, the PS2 blends, Dark Places, World Art, the
   texture packs are the player's). Low keeps Mipmaps and Level of Detail on for performance.
+  Original, the last row, is the PS2 game's look: Low with the game's own plants, ambient
+  effects, weather and round shadows, and Advanced Weather, Footprints and the Exact blends off.
   Medium adds Dynamic Lighting with both shadows, Improved Sky, Foliage Reacts and
   Distance 2x, Texture Filtering 4x, Terrain Blending and Wet Surfaces. High adds
   Material Detail, the rest of the lighting, Improved Water, 2x plants to 3x,
@@ -315,7 +317,7 @@ or a browser (each described where it lives below):
   software or built-in graphics Low, a strong card or an Apple M Pro/Max/Ultra High, any
   other computer and a browser Medium, never Ultra; the Preset page names it
   ("Recommended for this device"). A scripted or offscreen run takes none unless
-  `EQOA_PRESET=<low|medium|high|ultra|auto|off>`.
+  `EQOA_PRESET=<low|medium|high|ultra|original|auto|off>`.
 - **The Extended options** (as first built), a page for each of Video (Display: a window or full
   screen, as F11 and Alt+Enter toggle it; Brightness, Frame Rate, VSync, Render
   Scale: x1, x2 or x4, Loading Screens: Longer or Instant), World (Fog, Mipmaps,

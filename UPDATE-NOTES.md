@@ -31,6 +31,13 @@ is put on the page by `.github/workflows/notes.yml`.
 - **Fixed: with Ray Tracing and Traced Light on, the little golden grass flickered as you turned the camera.** Each blade
   went dark when you saw it from behind. Now a blade looks the same from every side.
 
+## 2026-12-30 · Graphics: Original
+
+- **New graphics choice: Original**, the game as it looked on the PS2. Find it below Ultra in Options > Extended >
+  Graphics. It keeps the game's own grass and plants, ambient effects, rain and snow, and round shadows, and turns off
+  every graphics effect this client added.
+- **Low has not changed:** it turns everything off for speed, the game's grass included.
+
 ## 2026-12-30 · VR: a spell ring in your hand
 
 - **New in VR, with motion controllers: the Spell Ring.** Hold your pointing hand's grip and your first ability bar opens as
