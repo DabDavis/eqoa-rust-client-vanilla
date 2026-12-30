@@ -246,6 +246,8 @@ pub struct Spells {
     ps: System<Ee>,
     rand: Rand,
     by_dict: HashMap<u32, usize>,
+    /// each actor's last cast of a cast time: its playback ([`Spells::cast_off`])
+    casting: HashMap<i32, i32>,
     sprites: Vec<Sprite>,
     /// `VIScene`'s null sprite (`Init`: `CreateSprite(VISpriteTypePoint, 1)`),
     /// which draws nothing
@@ -297,6 +299,7 @@ impl Spells {
             ps: System::new(time, 2000),
             rand: Rand(1),
             by_dict: HashMap::new(),
+            casting: HashMap::new(),
             sprites: Vec::new(),
             null: -1,
             models: HashMap::new(),
@@ -529,9 +532,16 @@ impl Spells {
         }
         let mut sc = Scene { bodies, made: &mut self.made, next: &mut self.next, sprites: &mut self.sprites, null: self.null, models: &self.models, time, camera, rumbles: &mut self.rumbles };
         for (c, caster, target, targets) in casts {
+            if c.time > 0 {
+                self.casting.remove(caster);
+            }
             let Some(&i) = self.by_dict.get(&c.effect) else { continue };
-            if self.sys.play_ranked(i, c.time, *caster, *target, targets, &mut sc, &mut self.ps) != -1 {
+            let playback = self.sys.play_ranked(i, c.time, *caster, *target, targets, &mut sc, &mut self.ps);
+            if playback != -1 {
                 self.played += 1;
+            }
+            if c.time > 0 {
+                self.casting.insert(*caster, playback);
             }
         }
         self.sys.process(&mut sc, &mut self.ps, &mut self.rand);
@@ -563,6 +573,7 @@ impl Spells {
 
     /// An entity went: `NotifyActorWasDestroyed`.
     pub fn actor_gone(&mut self, actor: i32, bodies: &mut [Body], time: i64) {
+        self.casting.remove(&actor);
         let mut sc = Scene { bodies, made: &mut self.made, next: &mut self.next, sprites: &mut self.sprites, null: self.null, models: &self.models, time, camera: None, rumbles: &mut self.rumbles };
         self.sys.notify_actor_destroyed(actor, &mut sc);
     }
@@ -571,6 +582,17 @@ impl Spells {
     pub fn stop_caster(&mut self, actor: i32, bodies: &mut [Body], time: i64) {
         let mut sc = Scene { bodies, made: &mut self.made, next: &mut self.next, sprites: &mut self.sprites, null: self.null, models: &self.models, time, camera: None, rumbles: &mut self.rumbles };
         self.sys.stop_if_this_was_caster(actor, &mut sc, &mut self.ps);
+    }
+
+    /// The cast `actor` last began called off (the client's own, on a server
+    /// with Cancel Cast: `Event::CastOver`): its effect ends where it is, its
+    /// sounds with it, and the caster lets go of its pose
+    /// (`SpellSystem::call_off`). The caster's other effects play on: a spell
+    /// it landed before, a buff's on it.
+    pub fn cast_off(&mut self, actor: i32, bodies: &mut [Body], time: i64) {
+        let Some(playback) = self.casting.remove(&actor) else { return };
+        let mut sc = Scene { bodies, made: &mut self.made, next: &mut self.next, sprites: &mut self.sprites, null: self.null, models: &self.models, time, camera: None, rumbles: &mut self.rumbles };
+        self.sys.call_off(playback, &mut sc, &mut self.ps);
     }
 
     /// `UpdateSoundEmitters`' sound sprites, for the ones the effects made.
@@ -877,6 +899,17 @@ impl SpellScene<Ee> for Scene<'_, '_, '_> {
             return b.wisp.as_ref().is_none_or(|w| w.cs.is_action_complete(action));
         }
         b.sprite.as_ref().is_none_or(|(cs, _, _)| cs.is_action_complete(action))
+    }
+
+    fn end_action(&mut self, actor: i32, action: i32) {
+        let Some(b) = self.body_mut(actor) else { return };
+        if action >= crate::wisp::RIG_ACTIONS {
+            if let Some(w) = b.wisp.as_deref_mut() {
+                w.cs.end_action(action, &w.anims, &mut w.rand);
+            }
+        } else if let Some((cs, anims, rand)) = b.sprite.as_mut() {
+            cs.end_action(action, anims, rand);
+        }
     }
 
     fn item_projectile(&self, actor: i32, slot: usize) -> i32 {
@@ -1292,6 +1325,72 @@ mod tests {
             rig.pose(&cs, &c, t).unwrap();
         }
         assert!(rig.wisps(), "the swing ended");
+    }
+
+    /// A cast called off (Cancel Cast; SKIPs without the disc), a human's of
+    /// five seconds whose effect 0x4DB80385 poses it in action 39: its effect,
+    /// particles and pose are gone the same frame, and the body stands. One who
+    /// walks casts with the upper body alone (39 on layer 0, the walk on 1):
+    /// the legs walk on untouched and the upper body walks again the next
+    /// frame. The caster's other effect, a spell that landed, plays on, and
+    /// another cast in the very frame of the calling off poses it afresh. The
+    /// control: not called off, the pose and the effect go on past it.
+    #[test]
+    fn a_cast_called_off_lets_its_caster_go() {
+        let iso_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../run/eqoa.iso");
+        let Ok(mut disc) = iso::Iso::open(&iso_path) else {
+            eprintln!("SKIP: no run/eqoa.iso");
+            return;
+        };
+        let mut lib = Library::new();
+        for f in ["CHAR.ESF", "ITEM.ESF", "SPELLFX.CSF"] {
+            lib.add(f, esf::Container::open(disc.read(f).unwrap()).unwrap());
+        }
+        const HUMAN: u32 = 0x70D8_98C6;
+        const OFF: i64 = 990;
+        // a frame: (the upper body's action, the legs', the legs' play, the effects playing, the emitters)
+        type Frame = (i32, i32, i32, usize, usize);
+        let run = |loco: i32, off: bool, casts: &[(i64, u32, i32)]| -> Vec<Frame> {
+            let mut sp = Spells::load(&lib, 0);
+            let mut anims = AnimScene::<Ee>::default();
+            let mut rand = Rand(1);
+            let mut cs = vi::character::load_csprite(&lib, lib.lookup(HUMAN as i32).unwrap(), &mut anims, &mut vi::character::AnimCache::new(), &mut rand).unwrap();
+            let actor = Matrix44::transform(&Vect3::default(), F::ONE, &Vect3::of(100.0, 20.0, 200.0));
+            let mut out = Vec::new();
+            for t in (0..1320i64).step_by(33) {
+                anims.time = t;
+                cs.set_locomotion(loco, &anims, &mut rand);
+                cs.h.process(0, &anims);
+                let centre = cs.h.calc_trans_about_center(&actor, &anims);
+                let mut bodies = vec![Body { actor: SELF, sprite: Some((&mut cs, &anims, &mut rand)), transform: actor, centre, attack: [11, 11], projectile: [None; 2], wisp: None }];
+                if off && t == OFF {
+                    sp.cast_off(SELF, &mut bodies, t);
+                    sp.cast_off(SELF, &mut bodies, t); // none left: nothing
+                }
+                let now: Vec<_> =
+                    casts.iter().filter(|c| c.0 == t).map(|&(_, effect, time)| (Cast { effect, time, caster: 0, target: 0, targets: Vec::new() }, SELF, SELF, Vec::new())).collect();
+                sp.frame(&mut bodies, &now, SELF, None, t, &Eye::default(), &lib, None);
+                drop(bodies);
+                out.push((cs.cur[0].anim, cs.cur[1].anim, cs.cur[1].play, sp.sys.playing(), sp.ps.emitters.iter().flatten().count()));
+            }
+            out
+        };
+        const CAST: u32 = 0x4DB8_0385;
+        let at = (OFF / 33) as usize;
+        let one = [(0, CAST, 5000)];
+        for loco in [0, 1] {
+            let (cast, control) = (run(loco, true, &one), run(loco, false, &one));
+            assert!(cast[at - 1] == control[at - 1] && cast[at - 1].0 == 39 && cast[at - 1].3 == 1 && cast[at - 1].4 > 0, "casting: {:?}", cast[at - 1]);
+            assert!(control[at..].iter().all(|f| f.0 == 39 && f.3 == 1 && f.4 > 0), "the control: {control:?}");
+            assert!(cast[at..].iter().all(|f| f.0 != 39 && f.1 == loco && (f.3, f.4) == (0, 0)), "called off: {:?}", &cast[at..]);
+            assert_eq!(cast[at + 1].0, loco, "standing or walking the next frame");
+        }
+        let walking = run(1, true, &one);
+        assert!(walking.iter().all(|f| (f.1, f.2) == (walking[0].1, walking[0].2)), "the legs walked on, one play throughout: {walking:?}");
+        let landed = run(0, true, &[(0, CAST, 5000), (495, CAST, 0)]);
+        assert_eq!((landed[at - 1].3, landed[at].3), (2, 1), "the effect of no cast time plays on");
+        let again = run(0, true, &[(0, CAST, 5000), (OFF, CAST, 5000)]);
+        assert_eq!((again[at].3, again[at + 3].0), (1, 39), "another cast at once: {:?}", &again[at..]);
     }
 
     /// The animated sprites two effects make (SKIPs without the disc), cast by

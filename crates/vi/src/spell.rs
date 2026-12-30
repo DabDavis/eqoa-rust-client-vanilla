@@ -118,6 +118,9 @@ pub trait SpellScene<M: Model> {
     fn reset_trigger(&mut self, actor: i32, i: i32);
     fn has_tripped(&self, actor: i32, i: i32) -> bool;
     fn is_action_complete(&self, actor: i32, action: i32) -> bool;
+    /// The client's own (`SpellSystem::call_off`): the action ended, if the
+    /// actor is still at it (`CSprite::end_action`)
+    fn end_action(&mut self, _actor: i32, _action: i32) {}
     /// `m_items[slot].m_projectile`, -1 for none
     fn item_projectile(&self, actor: i32, slot: usize) -> i32;
     fn create_actor(&mut self, at: Vect3<M>, hpr: Vect3<M>, scale: F<M>, sprite: i32) -> i32;
@@ -1616,6 +1619,20 @@ impl<M: Model> SpellSystem<M> {
         self.slots[i] = None;
         self.active.retain(|&x| x != p);
         self.free.push_back(p);
+    }
+
+    /// The client's own (a cast called off, go-eqoa-server's
+    /// `world.cancel_cast`): the playback stopped, its caster let go of the
+    /// pose it is casting in. A death's `StopIfThisWasCaster` leaves the pose:
+    /// the body falls.
+    pub fn call_off(&mut self, handle: i32, scene: &mut dyn SpellScene<M>, ps: &mut System<M>) {
+        let Some(p) = self.playback(handle) else { return };
+        if let Some(d) = &self.pbis[p].driver {
+            for l in d.drivers.iter().filter(|l| l.actor != -1 && l.actor == d.caster && l.action != -1) {
+                scene.end_action(l.actor, l.action);
+            }
+        }
+        self.stop(handle, scene, ps);
     }
 
     pub fn notify_actor_destroyed(&mut self, actor: i32, scene: &mut dyn SpellScene<M>) {

@@ -693,22 +693,22 @@ mod tests {
         assert_eq!(ControlsPage::entries(), ROWS.len() as i32 + 1, "the rows and Defaults alone");
         let mut b = binds::Binds::default();
         let l3 = binds::bit_index(crate::input::bit::L3).unwrap();
-        b.set_trigger(0, None, vec![Input::Key("y".into())]).unwrap();
-        b.set_trigger(2, None, vec![Input::Key("y".into()), Input::Button(l3)]).unwrap();
+        b.set_trigger(0, None, vec![Input::Key("7".into())]).unwrap();
+        b.set_trigger(2, None, vec![Input::Key("7".into()), Input::Button(l3)]).unwrap();
         b.set_trigger(3, None, vec![Input::Key("b".into())]).unwrap();
         b.set_trigger(4, None, vec![Input::Button(binds::bit_index(crate::input::bit::R3).unwrap())]).unwrap();
         settings::set_binds(b);
         let mut page = ControlsPage::default();
         page.key(key::CROSS, true, 0, &mut cues);
-        page.capture_key(&vui, "y", &mut cues);
-        assert_eq!(page.note.as_deref(), Some("Walk forward: Y. W does nothing now. Y is no longer in a trigger of Macros 1 and 3."));
+        page.capture_key(&vui, "7", &mut cues);
+        assert_eq!(page.note.as_deref(), Some("Walk forward: 7. W does nothing now. 7 is no longer in a trigger of Macros 1 and 3."));
         let b = settings::binds();
         assert!(b.macros[0].triggers.is_empty() && b.macros[2].triggers.is_empty());
         assert_eq!(b.remap(crate::input::bit::L3), crate::input::bit::L3, "the trigger's L3 the game's again");
         // the control: a free key
         page.key(key::CROSS, true, 0, &mut cues);
         page.capture_key(&vui, "8", &mut cues);
-        assert_eq!(page.note.as_deref(), Some("Walk forward: 8. Y does nothing now."));
+        assert_eq!(page.note.as_deref(), Some("Walk forward: 8. 7 does nothing now."));
         // R3 put back on the chat line's field: macro 5's trigger goes
         page.row = binds::row_named("chat").unwrap() as i32;
         page.col = 1;

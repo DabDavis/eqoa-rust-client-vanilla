@@ -5,6 +5,17 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-30 · Cancel Cast
+
+- **New: press Y to stop the spell you are casting**, when you picked the wrong one or something more urgent comes up.
+  Typing `/cancel` does the same. It works on servers that have it: the Live Server gets it with its update at 3:00 am
+  Central.
+- What the cast cost stays spent: its power, its reagents and its recast. You can start another spell at once. When the
+  cast time is over the spell is on its way, and it is too late to stop it.
+- Auto Cast waits three seconds after you stop a cast, so your next spell goes first.
+- The key is on the Controls page as **Cancel Cast**, where you can also give it a controller button. If you already use Y
+  for something else, that stays, and Cancel Cast has no key until you give it one.
+
 ## 2026-12-30 · No more purple storms
 
 - **Fixed: a sandstorm at night turned everything purple.** The game's clear night sky is violet, and the storm's haze

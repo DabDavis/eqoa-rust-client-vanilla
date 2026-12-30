@@ -11,6 +11,9 @@ use crate::autocast::{self, Foe, Kind, Seen};
 /// The server keeps a cast busy this many of VITimer's ticks past its end
 /// (`autocast::BUSY_MS`, 983.04 ticks a second).
 const BUSY_TICKS: i64 = autocast::BUSY_MS * 98304 / 100_000;
+/// How long Auto Cast waits after the player calls a cast off (Cancel Cast), in
+/// ms: the cast it was called off for is the player's to begin.
+const CANCEL_HOLD: i64 = 3000;
 
 /// The player's effects as auto-cast reads them: channel 0x43's names (the
 /// game's strip, eight at most), then each of the player's lines of the buff
@@ -272,7 +275,9 @@ impl Play {
         autocast::Now {
             ms,
             dead,
-            casting: casting(self.cast_window, timer) || (self.cast_window.1 > 0 && timer < self.cast_window.1 + BUSY_TICKS),
+            casting: casting(self.cast_window, timer)
+                || (self.cast_window.1 > 0 && timer < self.cast_window.1 + BUSY_TICKS)
+                || self.cast_off.is_some_and(|at| ms - at < CANCEL_HOLD),
             window: self.window_up(),
             invisible,
             hp: self.stats.stat[7],
