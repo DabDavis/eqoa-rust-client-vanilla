@@ -1868,7 +1868,8 @@ impl WndOptions {
                     // pad's as it was (kept as the other rows are)
                     RESET_TOUCH => {
                         if self.arm(cues) {
-                            c = c.with_touch_opts(&crate::touch::reset_opts(c.touch_opts()));
+                            let tall = crate::touch::tall_here();
+                            c = c.with_touch_opts(tall, &crate::touch::reset_opts(c.touch_opts(tall)));
                             cues.push(8);
                         }
                     }
@@ -1926,10 +1927,19 @@ impl WndOptions {
                     20 => slide(&mut c.fog, 0, crate::fog::STEPS, 1),
                     // the touch rows: the pad drawn and touched so from the
                     // next frame (`viewer`, `touch::layout`, `TouchPad::draw`)
-                    59 => slide(&mut c.touch_stick, TOUCH_SIZE_MIN, TOUCH_SIZE_MAX, TOUCH_SIZE_STEP),
-                    60 => slide(&mut c.touch_buttons, TOUCH_SIZE_MIN, TOUCH_SIZE_MAX, TOUCH_SIZE_STEP),
+                    // the sizes and the edge of the window as it is held now,
+                    // upright or sideways (`touch_shape`)
+                    59 | 60 | 62 => {
+                        let tall = crate::touch::tall_here();
+                        let mut t = c.touch_shape(tall);
+                        match self.item {
+                            59 => slide(&mut t.stick, TOUCH_SIZE_MIN, TOUCH_SIZE_MAX, TOUCH_SIZE_STEP),
+                            60 => slide(&mut t.buttons, TOUCH_SIZE_MIN, TOUCH_SIZE_MAX, TOUCH_SIZE_STEP),
+                            _ => slide(&mut t.edge, 0, TOUCH_EDGE_MAX, TOUCH_EDGE_STEP),
+                        }
+                        c.set_touch_shape(tall, t);
+                    }
                     61 => slide(&mut c.touch_opacity, TOUCH_OPACITY_MIN, TOUCH_OPACITY_MAX, TOUCH_OPACITY_STEP),
-                    62 => slide(&mut c.touch_edge, 0, TOUCH_EDGE_MAX, TOUCH_EDGE_STEP),
                     15 => slide(&mut c.camera_distance, CAMERA_MIN, CAMERA_MAX, CAMERA_STEP),
                     THIRD_PERSON_TURN | FIRST_PERSON_TURN => {
                         let t = if self.item == FIRST_PERSON_TURN { &mut c.first_person_turn } else { &mut c.third_person_turn };
@@ -2161,7 +2171,8 @@ impl WndOptions {
         if self.page == 3 && self.cat.is_some() && self.item == RESET_TOUCH {
             if self.arm(cues) {
                 let c = crate::settings::client();
-                crate::settings::set_client(c.with_touch_opts(&crate::touch::reset_opts(c.touch_opts())));
+                let tall = crate::touch::tall_here();
+                crate::settings::set_client(c.with_touch_opts(tall, &crate::touch::reset_opts(c.touch_opts(tall))));
                 cues.push(8);
             }
             return false;
@@ -2854,7 +2865,7 @@ impl WndOptions {
                 STICK_DEAD_ZONE_ROW => Some("Raise it if a stick drifts".to_string()),
                 _ => None,
             },
-            Note::Reads => Some(touch_note(self.item, &crate::settings::client().touch_opts(), crate::touch::drawn_here).unwrap_or_else(crate::input::reads)),
+            Note::Reads => Some(touch_note(self.item, &crate::settings::client().touch_opts(crate::touch::tall_here()), crate::touch::drawn_here).unwrap_or_else(crate::input::reads)),
             Note::Server => self.server_note.clone().filter(|_| matches!(self.item, 23 | 24)),
             Note::Scale => match self.item {
                 TEXTURE_FILTERING => Some("Less shimmer at a slant".to_string()),
@@ -2916,6 +2927,7 @@ impl WndOptions {
                 MOVE_TOUCH if crate::touch::editing() => Some("Leave the menu, drag controls, then tap Save".to_string()),
                 MOVE_TOUCH => Some("Turn on to move each stick or button".to_string()),
                 TOUCH_LAYOUT => Some("Bottom: Start and Select between the sticks".to_string()),
+                RESET_TOUCH => Some(if crate::touch::tall_here() { "Resets the upright layout only" } else { "Resets the sideways layout only" }.to_string()),
                 _ => None,
             },
             Note::Hud => match self.item {
@@ -4900,6 +4912,7 @@ fn slider_unit(item: i32) -> &'static str {
 
 fn slider_at(item: i32) -> Option<(f32, Option<u16>)> {
     let c = crate::settings::client();
+    let touch = c.touch_shape(crate::touch::tall_here());
     let at = |v: f32, lo: f32, hi: f32| (v - lo) / (hi - lo);
     Some(match item {
         CURSOR_SIZE => c.pc_cursor.slider(),
@@ -4911,10 +4924,10 @@ fn slider_at(item: i32) -> Option<(f32, Option<u16>)> {
         23 => (at(c.entity_slots as f32, ENTITY_SLOTS_GAME as f32, ENTITY_SLOTS_MAX as f32), Some(c.entity_slots as u16)),
         24 => (at(c.entity_view as f32, ENTITY_VIEW_GAME as f32, ENTITY_VIEW_MAX as f32), Some(c.entity_view)),
         27 => name_distance_slider(&c),
-        59 => (at(c.touch_stick as f32, TOUCH_SIZE_MIN as f32, TOUCH_SIZE_MAX as f32), Some(c.touch_stick as u16)),
-        60 => (at(c.touch_buttons as f32, TOUCH_SIZE_MIN as f32, TOUCH_SIZE_MAX as f32), Some(c.touch_buttons as u16)),
+        59 => (at(touch.stick as f32, TOUCH_SIZE_MIN as f32, TOUCH_SIZE_MAX as f32), Some(touch.stick as u16)),
+        60 => (at(touch.buttons as f32, TOUCH_SIZE_MIN as f32, TOUCH_SIZE_MAX as f32), Some(touch.buttons as u16)),
         61 => (at(c.touch_opacity as f32, TOUCH_OPACITY_MIN as f32, TOUCH_OPACITY_MAX as f32), Some(c.touch_opacity as u16)),
-        62 => (c.touch_edge as f32 / TOUCH_EDGE_MAX as f32, Some(c.touch_edge as u16)),
+        62 => (touch.edge as f32 / TOUCH_EDGE_MAX as f32, Some(touch.edge as u16)),
         57 => (at(c.shadow_distance as f32, SHADOW_DISTANCE_GAME as f32, SHADOW_DISTANCE_MAX as f32), Some(c.shadow_distance)),
         FIELD_OF_VIEW => (at(c.fov as f32, crate::settings::FOV_MIN as f32, crate::settings::FOV_MAX as f32), Some(c.fov as u16)),
         MAX_BRIGHTNESS => (at(c.max_brightness as f32, crate::settings::MAX_BRIGHTNESS_MIN as f32, crate::settings::MAX_BRIGHTNESS_MAX as f32), Some(c.max_brightness as u16)),
@@ -6492,7 +6505,7 @@ mod tests {
             press(&mut w, &mut o, key::RIGHT, &mut cues);
         }
         assert_eq!((settings::client().touch_edge, slider_at(62), cues.last()), (10, Some((1.0, Some(10))), Some(&9)), "0 to 10 in ones");
-        assert_eq!(settings::touch_options(), crate::touch::Opts { stick: 0.55, buttons: 2.0, opacity: 2.0, edge: 0.1, ..Default::default() }, "the pad drawn so");
+        assert_eq!(settings::touch_options((844, 390)), crate::touch::Opts { stick: 0.55, buttons: 2.0, opacity: 2.0, edge: 0.1, ..Default::default() }, "the pad drawn so");
         // Touch Controls' Layout (2026-11-14, petition 2084): Move Touch Pad
         // Off, On and back by right and ✕ (its note while on), a mode not
         // kept; Button Layout Classic, then Bottom, kept as a row; Reset Touch
@@ -6511,12 +6524,12 @@ mod tests {
         press(&mut w, &mut o, key::DOWN, &mut cues);
         assert_eq!((w.item, value_text(&vui, TOUCH_LAYOUT)), (TOUCH_LAYOUT, Some(wide("Classic"))), "Button Layout");
         press(&mut w, &mut o, key::RIGHT, &mut cues);
-        assert_eq!((value_text(&vui, TOUCH_LAYOUT), settings::touch_options().low_start), (Some(wide("Bottom")), true));
+        assert_eq!((value_text(&vui, TOUCH_LAYOUT), settings::touch_options((844, 390)).low_start), (Some(wide("Bottom")), true));
         assert_eq!(w.page_note(w.cat.unwrap()).as_deref(), Some("Bottom: Start and Select between the sticks"));
         press(&mut w, &mut o, key::DOWN, &mut cues);
         assert_eq!((w.item, value_text(&vui, RESET_TOUCH)), (RESET_TOUCH, Some(wide("Reset"))), "Reset Touch Layout");
         for k in [key::RIGHT, key::CROSS] {
-            settings::set_client(settings::client().with_touch_opts(&crate::touch::Opts { stick: 1.5, moves: [[0.1, 0.0], [0.0, 0.0], [0.0, -0.2]], ..settings::touch_options() }));
+            settings::set_client(settings::client().with_touch_opts(false, &crate::touch::Opts { stick: 1.5, moves: [[0.1, 0.0], [0.0, 0.0], [0.0, -0.2]], ..settings::touch_options((844, 390)) }));
             assert_ne!(settings::client().touch_moves, [[0; 2]; 3], "the control: moved");
             press(&mut w, &mut o, k, &mut cues);
             assert_eq!((w.page_note(w.cat.unwrap()).as_deref(), cues.last()), (Some("Press again to reset"), Some(&11)), "the first press asks ({k})");

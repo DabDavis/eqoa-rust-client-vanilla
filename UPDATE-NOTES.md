@@ -5,6 +5,15 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-30 · Touch controls: upright and sideways each keep their own layout
+
+- **Fixed: touch controls you had moved with the phone upright were squashed together when you turned it sideways**, the
+  arrows on one another and on the stick. The game now keeps one layout for upright and one for sideways.
+- **Options > Extended > Touch Screen** changes the way you're holding the phone: Move Controls, Stick Size, Button
+  Size, Edge Margin and Reset Touch Layout. Opacity and Button Layout are still for both.
+- If you've moved your controls before, both ways start from that layout. Turn the phone to the side that looks wrong
+  and use **Touch Layout > Reset Touch Layout**. The other side stays as it is.
+
 ## 2026-12-30 · Android: the app no longer closes by itself
 
 - **Fixed: on Android the game closed by itself after a few minutes, in whatever you were doing.** Android gives every

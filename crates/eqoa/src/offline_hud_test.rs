@@ -216,6 +216,18 @@ fn offline_touch_layout_editor_png() {
         crate::viewer::shot_with(&mut lib, &src, None, Some(script), size, output.join(name).to_str().unwrap(), Some(fixture_play())).expect("touch editor capture");
         crate::touch::set_editing(false);
     }
+    // the arrows and the left stick placed on an upright phone: sideways, one
+    // layout for both (as an older client.opt's is), then one of its own
+    let old = crate::settings::ClientOptions::from_text("touch_pos.left_stick=1150,9550\ntouch_pos.up=1940,6610\ntouch_pos.down=1940,7740\ntouch_pos.left=790,7175\ntouch_pos.right=3100,7175\n");
+    let own = old.with_touch_opts(false, &crate::touch::reset_opts(old.touch_opts(false)));
+    for (c, size, name) in [(old, (844, 390), "one-layout-sideways.png"), (own, (844, 390), "own-layout-sideways.png"), (own, (390, 844), "own-layout-upright.png")] {
+        crate::settings::set_client(c);
+        crate::touch::set_editing(true);
+        let script = crate::viewer::Script { ms: 512, controls: Default::default() };
+        crate::viewer::shot_with(&mut lib, &src, None, Some(script), size, output.join(name).to_str().unwrap(), Some(fixture_play())).expect("touch layout capture");
+        crate::touch::set_editing(false);
+    }
+    crate::settings::testing::reset(false);
 }
 
 /// The focus's power bar over a target box, and the Mercenary menu's overview
