@@ -128,7 +128,7 @@ const FREEPORT: Vec3 = Vec3::new(25300.0, 54.0, 15700.0);
 #[test]
 fn the_foot_of_a_wall_darkened_and_open_ground_not() {
     let Some(g) = gpu() else { return };
-    for size in [(160, 120), (120, 1500)] {
+    for size in [(960, 720), (480, 1500)] {
         foot_of_a_wall(&g, size);
     }
 }
@@ -317,14 +317,20 @@ fn no_aura_round_a_model() {
 #[test]
 fn the_same_at_freeport_as_at_the_origin() {
     let Some(g) = gpu() else { return };
-    let size = (160, 120);
+    let size = (960, 720);
     let factor = |origin: Vec3, settings: Settings| {
         let mut r = Renderer::new(&g.device, &g.queue, render::TARGET_FORMAT);
         let s = Scene::new(&g, &mut r, origin, size);
         r.ao.set(settings);
         s.shot(&g, &mut r, &s.view)
     };
-    let worst = |a: &[u8], b: &[u8]| a.chunks(4).zip(b.chunks(4)).map(|(a, b)| a[0].abs_diff(b[0])).max().unwrap();
+    // the most all but one pixel in a thousand differ by: the scene's edges
+    // land on either side of a pixel, its places at Freeport 2 mm steps
+    let worst = |a: &[u8], b: &[u8]| {
+        let mut off: Vec<u8> = a.chunks(4).zip(b.chunks(4)).map(|(a, b)| a[0].abs_diff(b[0])).collect();
+        off.sort_unstable();
+        off[off.len() - 1 - off.len() / 1000]
+    };
     let freeport = factor(FREEPORT, Settings::with(Mode::Factor));
     let origin = factor(Vec3::ZERO, Settings::with(Mode::Factor));
     let darkened = freeport.chunks(4).filter(|p| p[0] < 200).count();
@@ -335,13 +341,67 @@ fn the_same_at_freeport_as_at_the_origin() {
     assert!(control > 20, "the control: half the radius differs by {control}");
 }
 
+/// A wall's foot seen from afar, low over the ground (live petition 8359: the
+/// corners' shadows "dance and flicker as I approach from far away"): a few
+/// pixels above the edge and below it the factor is even all along the edge,
+/// and stays as it is while the camera walks up.
+#[test]
+fn a_foot_seen_along_the_ground_is_even() {
+    let Some(g) = gpu() else { return };
+    let size = (1280u32, 720u32);
+    let mut r = Renderer::new(&g.device, &g.queue, render::TARGET_FORMAT);
+    let mut s = Scene::new(&g, &mut r, FREEPORT, size);
+    r.ao.set(Settings::with(Mode::Factor));
+    let (mut worst_along, mut worst_over) = (0f32, 0f32);
+    for (eye, look) in [(Vec3::new(3.0, 2.4, 38.0), Vec3::new(1.0, 1.0, 0.0)), (Vec3::new(-14.0, 4.0, 36.0), Vec3::new(2.0, 1.0, 0.0)), (Vec3::new(-8.0, 9.0, 30.0), Vec3::new(1.0, 1.0, 0.0))] {
+        const OFF: [f32; 8] = [-9.0, -5.0, -3.0, -1.5, 1.5, 3.0, 5.0, 9.0];
+        let mut steps: Vec<Vec<f32>> = vec![Vec::new(); OFF.len()];
+        for k in 0..8 {
+            let toward = (look - eye).normalize() * 0.1 * k as f32;
+            let at = FREEPORT + eye + toward;
+            s.vp = glam::camera::rh::proj::directx::perspective(40f32.to_radians(), size.0 as f32 / size.1 as f32, 0.3, 6000.0) * glam::camera::rh::view::look_at_mat4(at, FREEPORT + look + toward, Vec3::Y);
+            s.view = View { eye: at, sun: Vec3::ZERO, ambient: Vec3::ZERO, ..View::daylight(s.vp) };
+            let px = s.shot(&g, &mut r, &s.view);
+            for (o, off) in OFF.iter().enumerate() {
+                for i in 0..=300 {
+                    // the foot, and that many pixels under it, between the pixels round there
+                    let p = FREEPORT + Vec3::new(-7.5 + i as f32 * 0.05, 0.0, 0.0);
+                    let c = s.vp.as_dmat4() * p.as_dvec3().extend(1.0);
+                    let (fx, fy) = ((c.x / c.w + 1.0) * 0.5 * size.0 as f64 - 0.5, (1.0 - c.y / c.w) * 0.5 * size.1 as f64 - 0.5 + *off as f64);
+                    let (x0, y0) = (fx.floor(), fy.floor());
+                    let (a, b) = ((fx - x0) as f32, (fy - y0) as f32);
+                    let v = |i: u32, j: u32| s.rgba(&px, (x0 as u32 + i, y0 as u32 + j))[0] as f32;
+                    steps[o].push((v(0, 0) * (1.0 - a) + v(1, 0) * a) * (1.0 - b) + (v(0, 1) * (1.0 - a) + v(1, 1) * a) * b);
+                }
+            }
+        }
+        let mut line = format!("from {eye}:");
+        for (o, off) in OFF.iter().enumerate() {
+            let s = &steps[o];
+            // from point to point: against the mean of the 2 units round it
+            let along = s.chunks(301).flat_map(|v| v.windows(41).map(|w| (w[20] - w.iter().sum::<f32>() / 41.0).abs())).fold(0.0, f32::max);
+            // from step to step: a point's own most and least
+            let over = (0..301).map(|i| s[i..].iter().step_by(301).fold(0.0f32, |a, &v| a.max(v)) - s[i..].iter().step_by(301).fold(255.0f32, |a, &v| a.min(v))).fold(0.0, f32::max);
+            line += &format!(" {off:+}: {:.0} ({along:.0}, {over:.0})", s.iter().sum::<f32>() / s.len() as f32);
+            worst_along = worst_along.max(along);
+            worst_over = worst_over.max(over);
+        }
+        eprintln!("{line}");
+    }
+    // it was 14 and 33: a row of dark dots where the edge crosses onto a new
+    // row of the small size, creeping along it with every step; what is left
+    // is the noise of its twelve samples
+    eprintln!("worst {worst_along:.1} from point to point, {worst_over:.1} from step to step");
+    assert!(worst_along < 11.0 && worst_over < 18.0, "the edge is uneven: {worst_along} along it, {worst_over} from step to step");
+}
+
 /// The passes run only in the draw `prepare` readied, and never into part of
 /// the target: a `draw` with no `prepare` before it, and a `draw_viewport`,
 /// draw the frame as they would with it off.
 #[test]
 fn only_the_draw_after_prepare() {
     let Some(g) = gpu() else { return };
-    let size = (160u32, 120u32);
+    let size = (960u32, 720u32);
     let mut r = Renderer::new(&g.device, &g.queue, render::TARGET_FORMAT);
     let s = Scene::new(&g, &mut r, FREEPORT, size);
     let foot = s.at(Vec3::new(0.0, 0.0, 0.4));

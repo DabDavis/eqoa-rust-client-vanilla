@@ -27,8 +27,9 @@
 //! quarter past 1,440 lines, and as much again smaller for the options'
 //! Render Scale, so the frame drawn larger costs it no more), blurred across
 //! and down without crossing a depth edge, and multiplied into the frame at
-//! its own size from the four nearest small values, faded with distance and
-//! with the fog (ao.wgsl).
+//! its own size from the four nearest small values, faded with distance,
+//! with the fog, and where a surface is seen so low that a small texel covers
+//! much of the radius (ao.wgsl).
 //!
 //! Off (the default) there is no pass at all: `draw` records the commands it
 //! did before, and the frame is the same to the byte. On, it runs in the one
