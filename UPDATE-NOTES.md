@@ -5,6 +5,10 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2027-01-02 · Jump swims up
+
+- **In water, your jump button now swims you up.** Hold it to keep rising, or tap it to rise a little. It works in every camera view, with Space, V, or whatever key or controller button you put on Jump. The old ways to swim up still work.
+
 ## 2027-01-01 · The d-pad goes where the bars are on your screen
 
 - **Fixed: with the bars on screen (Stacked Spell Bars, or the PC interface), the d-pad jumped between bars in an order
@@ -15,10 +19,6 @@ is put on the page by `.github/workflows/notes.yml`.
 - **On the PC interface the controller reaches rows 3 and 4 too**, and uses what is on them. Before, only the mouse or a
   key could.
 - The carousel (bars not on screen) is unchanged.
-
-## 2027-01-02 · Jump swims up
-
-- **In water, your jump button now swims you up.** Hold it to keep rising, or tap it to rise a little. It works in every camera view, with Space, V, or whatever key or controller button you put on Jump. The old ways to swim up still work.
 
 ## 2027-01-01 · Under the water
 

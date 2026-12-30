@@ -1417,12 +1417,20 @@ impl HudMenus {
     pub fn draw_name(&self, vui: &Vui, r: &mut dyn Raster, now: i64, utility: bool, screen: Option<[i32; 2]>, name: &dyn Fn(u32, i64) -> Vec<u16>) {
         let up = self.up();
         let m = &self.menus[up];
-        if !self.named || self.pad_cell.is_some() || m.lit <= 0 || m.time < now {
+        if !self.named || m.lit <= 0 || m.time < now {
+            return;
+        }
+        // (a PC row past the second the d-pad stands on is named as the others are, from its own cells)
+        if self.pad_cell.is_some() && utility {
             return;
         }
         let hits = if utility { &self.utility_hits } else { &self.stacked_hits };
-        let Some(&(_, _, c)) = hits.iter().find(|&&(menu, n, _)| menu == up && n == m.sel) else { return };
-        let e = self.defs[up].entries.get(m.sel.max(0) as usize).copied().unwrap_or_default();
+        let (at, sel) = self.pad_cell.unwrap_or((up, m.sel));
+        let Some(&(_, _, c)) = hits.iter().find(|&&(menu, n, _)| menu == at && n == sel) else { return };
+        let e = match self.pad_cell {
+            Some((pm, pn)) => self.pc_defs.get(pm - MENUS).and_then(|d| d.entries.get(pn.max(0) as usize)).copied().unwrap_or_default(),
+            None => self.defs[up].entries.get(m.sel.max(0) as usize).copied().unwrap_or_default(),
+        };
         if e.msg == 0 || e.id < 0 {
             return;
         }

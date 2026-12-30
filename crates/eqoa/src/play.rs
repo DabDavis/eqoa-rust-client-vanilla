@@ -14917,7 +14917,6 @@ impl Play {
                     // edge it moves, the bars do not (petition 2547)
                     let screen = crate::hudlayout::screen_x(r.ui, &m);
                     let m = crate::hudlayout::seal(r.ui, m);
-                    self.hud_menus.draw_name(vui, &mut r, now as i64, false, Some(screen), &name);
                     if pc { self.hud_menus.draw_hover_name(vui, &mut r, Some(screen), &name); }
                     if let Some(t) = &held_text { self.hud_menus.draw_held(vui, &mut r, t, Some(screen)); }
                     crate::hudlayout::end(r.ui, m);
@@ -14951,6 +14950,15 @@ impl Play {
                     } else {
                         self.hud_menus.hide_equipment();
                     }
+                    // the spell bars' name last, in their own place again: a bar the
+                    // player put over the block's top no longer covers it
+                    r.ui.anchor = Anchor::Right;
+                    r.ui.vertical = Vertical::Bottom;
+                    let m = crate::hudlayout::begin(r.ui, crate::hudlayout::Piece::SpellBars);
+                    let screen = crate::hudlayout::screen_x(r.ui, &m);
+                    let m = crate::hudlayout::seal(r.ui, m);
+                    self.hud_menus.draw_name(vui, &mut r, now as i64, false, Some(screen), &name);
+                    crate::hudlayout::end(r.ui, m);
                     (r.ui.anchor, r.ui.vertical) = (anchor, vertical);
                     // every cell where the screen has it, for the d-pad: it
                     // goes where the eye goes, wherever each bar was put
