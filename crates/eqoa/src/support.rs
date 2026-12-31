@@ -244,7 +244,7 @@ impl Play {
         let most = self.session.petition_text + 1;
         self.support.request.most = most;
         self.support.inbox.read.request.most = most;
-        // and that an AI reads tickets first, where the server takes reports
+        // and that AI may read tickets first, where the server takes reports
         self.support.request.ai_note = self.session.bug_reports;
         self.support.inbox.read.request.ai_note = self.session.bug_reports;
         if let Some(mode) = self.support.opening.take() {
@@ -471,7 +471,7 @@ mod tests {
         p.session.petition_text = net::session::PETITION_TEXT_MOST;
         p.run_support(&vui, &mut r);
         assert_eq!((p.support.request.most, p.support.inbox.read.request.most), (2048, 2048));
-        // and says an AI reads tickets first, where the server takes reports alone
+        // and says AI may read tickets first, where the server takes reports alone
         assert!(p.support.request.ai_note && p.support.inbox.read.request.ai_note);
         p.session.bug_reports = false;
         p.run_support(&vui, &mut r);

@@ -426,9 +426,9 @@ pub const FEATURE_REQUEST: i32 = 100;
 pub const TEXT_DISC: usize = 512;
 
 /// Said on the form of a server that takes bug reports (`Request::ai_note`),
-/// under Submit: its tickets are read by an AI first (the user, 2026-12-31).
+/// under Submit: its tickets may be read by AI first (the user, 2026-12-31).
 /// Not the game's.
-pub const AI_NOTE: &str = "Tickets go to an AI first, for routing or analysis.";
+pub const AI_NOTE: &str = "Tickets may be read by AI first.";
 
 /// `VIWndCSRequest`: Category, Subcategory, the text and Submit, each picked
 /// from the client's lists (the hidden ones left out); a reply starts on the
