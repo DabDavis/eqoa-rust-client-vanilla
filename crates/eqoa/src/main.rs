@@ -156,6 +156,7 @@ mod dpsmeter;
 #[cfg(not(target_arch = "wasm32"))]
 mod decorfit;
 mod newyear;
+mod craps;
 mod decorlights;
 mod cinderpool;
 mod cutscene;

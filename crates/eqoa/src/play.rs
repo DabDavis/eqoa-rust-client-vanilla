@@ -5290,6 +5290,10 @@ impl Play {
         for p in std::mem::take(&mut self.session.party) {
             crate::newyear::take(p);
         }
+        // the craps tables, a roll at one near (`craps`)
+        for c in std::mem::take(&mut self.session.craps) {
+            crate::craps::take(c);
+        }
         // the pets' dyes (`petdye`): the pets whose dyes changed made again in
         // them (`apply`)
         if let Some(d) = self.session.pet_dyes.take() {
@@ -16185,11 +16189,14 @@ impl Play {
 
     /// The decorations' presents this frame (`decorlights::presents`), unlit.
     pub fn decor_presents(&self, eye: [f32; 3]) -> Vec<render::billboard::Strips> {
-        if !crate::decorlights::any() {
+        if !crate::decorlights::any() && !crate::craps::any() {
             return Vec::new();
         }
         let holders = self.decor_holders();
-        crate::decorlights::presents(&holders, self.player.world, eye)
+        let mut out = crate::decorlights::presents(&holders, self.player.world, eye);
+        // the craps tables' print, dice, chips and puck (`craps`)
+        out.extend(crate::craps::draw(&holders, self.player.world, eye));
+        out
     }
 
     /// The Strings of Lights worn this frame (`toys::placed`): each drawn

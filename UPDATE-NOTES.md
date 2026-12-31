@@ -5,6 +5,14 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-31 · Craps: the dice are seen on the table
+
+- **At a craps table you now see the throw.** The dice leave the shooter's hand, bounce off the far wall and come to rest
+  on the numbers that were rolled. Everyone near the table sees the same throw.
+- The felt shows every bet and what it pays. Your chips go to your bet, then they are paid or taken, and the puck shows
+  the point: ON at its number, OFF when there is none.
+- This shows only on a server that has a craps table and has turned the throws on. The odds and pays are the same.
+
 ## 2026-12-31 · Chess in Muniel's Tea Garden
 
 - **Play chess against another player.** On servers that have them, four chess tables stand in Muniel's Tea Garden in

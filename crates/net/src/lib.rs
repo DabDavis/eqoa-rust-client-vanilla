@@ -9,6 +9,7 @@ pub mod buffs;
 pub mod cape;
 pub mod classlabel;
 pub mod creation;
+pub mod craps;
 pub mod decor;
 pub mod party;
 pub mod dump;
