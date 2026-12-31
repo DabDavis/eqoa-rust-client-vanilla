@@ -2,7 +2,7 @@
  "lang": "语言",
  "lede": "在浏览器中运行的客户端，使用你自己的<1>Frontiers</1>光盘镜像。镜像始终留在你的电脑上：只在本地读取，绝不上传。请在游戏自带的Station界面登录。",
  "classic.terms": "登录前请先<1>创建账号</1>，或<2>为你现有的账号接受玩家条款</2>。<3>隐私声明</3>",
- "classic.server": "正式服务器<1>Slagbreath</1>已开放。Sandbox Test服务器（Heirloom）暂时关闭。漏洞或回档仍可能导致进度丢失。",
+ "classic.server": "正式服务器<1>Slagbreath</1>已开放。测试服务器（The Heirloom Test Server）也已开放。漏洞或回档仍可能导致进度丢失。",
  "gfx.checking": "正在检查图形功能…",
  "gfx.recommended": "推荐浏览器：支持WebGPU的Chromium内核浏览器（Chrome、Edge、Brave、Opera、Chromium）。",
  "disc.label": "光盘镜像（SLUS-20744，.iso）",

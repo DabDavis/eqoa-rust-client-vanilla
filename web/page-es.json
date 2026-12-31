@@ -2,7 +2,7 @@
  "lang": "Idioma",
  "lede": "Un cliente en tu navegador que usa tu propia imagen de disco de <1>Frontiers</1>. La imagen se queda en tu computadora: se lee aquí y nunca se sube. Inicias sesión en la propia pantalla de Station del juego.",
  "classic.terms": "<1>Crea una cuenta</1> o <2>acepta los Términos del jugador para tu cuenta actual</2> antes de iniciar sesión. <3>Aviso de privacidad</3>",
- "classic.server": "<1>Slagbreath</1>, el servidor Live, está abierto. El servidor Sandbox Test (Heirloom) está cerrado por ahora. Los errores o las restauraciones todavía pueden borrar tu progreso.",
+ "classic.server": "<1>Slagbreath</1>, el servidor Live, está abierto. The Heirloom Test Server también está abierto, para pruebas. Los errores o las restauraciones todavía pueden borrar tu progreso.",
  "gfx.checking": "Comprobando los gráficos…",
  "gfx.recommended": "Navegador recomendado: uno basado en Chromium (Chrome, Edge, Brave, Opera, Chromium) con WebGPU.",
  "disc.label": "Imagen de disco (SLUS-20744, .iso)",
