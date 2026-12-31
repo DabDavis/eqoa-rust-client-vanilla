@@ -844,6 +844,105 @@ fn offline_mail_icon() {
     hudlayout::testing_reset();
 }
 
+/// The chess window: a table free, a player waiting, a game with a piece picked up, a
+/// pawn's promotion, a draw offered, a game over and the leaderboard, in both interfaces.
+#[test]
+#[ignore = "manual real-disc offline GPU, the chess window"]
+fn offline_chess() {
+    use crate::chess::tests::{bytes, FIRST};
+    use crate::pointer::key::{CIRCLE, CROSS, UP};
+    let (lib, source, out) = offline_assets();
+    crate::settings::testing::reset(false);
+    hudlayout::testing_reset();
+    let mut p = fixture_play();
+    p.session.conn = None;
+    let mut world = World::new(lib, &source, &mut p);
+    // a table as the server writes one (`protocol/opcodes_chess.go`)
+    let table = |phase: u8, you: u8, flags: u8, bet: u32, board: &[(usize, u8)], last: [u8; 2], made: u16, moves: &str, draw: u8, result: &str, legal: &[[u8; 3]]| {
+        let mut b = vec![1, 1, flags];
+        let text = |b: &mut Vec<u8>, s: &str| {
+            b.extend((s.len() as u32).to_le_bytes());
+            b.extend(s.as_bytes());
+        };
+        text(&mut b, "Chess Table One");
+        b.extend([phase, you]);
+        for n in [100_000, bet, 7] {
+            b.extend(n.to_le_bytes());
+        }
+        for (name, rating, moved, ms) in [("Shadowmender", 1412u16, if phase == 3 { 18i16 } else { 0 }, 431_000u32), ("Bramblefoot", 1388, if phase == 3 { -18 } else { 0 }, 52_000)] {
+            text(&mut b, name);
+            b.extend(rating.to_le_bytes());
+            b.extend(moved.to_le_bytes());
+            b.extend(ms.to_le_bytes());
+        }
+        b.extend([(made % 2) as u8, draw]);
+        let first = &bytes(FIRST)[68..];
+        let mut squares: [u8; 64] = first[..64].try_into().unwrap();
+        for (sq, q) in board {
+            squares[*sq] = *q;
+        }
+        b.extend(squares);
+        b.extend(last);
+        b.extend(made.to_le_bytes());
+        text(&mut b, moves);
+        text(&mut b, result);
+        b.push(legal.len() as u8);
+        b.extend(legal.iter().flatten());
+        b
+    };
+    let game = [(12, 0), (28, 1), (52, 0), (36, 7), (6, 0), (21, 2), (57, 0), (42, 8), (5, 0), (26, 3)];
+    let knight = [[21u8, 36, 0], [21, 38, 0], [21, 27, 0], [21, 23, 0], [21, 6, 0]];
+    let moves = "e4 e5 Nf3 Nc6 Bc4 Bc5 b4 Bxb4 c3 Ba5 d4 exd4";
+    for (pc, size) in [(false, (960, 720)), (true, (1280, 720)), (false, (640, 480))] {
+        crate::settings::set_ui_mode(pc).unwrap();
+        hudlayout::testing_reset();
+        p.mode = 0;
+        let tag = format!("chess-{}-{}", if pc { "pc" } else { "pad" }, size.0);
+        let mut shot = |p: &mut Play, name: &str| {
+            for _ in 0..4 { world.frame(p, size); }
+            crate::texpack::write_png(&out.join(format!("{tag}-{name}.png")), size.0, size.1, &world.pixels(p, size)).unwrap();
+        };
+        p.chess_data(&table(0, 0, 3, 0, &[], [255; 2], 0, "", 0, "", &[]));
+        shot(&mut p, "free");
+        assert!(p.chess_owns(), "{tag}: opened");
+        p.chess_data(&table(1, 0, 2, 25_000, &[], [255; 2], 0, "", 0, "", &[]));
+        shot(&mut p, "offer");
+        p.chess_data(&table(1, 3, 2, 25_000, &[], [255; 2], 0, "", 0, "", &[]));
+        shot(&mut p, "waiting");
+        p.chess_data(&table(2, 1, 2, 25_000, &game, [61, 34], 6, moves, 0, "", &knight));
+        for k in [UP, UP] { p.chess_key(k, true); }
+        shot(&mut p, "game");
+        let at = p.chess.wnd.square_at(21);
+        for k in p.chess_point(at) { p.chess_key(k, true); }
+        shot(&mut p, "picked");
+        p.chess_data(&table(2, 2, 6, 25_000, &game, [5, 26], 7, moves, 1, "", &[]));
+        shot(&mut p, "black-draw-offered");
+        p.chess_data(&table(2, 1, 2, 0, &[(52, 1), (60, 0)], [255; 2], 40, moves, 0, "", &[[52, 60, 5], [52, 60, 4], [52, 60, 3], [52, 60, 2]]));
+        for sq in [52, 60] {
+            let at = p.chess.wnd.square_at(sq);
+            for k in p.chess_point(at) { p.chess_key(k, true); }
+            shot(&mut p, "promotion");
+        }
+        p.chess_data(&table(3, 1, 2, 25_000, &game, [5, 26], 7, moves, 0, "Checkmate. Shadowmender wins 50,000 tunar.", &[]));
+        shot(&mut p, "over");
+        p.chess_key(CIRCLE, true);
+        let mut b = vec![1u8, 2, 5, 14];
+        for i in 0..14u16 {
+            let name = ["Shadowmender", "Bramblefoot", "Yulia", "Xandar"][i as usize % 4];
+            b.extend((name.len() as u32).to_le_bytes());
+            b.extend(name.as_bytes());
+            for n in [1500 - 17 * i, 20 - i, 3 + i, i % 4] { b.extend(n.to_le_bytes()); }
+        }
+        for n in [3u16, 1466, 18, 5, 2] { b.extend(n.to_le_bytes()); }
+        p.chess_data(&b);
+        shot(&mut p, "leaders");
+        p.chess_key(CROSS, true);
+        p.mode = 0;
+    }
+    crate::settings::testing::reset(false);
+    hudlayout::testing_reset();
+}
+
 /// The group finder's icon at the minimap's corner and its window, both pages, the
 /// seat picker, in both interfaces; a click on the icon opens the window and one
 /// beside it the map.

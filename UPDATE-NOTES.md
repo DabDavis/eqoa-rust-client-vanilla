@@ -5,6 +5,19 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-31 · Chess in Muniel's Tea Garden
+
+- **Play chess against another player.** On servers that have them, four chess tables stand in Muniel's Tea Garden in
+  Freeport. Talk to one to sit down, or to watch a game being played there.
+- Each player has 10 minutes for all their moves. If your clock runs out, you lose.
+- You can bet up to 100,000 tunar. Both players bet the same, and the winner gets it all. You always see the bet before
+  you agree to play, and you can play for no bet.
+- Everyone starts with a rating of 1200, which goes up and down as you win and lose. Finish 5 rated games to be on the
+  leaderboard, which you can open at any table.
+- You can chat during a game: Enter, `/`, T or R opens the chat line, or R3 on a controller.
+- Play with the mouse, touch, the keyboard or a controller. You can close the board during a game and come back to it by
+  talking to the table, but your clock keeps running.
+
 ## 2026-12-31 · The server list marks the test server
 
 - **The Heirloom Test Server is back**, and the server list shows **Test Server** in red.

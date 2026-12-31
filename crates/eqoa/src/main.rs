@@ -238,6 +238,7 @@ mod record;
 mod bestiary;
 mod memoryboard;
 mod groupfinder;
+mod chess;
 mod guildfinder;
 mod memoryform;
 mod alarm;

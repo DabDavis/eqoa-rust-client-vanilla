@@ -1040,6 +1040,8 @@ pub fn shot_with(
                             p.lfg_key(k, down);
                         } else if p.group_finder_owns() {
                             p.group_finder_key(k, down);
+                        } else if p.chess_owns() {
+                            p.chess_key(k, down);
                         } else if p.guild_list_owns() {
                             p.guild_list_key(k, down);
                         } else if p.bank_owns() {
@@ -6692,6 +6694,43 @@ impl App {
                 for k in crate::editbox::typed_keys(t) {
                     p.group_finder_key(k, true);
                 }
+            }
+            return;
+        }
+        // The chess window (`chessplay`): the group finder's keys, but that Enter, `/`, T
+        // and R open its chat line as in play, and Space is ✕ too; the line takes the
+        // keyboard. Held, an arrow goes on.
+        if let Some(p) = self.play.as_mut()
+            && p.typing.is_none()
+            && p.chess_owns()
+        {
+            let down = event.state == ElementState::Pressed;
+            if p.chess_typing() {
+                if let Some(k) = group_finder_key_of(&event.logical_key, true) {
+                    p.chess_key(k, down);
+                } else if down && let Some(t) = &event.text {
+                    for k in crate::editbox::typed_keys(t) {
+                        p.chess_key(k, true);
+                    }
+                }
+                return;
+            }
+            if let Some(begun) = window_chat_key(&event.logical_key, !p.reply_name.is_empty()) {
+                if down && !event.repeat {
+                    p.chess_chat(begun);
+                }
+                return;
+            }
+            if matches!(event.logical_key, Key::Named(NamedKey::Space)) {
+                if !event.repeat {
+                    p.chess_key(crate::pointer::key::CROSS, down);
+                }
+                return;
+            }
+            if let Some(k) = group_finder_key_of(&event.logical_key, false)
+                && (!event.repeat || (crate::startmenu::keys::LEFT..=crate::startmenu::keys::DOWN).contains(&k))
+            {
+                p.chess_key(k, down);
             }
             return;
         }
