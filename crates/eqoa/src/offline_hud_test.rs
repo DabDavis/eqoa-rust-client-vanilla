@@ -551,3 +551,30 @@ fn offline_quest_journal_png() {
     let path = output.join("offline-quest-journal.png");
     crate::viewer::shot_with(&mut lib, &src, None, Some(script), (960, 540), path.to_str().unwrap(), Some(p)).expect("journal capture");
 }
+
+/// Support's form as F3 opens it, its AI notice under Submit.
+#[test]
+#[ignore = "manual offline GPU fixture: requires local disc and output directory"]
+fn offline_support_form_png() {
+    let (lib, source, out) = offline_assets();
+    let mut p = fixture_play();
+    p.session.conn = None;
+    p.session.bug_reports = true;
+    let mut world = resized_hud_test::World::new(lib, &source, &mut p);
+    let size = (1280, 960);
+    for (name, reports) in [("support-form", true), ("support-form-other-server", false)] {
+        p.mode = 0;
+        p.session.bug_reports = true;
+        assert!(p.open_bug_report());
+        p.session.bug_reports = reports;
+        for _ in 0..20 {
+            world.frame(&mut p, size);
+        }
+        // the lists never come here: the form alone, not the wait's window
+        p.support.cs.state = 0;
+        for _ in 0..20 {
+            world.frame(&mut p, size);
+        }
+        crate::texpack::write_png(&out.join(format!("{name}.png")), size.0, size.1, &world.pixels(&mut p, size)).unwrap();
+    }
+}

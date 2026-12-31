@@ -425,6 +425,11 @@ pub const FEATURE_REQUEST: i32 = 100;
 /// `SetMaxLength(512)`): 511 characters and the end.
 pub const TEXT_DISC: usize = 512;
 
+/// Said on the form of a server that takes bug reports (`Request::ai_note`),
+/// under Submit: its tickets may be read by AI first (the user, 2026-12-31).
+/// Not the game's.
+pub const AI_NOTE: &str = "Tickets may be read by AI first.";
+
 /// `VIWndCSRequest`: Category, Subcategory, the text and Submit, each picked
 /// from the client's lists (the hidden ones left out); a reply starts on the
 /// text and keeps the message's category.
@@ -448,6 +453,8 @@ pub struct Request {
     /// where the server says it takes more (`Session::petition_text`, set
     /// by `support`). Not the game's past 512.
     pub most: usize,
+    /// [`AI_NOTE`] shown (`Session::bug_reports`, set by `support`).
+    pub ai_note: bool,
     /// The category to start on once the lists are in (`preset`), not the
     /// game's: F3's Bug Report.
     preset: Option<i32>,
@@ -497,6 +504,7 @@ impl Request {
             subcategory_id: 0,
             reply_to: -1,
             most: TEXT_DISC,
+            ai_note: false,
             preset: None,
             preset_sub: None,
             cat_ids: Vec::new(),
@@ -934,6 +942,9 @@ impl Request {
         self.window.text(vui, r, &wide(&format!("{}:", word(vui, 522))), 40, 5, c(self.sel == 2), 0);
         lang::plain(|| self.window.text_box(vui, r, &self.text, 140, 5, w - 180, 5, c(false), 6));
         self.window.text(vui, r, &wide(&word(vui, 218)), 40, 11, c(self.sel == 3), 0);
+        if self.ai_note {
+            self.window.text(vui, r, &wide(AI_NOTE), 40, 12, c(false), 0);
+        }
         let picking = self.picking || self.picking_sub;
         let legend = if picking { format!("|-|x{}   |-|t{}", word(vui, 212), word(vui, 161)) } else { format!("|x{}   |t{}", word(vui, 212), word(vui, 161)) };
         self.window.text(vui, r, &wide(&legend), 40, 13, c(false), 0);

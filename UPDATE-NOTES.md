@@ -5,6 +5,10 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-31 · Support says AI may read tickets first
+
+- **The Support form (F3, /bug, /feature and replies) now says that tickets may be read by AI first.**
+
 ## 2026-12-31 · Craps: the dice are seen on the table
 
 - **At a craps table you now see the throw.** The dice leave the shooter's hand, bounce off the far wall and come to rest
