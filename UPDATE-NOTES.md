@@ -5,6 +5,12 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-31 · Chess: small fixes
+
+- Your clock no longer reads short after the board was hidden. The server's time was always right.
+- If you were only watching, "Wait for a player" no longer starts at the last game's bet.
+- A chat line you are typing stays when your game begins, and you are told it's your move when another window is open.
+
 ## 2026-12-31 · Craps: the dice are seen on the table
 
 - **At a craps table you now see the throw.** The dice leave the shooter's hand, bounce off the far wall and come to rest

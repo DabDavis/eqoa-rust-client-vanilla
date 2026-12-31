@@ -362,13 +362,14 @@ pub fn amount(n: u32) -> String {
 }
 
 impl ChessWnd {
-    pub fn open(&mut self, vui: &Vui, r: &dyn Raster) {
+    /// Opened, or, `up` already, turned to what its table begins: a line half typed stays.
+    pub fn open(&mut self, vui: &Vui, r: &dyn Raster, up: bool) {
         // high, so that the chat box shows under it
         self.window.init(vui, r, [320, 196], 620, ROWS, 0);
         self.window.open(true);
         (self.board_of, self.held, self.promo, self.sure) = (None, None, None, None);
         self.clicked.clear();
-        self.chatting = false;
+        self.chatting &= up;
         self.panel = Some(0);
         if self.table.phase == Phase::Playing && self.table.side.is_some() {
             self.at_board();
@@ -381,11 +382,19 @@ impl ChessWnd {
         self.cursor = if self.table.side == Some(1) { 52 } else { 12 };
     }
 
+    /// When the table last taken came, by the clock the window is drawn by.
+    pub fn came(&mut self, at: i64) {
+        if self.turned == Some(self.told) {
+            self.turned = Some(at);
+        }
+        self.told = at;
+    }
+
     /// The table as the server has it now. What it makes a sound of (`sound::Cue::Ui`).
     pub fn take(&mut self, t: Table, now: i64) -> Option<i32> {
         let buttons = self.buttons();
         let was = std::mem::replace(&mut self.table, t);
-        if was.name == self.table.name && (buttons != self.buttons() || was.offer != self.table.offer) {
+        if !was.name.is_empty() && (was.name != self.table.name || buttons != self.buttons() || was.offer != self.table.offer) {
             self.turned = Some(now);
         }
         let t = &self.table;
@@ -398,7 +407,8 @@ impl ChessWnd {
         if was.phase != t.phase || was.name != t.name {
             (self.sure, self.panel) = (None, Some(0));
             if t.phase == Phase::Over {
-                self.bet = BETS.iter().rposition(|b| *b <= t.bet).unwrap_or(0); // the same again
+                // the same again, for one who played: a watcher picks its own
+                self.bet = t.side.and_then(|_| BETS.iter().rposition(|b| *b <= t.bet)).unwrap_or(0);
             }
             if begun && t.side.is_some() {
                 self.at_board();
@@ -1173,7 +1183,7 @@ pub(crate) mod tests {
     fn wnd(t: Table) -> ChessWnd {
         let mut w = ChessWnd::default();
         w.take(t, 0);
-        w.open(&vui(), &NullRaster);
+        w.open(&vui(), &NullRaster, false);
         w.draw(&vui(), &mut NullRaster, &mut Vec::new());
         w
     }
@@ -1433,6 +1443,42 @@ pub(crate) mod tests {
         assert_eq!((up, w.chatting()), (Some(ChessUp::Chat("/tell Bob gg".into())), false));
         w.begin_chat("", 0);
         assert_eq!((w.chat_key(&v, &mut r, 27, true, &mut Vec::new()), w.chatting()), (None, false));
+    }
+
+    /// The clocks run from when the table came, not from the last frame drawn before it.
+    #[test]
+    fn the_clocks_run_from_when_it_came() {
+        let mut w = ChessWnd::default();
+        w.take(first(), 1_000); // the last frame drawn, a minute ago
+        w.came(60_000);
+        assert_eq!(w.left(0, 61_000), 599_000);
+    }
+
+    /// One who watched is not offered the players' bet; one who played is.
+    #[test]
+    fn a_watcher_picks_its_own_bet() {
+        for (side, bet) in [(None, 0), (Some(0), 25_000)] {
+            let mut w = wnd(Table { side, bet: 25_000, legal: Vec::new(), ..first() });
+            w.take(Table { phase: Phase::Over, side, bet: 25_000, legal: Vec::new(), ..first() }, 0);
+            assert_eq!(BETS[w.bet], bet);
+        }
+    }
+
+    /// A game that begins as a line is typed leaves the line; another table's buttons
+    /// wait as one's own do.
+    #[test]
+    fn a_line_stays_as_a_game_begins() {
+        let mut w = wnd(Table { phase: Phase::Waiting, legal: Vec::new(), ..first() });
+        w.begin_chat("he", 0);
+        w.take(first(), 0);
+        w.open(&vui(), &NullRaster, true);
+        assert!(w.chatting());
+        w.open(&vui(), &NullRaster, false);
+        assert!(!w.chatting());
+        w.take(Table { name: "Chess Table Two".into(), phase: Phase::Waiting, side: None, offer: 3, legal: Vec::new(), ..first() }, 5_000);
+        w.panel = Some(0);
+        assert_eq!(w.key(key::CROSS, 5_100, &mut Vec::new()), None);
+        assert_eq!(w.key(key::CROSS, 5_000 + SETTLE_MS, &mut Vec::new()), Some(ChessUp::Play(3)));
     }
 
     /// Every piece is drawn, White's light and Black's dark, inside its cell.

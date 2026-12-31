@@ -1127,6 +1127,10 @@ or a browser (each described where it lives below):
   groups looking for players (by level, lowest or highest first), the players looking for a group, and the player's own group's listing (three seats, each a
   role or any classes, the levels, a note). Auto join (on until turned off), on for both a group and a player, joins them unasked. The server keeps the lists and holds the note to its strictest word filter. A
   server that never offers it shows neither the icon nor the entry.
+- **Chess** (jibrish, 2026-12-31; `chess.rs`, `chessplay.rs`), on a server that offers it (go-eqoa-server's 0x7EE4/0x7EE5):
+  talking to a chess table opens its board: two players, 10 minutes a side, a bet each or none, ratings and a leaderboard;
+  anyone else watches. The server sends the legal moves and keeps the clocks and the bets; the client draws and asks. The
+  keys that open the chat line in play open one over the board. A server without tables shows none of it.
 - **A guild list to apply from** (a player's request, ticket 7153; `guildfinder.rs`,
   `guildfinderplay.rs`), on a server that offers it (go-eqoa-server's 0x7E7C): Community > Guild >
   Guild List, or `/guilds`, shows the guilds taking applications, with their members, how many are
