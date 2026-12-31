@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = ["crates/*", "tools/webicons"]
+exclude = ["vendor"]
 
 [workspace.package]
 version = "0.1.0"
@@ -31,3 +32,9 @@ web-time = "1.1"
 # test builds too.
 [profile.dev.package.dnas]
 opt-level = 3
+
+[patch.crates-io]
+# wgpu-hal 30.0.1 as published plus one fix, wgpu's own (gfx-rs/wgpu #10985):
+# old Intel Vulkan drivers crashed at device creation, so the game closed at
+# start. Back to crates.io when a release carries it (30.0.3, or 31).
+wgpu-hal = { path = "vendor/wgpu-hal" }
