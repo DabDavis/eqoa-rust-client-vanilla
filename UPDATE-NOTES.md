@@ -5,6 +5,10 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-31 · The server list marks the test server
+
+- **The Heirloom Test Server is back**, and the server list shows **Test Server** in red.
+
 ## 2026-12-30 · Touch controls: upright and sideways each keep their own layout
 
 - **Fixed: touch controls you had moved with the phone upright were squashed together when you turned it sideways**, the
