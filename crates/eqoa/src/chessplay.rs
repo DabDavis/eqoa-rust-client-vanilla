@@ -21,8 +21,11 @@ pub struct Chess {
     keys: Vec<(i32, bool)>,
     /// a chat line to open, begun so
     chat: Option<String>,
-    /// `Vui::time` as the HUD last drew: the clocks run from when a table was told
+    /// `Vui::time` as the HUD last drew
     now: i64,
+    /// when the last table came: the HUD may not have drawn for long (Hide UI, a loading
+    /// screen), and the clocks run from then
+    came: Option<web_time::Instant>,
 }
 
 impl Play {
@@ -72,10 +75,12 @@ impl Play {
         let c = &mut self.chess;
         let (turn, part) = (c.wnd.my_turn(), c.wnd.taking_part());
         let cue = c.wnd.take(*t, c.now);
+        c.came = Some(web_time::Instant::now());
         c.at = true;
         c.open |= open;
         let mut line = None;
-        if self.mode != MODE && !c.open {
+        // one about to open says it itself; under another window it can not yet
+        if self.mode != MODE && !(c.open && self.mode == 0) {
             if !turn && c.wnd.my_turn() {
                 line = Some(lang::text("Chess: it's your move.").into_owned());
             } else if part && !c.wnd.table.result.is_empty() {
@@ -95,10 +100,13 @@ impl Play {
     pub(super) fn run_chess(&mut self, vui: &vi::ui::Vui, r: &mut dyn vi::ui::Raster) {
         let c = &mut self.chess;
         c.now = vui.time;
+        if let Some(at) = c.came.take() {
+            c.wnd.came(vui.time - at.elapsed().as_millis() as i64);
+        }
         if c.open && (self.mode == 0 || self.mode == MODE) {
             c.open = false;
             c.keys.clear();
-            c.wnd.open(vui, r);
+            c.wnd.open(vui, r, self.mode == MODE);
             self.mode = MODE;
         }
         // an invitation's box comes up over play alone: a board with no game of the
