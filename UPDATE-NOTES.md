@@ -5,6 +5,10 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2026-12-31 · Auto-cast keeps the shaman's forms as buffs
+
+- **Auto-cast no longer takes Roaring Mask, Bear Form, Form of the Mauler or Ursus Guise for a pet summon.** A slot it had changed to a pet slot becomes a buff again by itself.
+
 ## 2026-12-31 · Support says AI may read tickets first
 
 - **The Support form (F3, /bug, /feature and replies) now says that tickets may be read by AI first.**

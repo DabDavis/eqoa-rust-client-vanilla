@@ -581,8 +581,11 @@ pub fn names_a_change(a: &Ability) -> bool {
     // "raises"/"lowers" too (Heirloom 5018: the shaman's Deftness, "Raises the
     // target's AGI and DEX by 25 for 30 minutes", cast as a pet came, was made
     // a pet slot and never put back)
-    // "increasing" too (Minor Shielding, Woodskin)
-    has(&a.desc.to_lowercase(), &["increas", "decrease", "raise", "lower", "proc", "regenerat", "absorb", "shield", "per tic", "over time"])
+    // "increasing" too (Minor Shielding, Woodskin), and "raising": the
+    // shaman's forms ("Changes your appearance, raising your STR by 200 and
+    // maximum HP by 650"), Roaring Mask made a pet slot by a pet that changed
+    // as it was cast
+    has(&a.desc.to_lowercase(), &["increas", "decreas", "raise", "raising", "lower", "proc", "regenerat", "absorb", "shield", "per tic", "over time"])
 }
 
 /// A buff's length as its description gives it ("Pet, Increase STR & DEX by
@@ -2395,6 +2398,26 @@ mod tests {
     #[test]
     fn a_self_buff_is_never_made_a_pet_slot() {
         let list = book(&[ab(7, 0, "Ebonweave", "Self, Increase AC by 320", 0)]);
+        let mut c = auto(&[(7, Kind::Buff)]);
+        let mut now = calm(10_000);
+        now.has_pet = true;
+        now.pet = Some(0x400);
+        assert!(c.choose(&list, &now).is_some());
+        now.ms += 3000;
+        now.pet = Some(0x401);
+        c.choose(&list, &now);
+        assert_eq!(c.on[&7], Kind::Buff, "another pet came, yet its words name a buff");
+        let mut c = auto(&[(7, Kind::Pet)]);
+        c.choose(&list, &now);
+        assert_eq!(c.on[&7], Kind::Buff, "a pet slot made of it before is a buff again");
+    }
+
+    /// The shaman's forms say "raising your STR": buffs, never pet slots, and
+    /// one already kept as a pet slot is a buff again.
+    #[test]
+    fn a_form_raising_a_stat_is_never_a_pet_slot() {
+        let list = book(&[ab(7, 0, "Roaring Mask", "Changes your appearance, raising your STR by 200 and maximum HP by 650 for 30 minutes. Heals you 650 HP.", 0)]);
+        assert_eq!(guess(&list[&7]), Some(Kind::Buff));
         let mut c = auto(&[(7, Kind::Buff)]);
         let mut now = calm(10_000);
         now.has_pet = true;
