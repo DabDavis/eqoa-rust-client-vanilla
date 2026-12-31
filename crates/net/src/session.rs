@@ -1337,6 +1337,12 @@ pub const OP_DECOR_LIGHTS: u16 = 0x7E82;
 pub const OP_PARTY: u16 = 0x7EE1;
 /// The show, a firework near, or the player's champagne (`crate::party::read`).
 pub const OP_PARTY_DATA: u16 = 0x7EE2;
+/// go-eqoa-server's own: the craps tables' dice (`crate::craps`), both ways, a u8:
+/// the server's offer, the newest layout of [`OP_CRAPS_DATA`] it sends, and this
+/// client's answer, the layout it reads.
+pub const OP_CRAPS: u16 = 0x7EE6;
+/// The tables, or a roll at one near (`crate::craps::read`).
+pub const OP_CRAPS_DATA: u16 = 0x7EE7;
 /// go-eqoa-server's own: a pet's dyes, two colours on two areas of its body
 /// (the server owner, 2026-11-16; its Pet Groomers put them on: `crate::petdye`).
 /// The offer, server to client once the player is in the world: a u8, the
@@ -2049,6 +2055,9 @@ pub struct Session {
     /// What the New Year's show last said ([`OP_PARTY_DATA`]), until the game
     /// takes it (`newyear`).
     pub party: Vec<crate::party::Party>,
+    /// The craps tables and the rolls last told ([`OP_CRAPS_DATA`]), until the
+    /// game takes them (`craps`).
+    pub craps: Vec<crate::craps::Craps>,
     /// The dyed pets the server last sent ([`OP_PET_DYES`], by the id this
     /// client knows each by), until the game takes them (`petdye`): the empty
     /// set at its offer and at a new connection, this client holding none
@@ -2443,6 +2452,7 @@ impl Session {
             npc_tints_layout: 1,
             decor: None,
             party: Vec::new(),
+            craps: Vec::new(),
             pet_dyes: None,
             dye_picker: false,
             dye_picker_version: 0,
@@ -3643,6 +3653,7 @@ impl Session {
                 // and the decorations (offered again)
                 self.decor = Some(Default::default());
                 self.party = vec![crate::party::Party::Show(None)];
+                self.craps = vec![crate::craps::Craps::Tables(Vec::new())];
                 // and the pets' dyes (the next world entry offers them)
                 self.pet_dyes = Some(Vec::new());
                 // the mercs and the group search's standing (offered again)
@@ -4104,6 +4115,20 @@ impl Session {
                     self.send(&w.data);
                 }
             }
+            // the craps tables' dice offered: taken (`craps`)
+            OP_CRAPS => {
+                let layout = r.u8().min(crate::craps::LAYOUT);
+                if !r.error && layout > 0 {
+                    let mut w = Writer::op(OP_CRAPS);
+                    w.u8(layout);
+                    self.send(&w.data);
+                }
+            }
+            OP_CRAPS_DATA => match crate::craps::read(&m.data[2.min(m.data.len())..]) {
+                Some(c) if self.craps.len() < 64 => self.craps.push(c),
+                Some(_) => {}
+                None => debug_line(&format!("[net] craps: {} bytes not read", m.data.len())),
+            },
             OP_PARTY_DATA => match crate::party::read(&m.data[2.min(m.data.len())..]) {
                 Some(p) => self.party.push(p),
                 None => debug_line(&format!("[net] party: {} bytes not read", m.data.len())),
