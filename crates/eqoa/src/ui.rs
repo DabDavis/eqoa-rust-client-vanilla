@@ -389,6 +389,11 @@ impl UiAssets {
         self.white = Some(ui.add_texture(device, queue, 1, 1, &[255; 4]));
     }
 
+    /// A picture of the client's own (width, height, RGBA) as surface `id`.
+    pub fn add_own(&mut self, ui: &mut Ui, device: &wgpu::Device, queue: &wgpu::Queue, id: u32, (w, h, rgba): (u32, u32, Vec<u8>)) {
+        self.surfaces.insert(id, ui.add_texture(device, queue, w, h, &rgba));
+    }
+
     /// The layer texture of a surface DictID (`m_dict->Find`).
     pub fn surface(&self, id: u32) -> Option<usize> {
         self.surfaces.get(&id).copied()

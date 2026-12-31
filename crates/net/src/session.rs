@@ -527,6 +527,14 @@ pub const OP_GROUP_FINDER: u16 = 0x7EDA;
 /// Its lists and asks, both ways, a u8 first saying which
 /// (`groupfinder::Finder::recv`, `groupfinder::FinderUp::ask`).
 pub const OP_GROUP_FINDER_DATA: u16 = 0x7EDB;
+/// go-eqoa-server's own, no retail message either: the chess tables (`chess`), a u32
+/// after the opcode. The server offers them (1) once the player is in the world; this
+/// client answers 1 at once and opens the board as the player talks to a table. A PS2
+/// ignores the offer.
+pub const OP_CHESS: u16 = 0x7EE4;
+/// How a table stands and what is asked of it, both ways, a u8 first saying which
+/// (`chess::recv`, `chess::ChessUp::ask`).
+pub const OP_CHESS_DATA: u16 = 0x7EE5;
 /// go-eqoa-server's own, no retail message either: the character's bestiary, the
 /// creatures it met by zone (`bestiary`), a u32 after the opcode, both ways. The
 /// server offers it (1) once the player is in the world, where its quality-of-life
@@ -3876,6 +3884,12 @@ impl Session {
                 if r.u32() != 0 && !r.error {
                     self.group_finder = true;
                     self.send_op_int(OP_GROUP_FINDER, 1);
+                }
+            }
+            // the chess tables offered: taken (`chess`)
+            OP_CHESS => {
+                if r.u32() != 0 && !r.error {
+                    self.send_op_int(OP_CHESS, 1);
                 }
             }
             // the bestiary offered: taken (`bestiary`, Character > Bestiary)
