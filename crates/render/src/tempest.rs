@@ -310,7 +310,8 @@ pub struct Tempest {
     pub programs: bool,
     storm: Option<Storm>,
     shelter: Vec<f32>,
-    shelter_new: Cell<bool>,
+    /// the cells that differ from the GPU's: from and to, x and z
+    shelter_new: Cell<Option<[usize; 4]>>,
     /// a map was given since this was made (a new device's begins with none)
     sheltered: bool,
     /// frames since the last storm
@@ -373,7 +374,7 @@ struct Targets {
 
 impl Tempest {
     pub(crate) fn new(format: wgpu::TextureFormat) -> Self {
-        Tempest { format, programs: false, storm: None, shelter: vec![SHELTER_UNKNOWN; SHELTER_CELLS * SHELTER_CELLS], shelter_new: Cell::new(true), sheltered: false, idle: 0, gone: Default::default(), gpu: None, mask: None, armed: Cell::new(false), frame: Cell::new(None) }
+        Tempest { format, programs: false, storm: None, shelter: vec![SHELTER_UNKNOWN; SHELTER_CELLS * SHELTER_CELLS], shelter_new: Cell::new(Some(ALL_CELLS)), sheltered: false, idle: 0, gone: Default::default(), gpu: None, mask: None, armed: Cell::new(false), frame: Cell::new(None) }
     }
 
     /// The storm from this frame on; `None` (the option off, or no weather)
@@ -426,8 +427,9 @@ impl Tempest {
     /// the height of the highest thing there.
     pub fn set_shelter(&mut self, cells: &[f32]) {
         if cells.len() == self.shelter.len() {
+            let new = [changed(&self.shelter, cells), self.shelter_new.get()].into_iter().flatten();
+            self.shelter_new.set(new.reduce(|a, b| [a[0].min(b[0]), a[1].max(b[1]), a[2].min(b[2]), a[3].max(b[3])]));
             self.shelter.copy_from_slice(cells);
-            self.shelter_new.set(true);
             self.sheltered = true;
         }
     }
@@ -506,7 +508,7 @@ impl Tempest {
         }
         let format = self.format;
         let g = self.gpu.get_or_insert_with(|| {
-            self.shelter_new.set(true);
+            self.shelter_new.set(Some(ALL_CELLS));
             Gpu::new(device, queue, format)
         });
         let small = small(size, self.storm.as_ref().is_some_and(|s| s.ultra));
@@ -523,7 +525,7 @@ impl Tempest {
         let format = self.format;
         if self.gpu.is_none() {
             self.gpu = Some(Gpu::new(device, queue, format));
-            self.shelter_new.set(true);
+            self.shelter_new.set(Some(ALL_CELLS));
         }
     }
 
@@ -591,12 +593,14 @@ impl Tempest {
             Some(x) if x.rt.is_none() && g.maps.is_some() => Light::Maps,
             _ => Light::Plain,
         };
-        if self.shelter_new.replace(false) {
+        if let Some(new) = self.shelter_new.take() {
+            let [x, x_end, z, z_end] = texels_of(new);
+            let (wide, high) = ((x_end - x + 1) as u32, (z_end - z + 1) as u32);
             queue.write_texture(
-                g.shelter.as_image_copy(),
-                bytemuck::cast_slice(&fours(&self.shelter)),
-                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(SHELTER_CELLS as u32 * 16), rows_per_image: Some(SHELTER_CELLS as u32) },
-                wgpu::Extent3d { width: SHELTER_CELLS as u32, height: SHELTER_CELLS as u32, depth_or_array_layers: 1 },
+                wgpu::TexelCopyTextureInfo { origin: wgpu::Origin3d { x: x as u32, y: z as u32, z: 0 }, ..g.shelter.as_image_copy() },
+                bytemuck::cast_slice(&fours(&self.shelter, [x, x_end, z, z_end])),
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(wide * 16), rows_per_image: Some(high) },
+                wgpu::Extent3d { width: wide, height: high, depth_or_array_layers: 1 },
             );
         }
         self.gone.borrow_mut().step(time, s.wind);
@@ -1090,14 +1094,33 @@ fn grain() -> Vec<u8> {
 
 /// The shelter map as the shader reads it: each cell's height with those of
 /// the next along x, along z and along both, so one read gives the four.
-fn fours(cells: &[f32]) -> Vec<[f32; 4]> {
+fn fours(cells: &[f32], [x0, x1, z0, z1]: [usize; 4]) -> Vec<[f32; 4]> {
     let at = |x: usize, z: usize| cells[z % SHELTER_CELLS * SHELTER_CELLS + x % SHELTER_CELLS];
-    (0..SHELTER_CELLS * SHELTER_CELLS)
-        .map(|i| {
-            let (x, z) = (i % SHELTER_CELLS, i / SHELTER_CELLS);
-            [at(x, z), at(x + 1, z), at(x, z + 1), at(x + 1, z + 1)]
-        })
-        .collect()
+    (z0..=z1).flat_map(|z| (x0..=x1).map(move |x| [at(x, z), at(x + 1, z), at(x, z + 1), at(x + 1, z + 1)])).collect()
+}
+
+/// All of the map, as `Tempest::shelter_new` has it.
+const ALL_CELLS: [usize; 4] = [0, SHELTER_CELLS - 1, 0, SHELTER_CELLS - 1];
+
+/// The cells of `new` that are others than in `old`: from and to, x and z.
+fn changed(old: &[f32], new: &[f32]) -> Option<[usize; 4]> {
+    let mut all: Option<[usize; 4]> = None;
+    for (z, (a, b)) in old.chunks_exact(SHELTER_CELLS).zip(new.chunks_exact(SHELTER_CELLS)).enumerate() {
+        let differs = |x: &usize| a[*x].to_bits() != b[*x].to_bits();
+        let Some(first) = (0..SHELTER_CELLS).find(differs) else { continue };
+        let last = (0..SHELTER_CELLS).rfind(differs).unwrap_or(first);
+        let [x0, x1, z0, _] = all.unwrap_or([first, last, z, z]);
+        all = Some([x0.min(first), x1.max(last), z0, z]);
+    }
+    all
+}
+
+/// The texels those cells are in (`fours`): theirs, and the ones before, which
+/// for the first is the last.
+fn texels_of([x0, x1, z0, z1]: [usize; 4]) -> [usize; 4] {
+    let back = |from: usize, to: usize| if from == 0 { (0, SHELTER_CELLS - 1) } else { (from - 1, to) };
+    let ((x0, x1), (z0, z1)) = (back(x0, x1), back(z0, z1));
+    [x0, x1, z0, z1]
 }
 
 #[cfg(test)]
@@ -1203,11 +1226,49 @@ mod tests {
             assert_eq!(g[(z * GRAIN + x) * 2 + 1], g[((z + 91) % GRAIN * GRAIN + (x + 37) % GRAIN) * 2], "the next seed's at {x} {z}");
         }
         let cells: Vec<f32> = (0..SHELTER_CELLS * SHELTER_CELLS).map(|i| i as f32).collect();
-        let four = fours(&cells);
+        let four = fours(&cells, ALL_CELLS);
         let n = SHELTER_CELLS as f32;
         assert_eq!(four[0], [0.0, 1.0, n, n + 1.0]);
         assert_eq!(four[SHELTER_CELLS - 1], [n - 1.0, 0.0, 2.0 * n - 1.0, n], "round the edge");
         assert_eq!(four[SHELTER_CELLS * SHELTER_CELLS - 1], [n * n - 1.0, n * (n - 1.0), n - 1.0, 0.0], "and the corner");
+    }
+
+    /// What of the shelter map is sent leaves the GPU's as all of it would,
+    /// whichever cells are new, the edges' and several maps' at once too; and
+    /// one cell is not all of it. The control: the same map, nothing to send.
+    #[test]
+    fn only_the_new_of_the_shelter_is_sent() {
+        let n = SHELTER_CELLS;
+        let mut t = Tempest::new(crate::TARGET_FORMAT);
+        let mut cells = t.shelter.clone();
+        let mut gpu = vec![[0.0f32; 4]; n * n];
+        let mut send = |t: &Tempest| {
+            let Some(new) = t.shelter_new.take() else { return 0 };
+            let [x0, x1, z0, z1] = texels_of(new);
+            let sent = fours(&t.shelter, [x0, x1, z0, z1]);
+            assert_eq!(sent.len(), (x1 - x0 + 1) * (z1 - z0 + 1));
+            for (i, s) in sent.iter().enumerate() {
+                gpu[(z0 + i / (x1 - x0 + 1)) * n + x0 + i % (x1 - x0 + 1)] = *s;
+            }
+            assert_eq!(gpu, fours(&t.shelter, ALL_CELLS));
+            sent.len()
+        };
+        assert_eq!(send(&t), n * n, "the first, all of it");
+        t.set_shelter(&cells);
+        assert_eq!(send(&t), 0, "the control: nothing new");
+        cells[40 * n + 30] = 5.0;
+        t.set_shelter(&cells);
+        assert_eq!(send(&t), 4, "one cell is in four texels");
+        let mut v = 1.0;
+        for at in [vec![0], vec![n - 1], vec![n * n - 1], vec![n * (n - 1)], vec![7, 9 * n + 50], vec![20 * n, 21 * n - 1]] {
+            for k in at {
+                v += 1.0;
+                cells[k] = v;
+                // (given twice before it is sent)
+                t.set_shelter(&cells);
+            }
+            assert!(send(&t) > 0);
+        }
     }
 
     /// A lamp is left out only where none of its light comes into the frame.
