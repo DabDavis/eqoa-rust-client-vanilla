@@ -5,6 +5,10 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2027-01-01 · Invite from the buddy list
+
+- **The buddy list's menu has Invite**: pick a buddy and choose **Invite** to ask them into your group from anywhere, as typing `/invite name` does.
+
 ## 2027-01-01 · Link a quest into chat
 
 - **You can put a quest from your Quest Journal into the chat line as a link**, as you can an item: **Shift+click** it, or press **○** on a pad. Clicking the link shows the quest's name, its level, who gave it and what it says to do.

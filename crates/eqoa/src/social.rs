@@ -557,6 +557,10 @@ pub fn order(sort: Sort, buddies: &Buddies, word: &dyn Fn(i32) -> String) -> Vec
     v.into_iter().map(|b| b.id).collect()
 }
 
+/// Not the game's: the buddy menu's Invite (`startmenu::buddy_invite`), the
+/// buddy asked into the group by name.
+pub const MSG_BUDDY_INVITE: u32 = 0x0B05_0004;
+
 /// What the buddy list asks of the game.
 #[derive(Clone, Debug, PartialEq)]
 pub enum BuddyUp {
@@ -566,6 +570,8 @@ pub enum BuddyUp {
     Tell(String),
     /// Mail: the gram window (not ported)
     Mail(String),
+    /// Not the game's: `/invite name`, which the server takes from anywhere
+    Invite(String),
     /// the box's yes to Remove: `RequestBuddy` for the buddy of this id
     Remove(i32),
     /// the request's box: yes (`AnswerBuddyRequest`), no or timed out
@@ -713,6 +719,7 @@ impl BuddyList {
                     match msg {
                         0x0B05_0001 => return Some(BuddyUp::Tell(name)),
                         0x0B05_0002 => return Some(BuddyUp::Mail(name)),
+                        MSG_BUDDY_INVITE => return Some(BuddyUp::Invite(name)),
                         0x0B05_0003 => {
                             self.removing = shown.id;
                             self.mbox.prompt(&wide(&words(518)), 1, 1, 0, now);
@@ -1122,6 +1129,30 @@ mod tests {
         assert_eq!(l.answered(BoxAnswer::Yes(1, 0)), Some(BuddyUp::Remove(8)));
         assert_eq!(b.remove_id(8), Some(vec![0x69, 0x03, 16]));
         assert_eq!(b.remove_id(99), None, "not on the list: nothing sent");
+    }
+
+    /// Invite goes in before Remove and asks for the buddy by name.
+    #[test]
+    fn the_buddy_menu_invites() {
+        use crate::pointer::testing::{NullRaster, vui};
+        let vui = vui();
+        let mut r = NullRaster;
+        let (mut menus, m) = one_menu();
+        crate::startmenu::buddy_invite(&mut menus, m);
+        crate::startmenu::buddy_invite(&mut menus, m); // once only
+        let msgs: Vec<u32> = menus.list[m].entries.iter().map(|e| e.msg).collect();
+        assert_eq!(msgs, [0x0B05_0001, 0x0B05_0002, MSG_BUDDY_INVITE, 0x0B05_0003]);
+        let mut b = Buddies::default();
+        b.recv(0x03D5, &buddy(8, "Cal", true, "W"));
+        let words = |_: i32| String::new();
+        let mut cues = Vec::new();
+        let mut l = BuddyList::new(m);
+        l.open(&vui, &r);
+        l.draw(&vui, &mut r, &menus, &b, 0, &mut cues);
+        l.key(&menus, &b, &words, 134, true, 0, &mut cues);
+        l.draw(&vui, &mut r, &menus, &b, 0, &mut cues);
+        l.menu.list.sel = 2;
+        assert_eq!(l.key(&menus, &b, &words, 134, true, 0, &mut cues), Some(BuddyUp::Invite("Cal".into())));
     }
 
     /// The ignore list: twelve names a page; a name selected, then its menu

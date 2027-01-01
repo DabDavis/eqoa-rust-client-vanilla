@@ -1049,6 +1049,18 @@ fn chat_modes_lfg(menus: &mut Menus) {
     }
 }
 
+/// Not the game's (petition 8926): an Invite row (word 86) in the buddy
+/// list's menu, before Remove, so Message and Mail stay where they were.
+pub(crate) fn buddy_invite(menus: &mut Menus, k: usize) {
+    use crate::client_image::MenuEntry;
+    let msg = crate::social::MSG_BUDDY_INVITE;
+    let entries = &mut menus.list[k].entries;
+    if entries.iter().all(|e| e.msg != msg) {
+        let at = entries.iter().position(|e| e.msg == 0x0B05_0003).unwrap_or(entries.len());
+        entries.insert(at, MenuEntry { word: 86, msg, id: 0, ..Default::default() });
+    }
+}
+
 impl StartData {
     pub fn from_image(img: &crate::client_image::ClientImage) -> Self {
         let mut menus = Menus::default();
@@ -1066,6 +1078,7 @@ impl StartData {
         let attack_words = (0..11u32).map(|k| (img.i32_at(0x00CDF6A0 + 8 * k), img.i32_at(0x00CDF6A4 + 8 * k) as i64)).collect();
         let slot_words = (0..23u32).map(|k| (img.i32_at(0x00CDF6F8 + 8 * k), img.i32_at(0x00CDF6FC + 8 * k) as i64)).collect();
         let buddy_menu = menus.def(img, 0x00CD03B0);
+        buddy_invite(&mut menus, buddy_menu);
         let ignore_menu = menus.def(img, 0x00CD0340);
         recipe_book_tailoring(&mut menus);
         chat_modes_lfg(&mut menus);

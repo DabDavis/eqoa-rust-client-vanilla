@@ -13802,6 +13802,8 @@ impl Play {
                     self.edit.set_text(&crate::ui::wide(&format!("/t {name} ")));
                 }
                 BuddyUp::Mail(name) => self.buddy_mail(name),
+                // the list stays up, for the next buddy
+                BuddyUp::Invite(name) => self.chat_line(&format!("/invite {name}")),
                 BuddyUp::Remove(id) => {
                     if let Some(req) = self.buddies.remove_id(id) {
                         self.session.send(&req);
