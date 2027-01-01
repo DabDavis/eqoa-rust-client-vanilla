@@ -57,6 +57,17 @@ pub trait Model: Copy + Default + fmt::Debug + PartialEq + 'static {
     fn add4(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
         [Self::add(a[0], b[0]), Self::add(a[1], b[1]), Self::add(a[2], b[2]), Self::add(a[3], b[3])]
     }
+    /// Row vectors times a matrix, each element ((b0·x + b1·y) + b2·z) + b3·w
+    /// by `mul` and `add` (a model may compute them at once).
+    #[inline(always)]
+    fn mul_rows<const N: usize>(a: &[[f32; 4]; N], b: &[[f32; 4]; 4]) -> [[f32; 4]; N] {
+        a.map(|v| {
+            let s = Self::mul4(b[0], [v[0]; 4]);
+            let s = Self::add4(s, Self::mul4(b[1], [v[1]; 4]));
+            let s = Self::add4(s, Self::mul4(b[2], [v[2]; 4]));
+            Self::add4(s, Self::mul4(b[3], [v[3]; 4]))
+        })
+    }
 }
 
 /// The decomp's native build's arithmetic: IEEE single, round to nearest, the host's libm.
@@ -200,6 +211,10 @@ impl Model for Ee {
     #[inline(always)]
     fn add4(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
         ee::add4(a, b)
+    }
+    #[inline]
+    fn mul_rows<const N: usize>(a: &[[f32; 4]; N], b: &[[f32; 4]; 4]) -> [[f32; 4]; N] {
+        ee::mat::mul(a, b)
     }
     #[inline]
     fn cvt_s_w(i: i32) -> f32 {

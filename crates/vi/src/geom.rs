@@ -22,6 +22,14 @@ impl<M: Model> Vect4<M> {
         Vect4 { x, y, z, w }
     }
 
+    fn lanes(&self) -> [f32; 4] {
+        [self.x.0, self.y.0, self.z.0, self.w.0]
+    }
+
+    fn of_lanes(v: [f32; 4]) -> Self {
+        Vect4 { x: F::new(v[0]), y: F::new(v[1]), z: F::new(v[2]), w: F::new(v[3]) }
+    }
+
     pub fn xyz(&self) -> Vect3<M> {
         Vect3::new(self.x, self.y, self.z)
     }
@@ -54,17 +62,18 @@ impl<M: Model> Matrix44<M> {
         }
     }
 
+    /// Its rows as `Model::mul_rows` takes them: the same sixteen floats.
+    fn rows(&self) -> [[f32; 4]; 4] {
+        self.m.map(|r| r.lanes())
+    }
+
     /// `sceVu0ApplyMatrix`: `out = v * M`, row vectors. Each lane is
     /// ((r0·x + r1·y) + r2·z) + r3·w, the four computed side by side
-    /// (`Model::mul4`, `add4`), as `mul` computes a row.
+    /// (`Model::mul_rows`), as `mul` computes a row.
     #[inline]
     pub fn apply(&self, v: &Vect4<M>) -> Vect4<M> {
-        let lanes = |r: &Vect4<M>| [r.x.0, r.y.0, r.z.0, r.w.0];
-        let s = M::mul4(lanes(&self.m[0]), [v.x.0; 4]);
-        let s = M::add4(s, M::mul4(lanes(&self.m[1]), [v.y.0; 4]));
-        let s = M::add4(s, M::mul4(lanes(&self.m[2]), [v.z.0; 4]));
-        let s = M::add4(s, M::mul4(lanes(&self.m[3]), [v.w.0; 4]));
-        Vect4::new(F::new(s[0]), F::new(s[1]), F::new(s[2]), F::new(s[3]))
+        let [r] = M::mul_rows(&[v.lanes()], &self.rows());
+        Vect4::of_lanes(r)
     }
 
     /// `Mul(const VIVect3 &, VIVect3 &)`: a point (w = 1).
@@ -72,32 +81,16 @@ impl<M: Model> Matrix44<M> {
         self.apply(&Vect4::new(p.x, p.y, p.z, F::ONE)).xyz()
     }
 
-    /// `this = a * b`.
+    /// `this = a * b`: each element ((b0·x + b1·y) + b2·z) + b3·w of its
+    /// column of b's rows and a's row (`Model::mul_rows`).
     pub fn mul(a: &Self, b: &Self) -> Self {
-        // Each element is ((b0·x + b1·y) + b2·z) + b3·w of its column of b's
-        // rows and a's row: the four of a row computed side by side, each in
-        // that order (`Model::mul4`, `add4`).
-        let lanes = |v: &Vect4<M>| [v.x.0, v.y.0, v.z.0, v.w.0];
-        let (b0, b1, b2, b3) = (lanes(&b.m[0]), lanes(&b.m[1]), lanes(&b.m[2]), lanes(&b.m[3]));
-        let row = |r: &Vect4<M>| {
-            let s = M::mul4(b0, [r.x.0; 4]);
-            let s = M::add4(s, M::mul4(b1, [r.y.0; 4]));
-            let s = M::add4(s, M::mul4(b2, [r.z.0; 4]));
-            let s = M::add4(s, M::mul4(b3, [r.w.0; 4]));
-            Vect4::new(F::new(s[0]), F::new(s[1]), F::new(s[2]), F::new(s[3]))
-        };
-        Matrix44 { m: [row(&a.m[0]), row(&a.m[1]), row(&a.m[2]), row(&a.m[3])] }
+        Matrix44 { m: M::mul_rows(&a.rows(), &b.rows()).map(Vect4::of_lanes) }
     }
 
     /// One row of `mul(a, b)`, `r` a's row, without the other three: the
-    /// same operations in the same order (`row` in `mul`), so the same bits.
+    /// same operations in the same order, so the same bits.
     pub fn mul_row(r: &Vect4<M>, b: &Self) -> Vect4<M> {
-        let lanes = |v: &Vect4<M>| [v.x.0, v.y.0, v.z.0, v.w.0];
-        let s = M::mul4(lanes(&b.m[0]), [r.x.0; 4]);
-        let s = M::add4(s, M::mul4(lanes(&b.m[1]), [r.y.0; 4]));
-        let s = M::add4(s, M::mul4(lanes(&b.m[2]), [r.z.0; 4]));
-        let s = M::add4(s, M::mul4(lanes(&b.m[3]), [r.w.0; 4]));
-        Vect4::new(F::new(s[0]), F::new(s[1]), F::new(s[2]), F::new(s[3]))
+        b.apply(r)
     }
 
     /// `Transform(const VIVect3 &hpr, float scale, const VIVect3 &t)`: the
@@ -248,18 +241,8 @@ impl<M: Model> BBox<M> {
 
     /// `Transform(m, VIVect3 *p)`: the eight corners, transformed.
     pub fn corners(&self, m: &Matrix44<M>) -> [Vect3<M>; 8] {
-        let (a, b) = (self.min, self.max);
-        [
-            Vect3::new(a.x, a.y, a.z),
-            Vect3::new(b.x, a.y, a.z),
-            Vect3::new(b.x, a.y, b.z),
-            Vect3::new(a.x, a.y, b.z),
-            Vect3::new(a.x, b.y, a.z),
-            Vect3::new(b.x, b.y, a.z),
-            Vect3::new(b.x, b.y, b.z),
-            Vect3::new(a.x, b.y, b.z),
-        ]
-        .map(|p| m.apply(&Vect4::new(p.x, p.y, p.z, F::ONE)).xyz())
+        let p = self.store().map(|p| [p.x.0, p.y.0, p.z.0, 1.0]);
+        M::mul_rows(&p, &m.rows()).map(|r| Vect4::of_lanes(r).xyz())
     }
 
     /// `Store(VIVect3 *p)`: the eight corners, in `corners`' order.
