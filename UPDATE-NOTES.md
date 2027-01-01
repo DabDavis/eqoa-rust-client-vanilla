@@ -5,6 +5,15 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2027-01-01 · Texture packs after a lot of travel
+
+- **Fixed: after enough travel with a texture pack on, the pictures of each new place were read twice until you restarted the game.** They were read ahead, found no room in memory, and were read again once you got there.
+- **Dump Textures does much less work on the game's own frames.** It also skips what it already saved.
+
+## 2027-01-01 · No more slowdown near a damaged spot in the disc image
+
+- **Fixed: if part of your disc image couldn't be read, the game tried to read it again on every frame while you were near that place.** That could slow the game badly there, and with World Distance raised it also kept farther land from loading. It now waits a little longer between tries.
+
 ## 2027-01-01 · Android: one keyboard for mail and reports too
 
 - **With a controller on Android, writing mail, a reply or a report now shows only the game's keyboard**, as chat does.
