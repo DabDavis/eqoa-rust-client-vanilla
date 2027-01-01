@@ -56,7 +56,10 @@ const RINGS: u32 = 256;
 pub const LIQUID: f32 = 10_000.0;
 /// Bodies past this are drawn too small to be told from the ground
 /// (`Tempest::mask`).
-pub(crate) const MOVERS_REACH: f32 = 160.0;
+const MOVERS_REACH: f32 = 160.0;
+/// How far past the storm's fog they are marked still: their boxes are not
+/// kept to the last of a moving limb.
+const MOVERS_SPARE: f32 = 8.0;
 
 /// How much of a lamp's glow in a storm's air a light of the moment has (a
 /// spell's, `PointLight::fixed` false). As a lamp's, a ball of white 10 across
@@ -561,11 +564,10 @@ impl Tempest {
         Some(&self.gpu.as_ref()?.targets.as_ref()?.scene)
     }
 
-    /// The pass that marks the bodies (`Renderer::draw` draws them in it, where
-    /// there is a `stage`): what the ground's pass takes for no ground.
-    pub(crate) fn mask<'a>(&'a self, encoder: &'a mut wgpu::CommandEncoder, depth: &wgpu::TextureView) -> Option<(wgpu::RenderPass<'a>, &'a wgpu::RenderPipeline)> {
-        let t = self.gpu.as_ref()?.targets.as_ref()?;
-        Some((color_pass(encoder, &t.scene, wgpu::LoadOp::Load, Some(depth)), self.mask.as_ref()?))
+    /// What marks the bodies (`Renderer::draw` draws them by it on the `stage`,
+    /// where there is one): what the ground's pass takes for no ground.
+    pub(crate) fn mask(&self) -> Option<&wgpu::RenderPipeline> {
+        self.mask.as_ref()
     }
 
     /// Whether this `draw` runs the ground's pass over `depth`; takes the
@@ -730,6 +732,16 @@ impl Tempest {
             }
         }
         u
+    }
+}
+
+/// How far off a body is marked in `view`: no farther than a storm's fog ends,
+/// where `fs_ground` leaves the frame as it is before it asks for the mark.
+pub(crate) fn movers_reach(view: &View) -> f32 {
+    match view.fog {
+        // (a fog all the storm's goes by the distance: `fog_left_at`)
+        Some((near, far, _)) if view.storm_fog >= 1.0 => MOVERS_REACH.min(far.max(near) + MOVERS_SPARE),
+        _ => MOVERS_REACH,
     }
 }
 

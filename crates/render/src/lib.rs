@@ -3773,8 +3773,25 @@ impl Renderer {
         let mut cmds = Vec::new();
         for deferred in [false, true] {
             if deferred && (ao || copy || gi.is_some() || storm) {
+                let mut marked = 0;
+                if let Some(pipeline) = staged.and_then(|_| self.tempest.mask()) {
+                    // the bodies marked, so the storm's ground is not taken for
+                    // on a leg that turns up as it runs: by the alpha alone,
+                    // which nothing before the ground's pass reads, so at the
+                    // end of the pass that drew them
+                    pass.set_pipeline(pipeline);
+                    pass.set_bind_group(0, &self.frame_bg, &[]);
+                    let reach = tempest::movers_reach(view);
+                    for item in items {
+                        let Draw::Model(m) = item else { continue };
+                        let near = m.world.get().is_none_or(|(lo, hi)| view.eye.distance(view.eye.clamp(lo.min(hi), hi.max(lo))) < reach);
+                        if near && seen(m) {
+                            marked += self.encode_mask(&mut pass, m);
+                        }
+                    }
+                }
                 drop(pass);
-                pieces::cut(encoder, draws - from);
+                pieces::cut(encoder, draws - from + marked);
                 // Traced Light's passes over the opaque half's depth (`rtgi`)
                 if let Some((r, x, l, g)) = gi {
                     x.run(r, encoder, queue, depth, &l.buf, rel, view, &g, time, self.camera_focus.get());
@@ -3783,19 +3800,6 @@ impl Renderer {
                     self.ao.run(queue, encoder, solid, rel, view.fog);
                 }
                 if storm {
-                    // the bodies marked, so the storm's ground is not taken for
-                    // on a leg that turns up as it runs
-                    if staged.is_some() && let Some((mut mask, pipeline)) = self.tempest.mask(encoder, depth) {
-                        mask.set_pipeline(pipeline);
-                        mask.set_bind_group(0, &self.frame_bg, &[]);
-                        for item in items {
-                            let Draw::Model(m) = item else { continue };
-                            let near = m.world.get().is_none_or(|(lo, hi)| view.eye.distance(view.eye.clamp(lo.min(hi), hi.max(lo))) < tempest::MOVERS_REACH);
-                            if near && seen(m) {
-                                self.encode_mask(&mut mask, m);
-                            }
-                        }
-                    }
                     self.tempest.ground(queue, encoder, target, rel, view, sun, clock);
                 }
                 // the water's copy of what the opaque layers drew (and the
@@ -4208,11 +4212,12 @@ impl Renderer {
     /// A model's opaque batches into Advanced Weather's mask (`tempest`), by
     /// every layer that covers what is behind it: a plate's skirt is on its
     /// second, where the skin under it has nothing (a first layer alone left
-    /// it unmarked, and snow lay on it).
-    fn encode_mask<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, m: &'a GpuModel) {
+    /// it unmarked, and snow lay on it). Returns its draw calls.
+    fn encode_mask<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, m: &'a GpuModel) -> u32 {
+        let mut draws = 0;
         let opaque = |p: &[Pass], lod: Option<u8>| p.first().is_some_and(|p| p.blend == 0) && level_drawn(lod, m.level);
         if m.sky || !m.batches.iter().any(|(_, _, p, lod)| opaque(p, *lod)) {
-            return;
+            return draws;
         }
         pass.set_vertex_buffer(0, m.vertices.slice(..));
         pass.set_vertex_buffer(1, m.instances.slice(..));
@@ -4224,9 +4229,11 @@ impl Renderer {
                 for p in passes.iter().take(m.passes_used).filter(|p| p.blend == 0) {
                     pass.set_bind_group(1, &p.bind_group(), &[]);
                     pass.draw_indexed(0..*count, 0, 0..m.instance_count);
+                    draws += 1;
                 }
             }
         }
+        draws
     }
 
     /// The shared bind group of a layer (cached by texture, sampler and
