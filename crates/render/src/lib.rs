@@ -577,6 +577,12 @@ pub fn device_info(device: &wgpu::Device) -> wgpu::AdapterInfo {
     kept_or(ADAPTER_INFO.lock().unwrap_or_else(|e| e.into_inner()).clone(), || device.adapter_info())
 }
 
+/// Whether `info` names a PC's built-in card, not a tile-based one: its time
+/// is the frame's, where a card of its own waits for the processor.
+pub(crate) fn built_in(info: &wgpu::AdapterInfo) -> bool {
+    !cfg!(any(target_arch = "wasm32", target_os = "android")) && info.device_type == wgpu::DeviceType::IntegratedGpu && matches!(info.backend, wgpu::Backend::Vulkan | wgpu::Backend::Dx12)
+}
+
 /// `kept`, else what `ask` says (`ask` not called when one is kept).
 fn kept_or(kept: Option<wgpu::AdapterInfo>, ask: impl FnOnce() -> wgpu::AdapterInfo) -> wgpu::AdapterInfo {
     kept.unwrap_or_else(ask)
@@ -1193,10 +1199,11 @@ impl Drop for GpuGroup {
 /// The next group's id (`GpuGroup::id`).
 static GROUP_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
-/// Members a run of a group. Fewer in a page: its players' cards are often a
-/// laptop's own, whose time goes into the vertices of what is out of view, and
+/// Members a run of a group. Fewer in a page and on a built-in card
+/// (`Renderer::pieces`): a page's players' cards are often a laptop's own, whose time goes into the vertices of what is out of view, and
 /// a smaller run leaves more of those out.
-const RUN: usize = if cfg!(target_arch = "wasm32") { 8 } else { 32 };
+const RUN: usize = 32;
+const RUN_SMALL: usize = 8;
 
 /// Triangles a piece of a terrain (`parts_of`): whole chunks.
 const PIECE_TRIS: usize = CHUNK_TRIS * 16;
@@ -1212,27 +1219,27 @@ struct Part {
     bounds: Option<(Vec3, Vec3)>,
 }
 
-/// The runs `members` are recorded in: `RUN` at a time, and with `pieces` on
+/// The runs `members` are recorded in: `run` at a time, and with `pieces` on
 /// a terrain (a member cut into chunks) by itself in pieces, each with the box
 /// its own triangles cover: a batch of up to `PIECE_TRIS` with its neighbours
 /// up to as many, a larger one layer by layer, each layer in its triangles'
 /// order. The draws are the same triangles in the same order either way, so a
 /// piece out of view left out changes nothing. A water batch is whole and
 /// keeps the member's box: its shader may move it.
-fn parts_of(members: &[Member], pieces: bool) -> Vec<Part> {
+fn parts_of(members: &[Member], pieces: bool, run: usize) -> Vec<Part> {
     let join = |a: Option<(Vec3, Vec3)>, b: Option<(Vec3, Vec3)>| match (a, b) {
         (Some((a, b)), Some((c, d))) => Some((a.min(c), b.max(d))),
         (a, b) => a.or(b),
     };
     let whole = |span: std::ops::Range<usize>| Part { bounds: members[span.clone()].iter().fold(None, |b, m| join(b, m.bounds)), span, batches: None, slice: None };
     if !pieces {
-        return (0..members.len()).step_by(RUN).map(|at| whole(at..(at + RUN).min(members.len()))).collect();
+        return (0..members.len()).step_by(run).map(|at| whole(at..(at + run).min(members.len()))).collect();
     }
     let mut out = Vec::new();
     let mut from = 0;
     for (k, m) in members.iter().enumerate() {
         if m.chunks.is_empty() {
-            if k + 1 - from == RUN {
+            if k + 1 - from == run {
                 out.push(whole(from..k + 1));
                 from = k + 1;
             }
@@ -1744,6 +1751,8 @@ pub struct Renderer {
     pub(crate) keeps: bool,
     /// Whether a group's terrain is recorded in pieces (`parts_of`).
     pieces: bool,
+    /// Members a run of a group uploaded from now on (`RUN`).
+    run: usize,
     kept_drawn: std::cell::Cell<u64>,
     device: wgpu::Device,
     /// The models' writes held to be sent together (`hold_writes`).
@@ -2288,7 +2297,8 @@ impl Renderer {
             upload_budget: Default::default(),
             sweep: Default::default(),
             plain_bg,
-            pieces: cfg!(target_arch = "wasm32"),
+            pieces: cfg!(target_arch = "wasm32") || built_in(&device_info(device)),
+            run: if cfg!(target_arch = "wasm32") || built_in(&device_info(device)) { RUN_SMALL } else { RUN },
             keeps: cfg!(target_arch = "wasm32") && device_info(device).backend == wgpu::Backend::BrowserWebGpu,
             kept_drawn: Default::default(),
             device: device.clone(),
@@ -4160,9 +4170,11 @@ impl Renderer {
     }
 
     /// Whether a group uploaded from now on has its terrain recorded in pieces
-    /// (`parts_of`): so in a browser, unless set.
+    /// (`parts_of`): so in a browser and on a built-in card, unless set; and
+    /// so many members a run.
     pub fn set_pieces(&mut self, on: bool) {
         self.pieces = on;
+        self.run = if on { RUN_SMALL } else { RUN };
     }
 
     /// How many kept bundles have been drawn so far.
@@ -4406,7 +4418,7 @@ impl Renderer {
         let bounds = members.iter().filter_map(|m| m.bounds).reduce(|(a, b), (c, d)| (a.min(c), b.max(d)));
         let id = GROUP_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let holds = self.end_holds(outer);
-        let runs = parts_of(&members, self.pieces);
+        let runs = parts_of(&members, self.pieces, self.run);
         let uses = Self::uses_of(&members, runs.iter().map(|p| p.span.clone()));
         let mut g = GpuGroup { vertices, indices, instances, statics, members, runs: Vec::new(), sun: None, id, bounds, holds, part_holds: Vec::new(), uses, sun_gen: self.sun_gen };
         for part in runs {
