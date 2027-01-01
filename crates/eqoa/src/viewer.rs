@@ -9555,8 +9555,10 @@ impl App {
                         &g.queue,
                         render::ahead::Want { lit: dynamic, sun: sun_shadows, points: light_shadows, traced: ray_tracing && g.renderer.ray_traceable(), gi: traced, reflect, water, storm: crate::tempest::asked() && !crate::vr::on() },
                     );
-                    // Advanced Weather's too: the game's own weather until then
-                    g.renderer.tempest.programs = ready;
+                    // Advanced Weather's too: the game's own weather until then,
+                    // but for a storm that has all it is drawn with (an option
+                    // changed under it: it would forget what lies)
+                    g.renderer.tempest.programs = ready || g.renderer.tempest_made();
                     if ready
                         && (g.renderer.dynamic_lighting() != dynamic
                             || g.renderer.sun_shadows() != sun_shadows

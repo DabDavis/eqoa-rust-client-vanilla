@@ -4798,6 +4798,12 @@ impl Renderer {
         self.curve.finish.white = self.tempest.white();
     }
 
+    /// Whether all a storm is drawn with is made, as the renderer is set now:
+    /// one goes on while the programs of other options compile (`ahead`).
+    pub fn tempest_made(&self) -> bool {
+        !self.tempest.unmade(self.sun.as_ref().filter(|_| self.lit_on && self.sun_on))
+    }
+
     /// Advanced Weather's pipelines, those not made yet, unless refused
     /// (`guarded`): then there is no storm.
     fn make_tempest(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {

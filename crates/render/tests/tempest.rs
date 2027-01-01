@@ -360,6 +360,26 @@ fn snow_lies_on_the_ground_and_on_no_body() {
     assert!((s.light(&clear, DECAL) - s.light(&clear, OPEN)).abs() < 25.0, "with no fog: {} {}", s.light(&clear, DECAL), s.light(&clear, OPEN));
 }
 
+/// A storm that has all it is drawn with goes on while another option's
+/// programs compile, so what lies and the shelter map are not forgotten
+/// (`Renderer::tempest_made`). The controls: none drawn yet, and a light whose
+/// programs are still to make.
+#[test]
+fn a_storm_keeps_what_it_has_as_an_option_changes() {
+    let Some(mut s) = scene() else { return };
+    s.cover(AT.y);
+    assert!(!s.r.tempest_made(), "the control: nothing made");
+    s.shot(Some(snow()));
+    assert!(s.r.tempest_made());
+    s.r.set_dynamic_lighting(&s.device, true);
+    assert!(s.r.tempest_made(), "the same storm by another option's light");
+    s.r.set_sun_shadows(&s.device, true);
+    assert!(!s.r.tempest_made(), "the control: the sun's own are to make");
+    s.view.lights = Some(render::lit::Lights::default());
+    s.shot(Some(snow()));
+    assert!(s.r.tempest_made());
+}
+
 /// Sun Shadows on and the sun down: a storm's first frame is drawn, not left
 /// out while its passes for no sun are made; and the sun gone in the middle
 /// of a storm leaves none out either.
