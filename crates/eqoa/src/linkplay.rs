@@ -208,6 +208,37 @@ impl Play {
         // its own in its place)
         let name: String = it.item.name.chars().filter(|&c| crate::editbox::typable(c)).collect();
         let (name, key) = (crate::ui::wide(name.trim()), it.inv_index);
+        self.link_into_chat(&name, list, key)
+    }
+
+    /// Quest `i` of the journal linked as [`Play::link_item`] links an item
+    /// (petition 8916), where the server takes quest links: by its journal
+    /// line's key, named by the tracker's name for it where it came. The
+    /// server puts the quest's name in its place; a pointer's line, after the
+    /// quests', is no quest.
+    pub fn link_quest(&mut self, i: i32) -> bool {
+        if !self.links_made() || !self.session.quest_links_offer {
+            return false;
+        }
+        let Some(i) = usize::try_from(i).ok() else { return false };
+        let Some(line) = self.quests.titles.get(i) else { return false };
+        let name: String = match self.session.quest_progress.get(i) {
+            Some(q) => q.name.chars().filter(|&c| crate::editbox::typable(c)).collect(),
+            None if self.session.quest_progress.is_empty() => "quest".to_string(),
+            None => {
+                self.cues.push(crate::sound::Cue::Ui(9));
+                return false;
+            }
+        };
+        let (name, key) = (crate::ui::wide(name.trim()), net::itemlink::line_key(line));
+        // the journal gives way to the chat line: not back to the start menu
+        self.quest_from_hud = false;
+        self.link_into_chat(&name, net::itemlink::LIST_QUEST, key)
+    }
+
+    /// `name` into the chat line as a link of `list` and `key`, the line
+    /// opened for it where it is not.
+    fn link_into_chat(&mut self, name: &[u16], list: u8, key: u32) -> bool {
         if self.mode != 2 || self.edit.purpose != 0x0B0F_0000 {
             // out of the bank's window as its Done takes it out, the chat box
             // let go of the bank's fixed place
@@ -221,7 +252,7 @@ impl Play {
             self.open_chat_line();
         }
         let now = self.session.now() as i64;
-        let ok = self.edit.insert_link(&name, list, key, now);
+        let ok = self.edit.insert_link(name, list, key, now);
         self.cues.push(crate::sound::Cue::Ui(if ok { 13 } else { 9 }));
         ok
     }
@@ -363,7 +394,7 @@ mod tests {
             p.links.open(id, name);
             let mut it = net::dump::NetItem::default();
             it.item.name = name.into();
-            p.links.record(id, Some(it));
+            p.links.record(id, Some(net::itemlink::Record::Item(Box::new(it))));
         }
         let vui = crate::pointer::testing::vui();
         for (size, past) in [((1280, 720), true), ((640, 480), false)] {
@@ -607,7 +638,7 @@ mod tests {
         assert_eq!(taken(&mut p), vec![vec![0x52, 0x7E, 42, 0, 0, 0]]);
         let mut it = net::dump::NetItem::default();
         it.item.name = "Rusty Sword".into();
-        p.links.record(42, Some(it));
+        p.links.record(42, Some(net::itemlink::Record::Item(Box::new(it))));
         p.close_link_window();
         p.open_link(42, "Rusty Sword");
         assert!(taken(&mut p).is_empty(), "the control: known, not asked again");

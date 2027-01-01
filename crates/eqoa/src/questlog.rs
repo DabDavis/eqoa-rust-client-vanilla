@@ -93,6 +93,8 @@ pub enum QuestUp {
     Drop(i32),
     /// □: the quest at the index tracked or untracked (`questtrack`)
     Track(i32),
+    /// ○: the quest at the index linked into the chat line (petition 8916)
+    Link(i32),
 }
 
 /// `VIWndQuestLog`.
@@ -110,13 +112,15 @@ pub struct QuestLog {
     /// selection's tick pulse starts over then, as the keys' does)
     hits: Hits,
     drawn: i64,
+    /// the server takes quest links and they are on: ○ links (the legend)
+    pub linkable: bool,
 }
 
 impl Default for QuestLog {
     fn default() -> Self {
         let mut mbox = MBox::default();
         mbox.pos = [100, 115];
-        QuestLog { sel: 0, top: 0, active: true, page_end: 0, last: 0, window: Window::default(), keys: KeyFlash::default(), mbox, boxed: false, hits: Hits::default(), drawn: 0 }
+        QuestLog { sel: 0, top: 0, active: true, page_end: 0, last: 0, window: Window::default(), keys: KeyFlash::default(), mbox, boxed: false, hits: Hits::default(), drawn: 0, linkable: false }
     }
 }
 
@@ -139,6 +143,11 @@ impl QuestLog {
             None => Vec::new(),
         }
     }
+    /// The quest under the pointer, none while the box asks.
+    pub fn quest_at(&self, p: [f32; 2]) -> Option<i32> {
+        if self.boxed { None } else { self.hits.at(p) }
+    }
+
     /// `Open`, with `OnMessage` 295's window: 550 wide, 14 rows, titled
     /// "Quest Journal" (573).
     pub fn open(&mut self, vui: &Vui, r: &dyn Raster) {
@@ -246,6 +255,10 @@ impl QuestLog {
                 cues.push(13);
                 return Some(QuestUp::Track(self.sel));
             }
+            // ○: linked into the chat line (petition 8916), where quests link
+            135 if self.linkable && (self.sel as usize) < quests.titles.len() => {
+                return Some(QuestUp::Link(self.sel));
+            }
             _ => {}
         }
         None
@@ -267,7 +280,8 @@ impl QuestLog {
             Some(false) => "   |sTrack",
             None => "",
         };
-        self.window.text(vui, r, &wide(&format!("|x{}{track}   |t{}", w(516), w(161))), 40, 13, UI_COLORS[0], 0);
+        let link = if self.linkable && count > 0 { "   |cLink" } else { "" };
+        self.window.text(vui, r, &wide(&format!("|x{}{track}{link}   |t{}", w(516), w(161))), 40, 13, UI_COLORS[0], 0);
         let t = if self.top > 0 { (self.top as f32 / (count - self.page_end - 1) as f32).clamp(0.0, 1.0) } else { 0.0 };
         let width = self.window.size[0];
         self.window.draw_frame_vscroll(vui, r, 30, 0, width - 60, 12, t);
@@ -374,6 +388,27 @@ mod tests {
         assert!(!l.boxed, "no box");
         assert_eq!(l.key(&vui, &q, key::CROSS, true, 0, &mut cues), None);
         assert!(l.boxed, "the control: ✕ asks");
+    }
+
+    /// ○ links the selected quest where quests link (petition 8916); the
+    /// control: nothing where they do not.
+    #[test]
+    fn circle_links_the_selected_quest() {
+        use crate::pointer::testing::{NullRaster, mid, vui};
+        let (vui, mut r) = (vui(), NullRaster);
+        let mut q = Quests::default();
+        q.add(w("one"));
+        q.add(w("two"));
+        let mut l = QuestLog::default();
+        l.open(&vui, &r);
+        let mut cues = Vec::new();
+        l.draw(&vui, &mut r, &q, &|_| None, 0, &mut cues);
+        l.sel = 1;
+        assert_eq!(l.key(&vui, &q, 135, true, 0, &mut cues), None, "not where quests do not link");
+        l.linkable = true;
+        assert_eq!(l.key(&vui, &q, 135, true, 0, &mut cues), Some(QuestUp::Link(1)));
+        let row = rows_rect(&l.window, &vui, &NullRaster, 45, 1, 470, 1);
+        assert_eq!(l.quest_at(mid(row)), Some(1), "the second quest under the pointer");
     }
 
     /// A click selects a quest (a title wrapped to two rows is two rows

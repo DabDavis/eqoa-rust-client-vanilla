@@ -30,7 +30,7 @@ fn check_inspections(pc: bool) {
         p.open_link(id, name);
         let mut item = net::dump::NetItem::default();
         item.item.name = name.into();
-        p.links.record(id, Some(item));
+        p.links.record(id, Some(net::itemlink::Record::Item(Box::new(item))));
     }
     let mut now = 1000;
     let frame = |p: &mut Play, renderer: &mut render::Renderer, now: &mut i64| {
@@ -135,7 +135,7 @@ fn check_inspections(pc: bool) {
         capture.open_link(id, name);
         let mut item = net::dump::NetItem::default();
         item.item.name = name.into();
-        capture.links.record(id, Some(item));
+        capture.links.record(id, Some(net::itemlink::Record::Item(Box::new(item))));
     }
     let script = crate::viewer::Script { ms: 1000, controls: Default::default() };
     let path = output.join(if pc { "offline-item-comparison.png" } else { "offline-controller-comparison.png" });

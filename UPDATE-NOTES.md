@@ -5,6 +5,12 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2027-01-01 · Link a quest into chat
+
+- **You can put a quest from your Quest Journal into the chat line as a link**, as you can an item: **Shift+click** it, or press **○** on a pad. Clicking the link shows the quest's name, its level, who gave it and what it says to do.
+- Players on a PS2 or an older client see the quest's name as ordinary text.
+- The Live Server has it from its next update (3 AM Central); until then the journal is as before.
+
 ## 2027-01-01 · Texture packs after a lot of travel
 
 - **Fixed: after enough travel with a texture pack on, the pictures of each new place were read twice until you restarted the game.** They were read ahead, found no room in memory, and were read again once you got there.

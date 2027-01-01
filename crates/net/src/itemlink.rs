@@ -23,6 +23,12 @@
 //!   [`OP_ITEM_LINK_RECORD`](crate::session::OP_ITEM_LINK_RECORD): a link opened,
 //!   and the server's snapshot of its item as an inventory record (0x003B's
 //!   body, its key the link id), or none (expired, never made: [`read_record`]).
+//!
+//! Quests in the journal are linked the same way (petition 8916), where the
+//! server's offer has a second byte 1: the client answers with one too, and a
+//! link of list [`LIST_QUEST`] names a quest by its journal line ([`line_key`]),
+//! as the client has no other name for it the server knows. Its record is the
+//! quest's name and what to say of it.
 
 use crate::dump::NetItem;
 use crate::session::{OP_ITEM_LINK_ASK, OP_ITEM_LINK_SAY};
@@ -34,6 +40,22 @@ pub const LAYOUT: u8 = 1;
 
 /// The most links a line holds (the server's `itemLinksPerLine`).
 pub const LINKS_MOST: usize = 4;
+
+/// A link's list for a quest of the journal ([`Linked::list`]).
+pub const LIST_QUEST: u8 = 2;
+
+/// A journal line's key in a quest link: the CRC-32 (IEEE) of its UTF-16LE
+/// units as the server sent them.
+pub fn line_key(line: &[u16]) -> u32 {
+    let mut crc = !0u32;
+    for b in line.iter().flat_map(|u| u.to_le_bytes()) {
+        crc ^= b as u32;
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ (0xEDB8_8320 & (crc & 1).wrapping_neg());
+        }
+    }
+    !crc
+}
 
 /// How a typed line with links goes, [`say`]'s first byte: as the retail
 /// message it stands for.
@@ -102,21 +124,32 @@ pub fn read_line(data: &[u8]) -> Option<(Vec<ChatLink>, &[u8])> {
     Some((links, inner))
 }
 
+/// What a link's record holds.
+#[derive(Clone, Debug)]
+pub enum Record {
+    /// An item of its linker's, as an inventory record.
+    Item(Box<NetItem>),
+    /// A quest of its linker's journal: its name, and its level, giver and line.
+    Quest { name: String, detail: String },
+}
+
 /// [`OP_ITEM_LINK_RECORD`](crate::session::OP_ITEM_LINK_RECORD)'s body: the link
-/// id, and its item when the server still holds it (an inventory record).
-/// None when it is short.
-pub fn read_record(data: &[u8]) -> Option<(u32, Option<NetItem>)> {
+/// id, and what it links when the server still holds it. None when it is short
+/// or of a kind this client does not know.
+pub fn read_record(data: &[u8]) -> Option<(u32, Option<Record>)> {
     let mut r = Reader::new(data);
     let id = r.u32();
     let status = r.u8();
     if r.error {
         return None;
     }
-    if status == 0 {
-        return Some((id, None));
-    }
-    let item = crate::dump::read_net_item(&mut r);
-    (!r.error).then_some((id, Some(item)))
+    let record = match status {
+        0 => return Some((id, None)),
+        1 => Record::Item(Box::new(crate::dump::read_net_item(&mut r))),
+        2 => Record::Quest { name: r.wide(128), detail: r.wide(512) },
+        _ => return None,
+    };
+    (!r.error).then_some((id, Some(record)))
 }
 
 #[cfg(test)]
@@ -156,11 +189,27 @@ mod tests {
         assert!(read_line(&[1, 3, 0, 4, 0, 9, 0, 0, 0, 0x51, 0x7E, 0]).is_none(), "itself inside");
     }
 
+    /// A quest's record (status 2) is its name and its text; a journal line's
+    /// key is the CRC-32 the server takes of it.
+    #[test]
+    fn a_quest_links_record_and_key() {
+        let mut w = Writer::default();
+        w.u32(9).u8(2).wide("The pincers").wide("Level 1 quest from Malsis. Go speak to Kellina.");
+        match read_record(&w.data) {
+            Some((9, Some(Record::Quest { name, detail }))) => assert_eq!((name.as_str(), detail.as_str()), ("The pincers", "Level 1 quest from Malsis. Go speak to Kellina.")),
+            r => panic!("{r:?}"),
+        }
+        assert!(read_record(&w.data[..w.data.len() - 2]).is_none(), "cut short");
+        let line: Vec<u16> = "Go speak to Kellina.".encode_utf16().collect();
+        assert_eq!(line_key(&line), 0x28CE6C66);
+    }
+
     /// A record: the id, 1 and an inventory record; 0 alone is a link gone.
     #[test]
     fn a_links_record() {
         assert_eq!(read_record(&[5, 0, 0, 0, 0]).map(|(id, it)| (id, it.is_none())), Some((5, true)));
         assert!(read_record(&[5, 0, 0]).is_none(), "short");
+        assert!(read_record(&[5, 0, 0, 0, 3]).is_none(), "a kind not known");
         let mut w = Writer::default();
         w.u32(77).u8(1);
         // the five zigzags, the key, the item's 23 zigzags, its name, its text, no stats
@@ -172,8 +221,8 @@ mod tests {
             w.signed(0);
         }
         w.wide("Rusty Sword").wide("old").signed(0);
-        let (id, it) = read_record(&w.data).unwrap();
-        let it = it.unwrap();
+        let (id, record) = read_record(&w.data).unwrap();
+        let Some(Record::Item(it)) = record else { panic!("{record:?}") };
         assert_eq!((id, it.quantity, it.cur_hp, it.inv_index, it.item.name.as_str()), (77, 2, 30, 77, "Rusty Sword"));
         w.data.truncate(w.data.len() - 3);
         assert!(read_record(&w.data).is_none(), "a record cut short");

@@ -1820,9 +1820,9 @@ pub enum Event {
     /// [`OP_ITEM_LINK_LINE`]: the links of the chat line the next event carries
     /// (the line's own message, read as ever, comes right after it).
     ChatLinks(Vec<crate::itemlink::ChatLink>),
-    /// [`OP_ITEM_LINK_RECORD`]: a link's item as the server snapshotted it, or
-    /// none (expired, or never made).
-    ItemLinkRecord { id: u32, item: Option<Box<crate::dump::NetItem>> },
+    /// [`OP_ITEM_LINK_RECORD`]: a link's item or quest as the server
+    /// snapshotted it, or none (expired, or never made).
+    ItemLinkRecord { id: u32, record: Option<crate::itemlink::Record> },
     /// [`OP_INSPECT_GEAR`]: the player the client knows by `id` and its worn
     /// items (slot, link id, name), or none (no player of that id in sight).
     InspectGear { id: u32, gear: Option<(String, Vec<(u8, u32, String)>)> },
@@ -2271,6 +2271,8 @@ pub struct Session {
     /// Whether the server offered item links ([`OP_ITEM_LINKS`]) on this
     /// connection, and what it was last told (none since the offer).
     pub item_links_offer: bool,
+    /// The item links' offer took quest links too (petition 8916).
+    pub quest_links_offer: bool,
     item_links_asked: Option<bool>,
     /// Whether the server offered Inspect ([`OP_INSPECT_OFFER`]) on this
     /// connection.
@@ -2541,6 +2543,7 @@ impl Session {
             head_marks_asked: None,
             head_marks: Default::default(),
             item_links_offer: false,
+            quest_links_offer: false,
             item_links_asked: None,
             inspect_offer: false,
             profanity_offer: false,
@@ -3255,6 +3258,9 @@ impl Session {
         self.item_links_asked = Some(want);
         let mut w = Writer::op(OP_ITEM_LINKS);
         w.u8(want as u8);
+        if self.quest_links_offer {
+            w.u8(want as u8); // quest links too
+        }
         self.send(&w.data);
     }
 
@@ -3720,6 +3726,7 @@ impl Session {
                 self.faction_track_asked = None;
                 self.item_links_offer = false;
                 self.item_links_asked = None;
+                self.quest_links_offer = false;
                 self.inspect_offer = false;
                 self.profanity_offer = false;
                 self.profanity_asked = None;
@@ -4276,6 +4283,8 @@ impl Session {
                 if !r.error && layout == crate::itemlink::LAYOUT {
                     self.item_links_offer = true;
                     self.item_links_asked = None;
+                    // a second byte 1: quests link too
+                    self.quest_links_offer = m.data.len() > 3 && m.data[3] == 1;
                 }
             }
             // a chat line with its links: the links, then the line's own
@@ -4299,7 +4308,7 @@ impl Session {
                 None => debug_line(&format!("[net] an inspect's answer: {} bytes not read", m.data.len())),
             },
             OP_ITEM_LINK_RECORD => match crate::itemlink::read_record(&m.data[2.min(m.data.len())..]) {
-                Some((id, item)) => ev.push(Event::ItemLinkRecord { id, item: item.map(Box::new) }),
+                Some((id, record)) => ev.push(Event::ItemLinkRecord { id, record }),
                 None => debug_line(&format!("[net] an item link's record: {} bytes not read", m.data.len())),
             },
             OP_MOB_INFO => {
@@ -5472,6 +5481,14 @@ mod tests {
         // a new connection: the offer is the next world entry's
         deliver(&mut s, drdp::TYPE_CONNECT, Vec::new());
         assert!(!s.item_links_offer);
+        // a server with quest links offers a second byte, and is answered one
+        s.record = Some(Vec::new());
+        deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0x4F, 0x7E, 1, 1]);
+        assert!(s.quest_links_offer);
+        s.agree_item_links(true);
+        assert_eq!(s.record.take().unwrap()[0].1, vec![0x4F, 0x7E, 1, 1]);
+        deliver(&mut s, drdp::TYPE_CONNECT, Vec::new());
+        assert!(!s.quest_links_offer);
     }
 
     /// A linked line is its links' event, then the line's own message read as
@@ -5492,7 +5509,7 @@ mod tests {
         let ev = deliver(&mut s, drdp::TYPE_GUARANTEED, inner.data);
         assert!(matches!(&ev[..], [Event::GroupChat { .. }]), "the control: {ev:?}");
         let ev = deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0x53, 0x7E, 7, 0, 0, 0, 0]);
-        assert!(matches!(&ev[..], [Event::ItemLinkRecord { id: 7, item: None }]), "{ev:?}");
+        assert!(matches!(&ev[..], [Event::ItemLinkRecord { id: 7, record: None }]), "{ev:?}");
     }
 
     /// The net library's lines, as a test reads them (`set_debug_sink`: once

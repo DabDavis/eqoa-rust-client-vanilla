@@ -33,6 +33,7 @@
 //!   second at the left, so the answers stay in sight.
 
 use net::dump::NetItem;
+use net::itemlink::Record;
 use vi::ui::{FrameParam, Raster, Vui, Window, icon_id, wide};
 
 /// A link's colour, in the chat box and in the chat line being typed.
@@ -72,6 +73,15 @@ const ROWS_MOST: i32 = 14;
 /// shown at once).
 const KNOWN_MOST: usize = 32;
 
+/// A record's item, or its quest's name and text.
+fn parts(record: Option<Record>) -> (Option<NetItem>, Option<(String, String)>) {
+    match record {
+        Some(Record::Item(it)) => (Some(*it), None),
+        Some(Record::Quest { name, detail }) => (None, Some((name, detail))),
+        None => (None, None),
+    }
+}
+
 /// One link's window.
 #[derive(Clone, Debug)]
 pub struct Wnd {
@@ -82,6 +92,8 @@ pub struct Wnd {
     /// the name the chat line showed (until the record comes)
     name: String,
     item: Option<NetItem>,
+    /// a quest's name and text, where the link is one (petition 8916)
+    quest: Option<(String, String)>,
     /// the server holds no such link (expired)
     gone: bool,
     /// where it was drawn last, and its X (frame x0 y0 x1 y1)
@@ -145,7 +157,7 @@ impl Wnd {
 #[derive(Default)]
 pub struct Links {
     pub windows: Vec<Wnd>,
-    known: std::collections::VecDeque<(u32, Option<NetItem>)>,
+    known: std::collections::VecDeque<(u32, Option<Record>)>,
     frames: [crate::pcwindows::Windows; WINDOWS],
     /// A creature's words or its question are up: the windows keep to the
     /// picture's edges beside them (`Play::run_links` says so each frame).
@@ -164,26 +176,23 @@ impl Links {
             self.windows.remove(0);
         }
         let known = self.known.iter().find(|k| k.0 == id).map(|k| k.1.clone());
-        let (item, gone) = match &known {
-            Some(Some(it)) => (Some(it.clone()), false),
-            Some(None) => (None, true),
-            None => (None, false),
-        };
+        let gone = matches!(known, Some(None));
+        let (item, quest) = parts(known.clone().flatten());
         let slot = (0..WINDOWS).find(|slot| self.windows.iter().all(|w| w.slot != *slot)).unwrap();
         self.frames[slot].clear();
-        self.windows.push(Wnd { id, slot, name: name.to_string(), item, gone, rect: [0; 4], panel: [0; 4], x_hit: [0; 4], pc_x: [0.0; 4], top: 0, lines: 0, rows: 0, foot: Default::default(), wheel: 0.0 });
+        self.windows.push(Wnd { id, slot, name: name.to_string(), item, quest, gone, rect: [0; 4], panel: [0; 4], x_hit: [0; 4], pc_x: [0.0; 4], top: 0, lines: 0, rows: 0, foot: Default::default(), wheel: 0.0 });
         known.is_none().then_some(id)
     }
 
     /// The server's record of link `id` (none: it holds no such link), into its
     /// window and kept.
-    pub fn record(&mut self, id: u32, item: Option<NetItem>) {
+    pub fn record(&mut self, id: u32, record: Option<Record>) {
         for w in self.windows.iter_mut().filter(|w| w.id == id) {
-            w.gone = item.is_none();
-            w.item = item.clone();
+            w.gone = record.is_none();
+            (w.item, w.quest) = parts(record.clone());
         }
         self.known.retain(|k| k.0 != id);
-        self.known.push_back((id, item));
+        self.known.push_back((id, record));
         while self.known.len() > KNOWN_MOST {
             self.known.pop_front();
         }
@@ -422,20 +431,25 @@ impl Links {
         let fp = FrameParam { tl: (101, 0), top: (102, 0), tr: (103, 0), right: (104, 1), br: (106, 0), bottom: (102, 2), bl: (105, 0), left: (104, 0) };
         // a row's room (`TextBox` wraps a row reaching its width less 8)
         let room = ww - 20 - 8;
-            let text = match (&w.item, w.gone) {
-                (Some(it), _) => {
+            let text = match (&w.item, &w.quest, w.gone) {
+                (Some(it), _, _) => {
                     let rr: &dyn Raster = r;
                     describe(it, &|row: &str| Window::default().text_width(vui, rr, &wide(row)) < room)
                 }
-                (None, true) => "This link has expired.".to_string(),
-                (None, false) => "...".to_string(),
+                (None, Some((_, detail)), _) => lang::server(detail).into_owned(),
+                (None, None, true) => "This link has expired.".to_string(),
+                (None, None, false) => "...".to_string(),
             };
             let text = wide(&text);
             // the head: the item's icon at half size and the X at the right,
             // the name beside the icon where it fits on one row, else under
             // them across the window (two rows at most, then cut)
             let icon_id_of = w.item.as_ref().map(icon).filter(|&id| r.has(id as u32));
-            let shown = w.item.as_ref().map_or(w.name.as_str(), |it| it.item.name.as_str());
+            let shown = match (&w.item, &w.quest) {
+                (Some(it), _) => it.item.name.as_str(),
+                (None, Some((name, _))) => name.as_str(),
+                (None, None) => w.name.as_str(),
+            };
             let name = wide(&lang::server(shown));
             let beside = icon_id_of.is_none() || vui.string_width(r, &name) < ww - 64 - 22 - 8;
             let (name_x, name_w, name_top) = match (icon_id_of.is_some(), beside) {
@@ -503,6 +517,10 @@ fn inside(r: [i32; 4], p: [f32; 2]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn rec(i: NetItem) -> Option<Record> {
+        Some(Record::Item(Box::new(i)))
+    }
     use crate::pointer::testing::{NullRaster, vui};
 
     fn item(name: &str) -> NetItem {
@@ -552,7 +570,7 @@ mod tests {
         assert_eq!(l.windows.len(), 2);
         assert_eq!(l.open(3, "Helm"), Some(3));
         assert_eq!(l.windows.iter().map(|w| w.id).collect::<Vec<_>>(), [2, 3], "the oldest went for the third");
-        l.record(1, Some(item("Sword of Faith")));
+        l.record(1, rec(item("Sword of Faith")));
         assert_eq!(l.open(1, "Sword"), None, "known: not asked again");
         assert_eq!(l.windows.iter().map(|w| w.id).collect::<Vec<_>>(), [3, 1]);
         assert_eq!(l.windows[1].item.as_ref().map(|i| i.item.name.as_str()), Some("Sword of Faith"));
@@ -630,8 +648,8 @@ mod tests {
         // a long text is cut over the chat box (the control: a short one is
         // its own height)
         let long = "a line\n".repeat(40);
-        l.record(8, Some(item("Shield")));
-        l.record(9, Some(item("Helm")));
+        l.record(8, rec(item("Shield")));
+        l.record(9, rec(item("Helm")));
         l.draw(&v, &mut r, 0, &|_, _| long.clone(), &|_| -1, &|_| None);
         let tall = l.windows[0].rect;
         l.draw(&v, &mut r, 0, &|it, _| it.item.name.clone(), &|_| -1, &|_| None);
@@ -647,7 +665,7 @@ mod tests {
         let (v, mut r) = (vui(), NullRaster);
         let mut l = Links::default();
         l.open(1, "Robe");
-        l.record(1, Some(item("Robe")));
+        l.record(1, rec(item("Robe")));
         let long = (0..40).map(|i| format!("line {i}")).collect::<Vec<_>>().join("
 ");
         l.draw(&v, &mut r, 0, &|_, _| long.clone(), &|_| -1, &|_| None);
@@ -709,7 +727,7 @@ mod tests {
         let mut helm = item("Helm");
         helm.item.wear_slot = 1;
         helm.item.stats = vec![net::dump::ItemStat { id: 0, value: 3 }];
-        l.record(1, Some(helm));
+        l.record(1, rec(helm));
         let pack = net::dump::ItemList::default();
         let compare = |it: &NetItem| Inspection::new(&pack, it, 0, 0, 10);
         l.draw(&v, &mut r, 0, &|it, _| it.item.name.clone(), &|_| -1, &compare);

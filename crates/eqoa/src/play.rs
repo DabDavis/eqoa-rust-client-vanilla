@@ -5333,7 +5333,7 @@ impl Play {
                 // a chat line's links, for the line the next event carries
                 // (`add_chat`; `itemlink`)
                 Event::ChatLinks(links) => self.next_links = Some((self.event_no, links)),
-                Event::ItemLinkRecord { id, item } => self.links.record(id, item.map(|b| *b)),
+                Event::ItemLinkRecord { id, record } => self.links.record(id, record),
                 Event::InspectGear { id, gear } => self.inspect_gear(id, gear),
                 // a creature's details asked for by a right click (`mobwnd`)
                 Event::MobDetails(a) => {
@@ -9100,6 +9100,15 @@ impl Play {
             self.link_item(0, i);
             return Vec::new();
         }
+        // Shift+click on a quest in the journal: linked the same way
+        if self.mode == 22
+            && self.shift
+            && self.quest_log.linkable
+            && let Some(i) = self.quest_log.quest_at(f)
+        {
+            self.link_quest(i);
+            return Vec::new();
+        }
         if let Some(s) = self.start.as_mut() {
             match self.mode {
                 13 if self.items.visible => return self.items.point(f),
@@ -11703,9 +11712,11 @@ impl Play {
             if self.mode != 22 {
                 break;
             }
+            self.quest_log.linkable = self.links_made() && self.session.quest_links_offer;
             ups.extend(self.quest_log.key(vui, &self.quests, k, down, now, &mut cues));
         }
         if self.mode == 22 {
+            self.quest_log.linkable = self.links_made() && self.session.quest_links_offer;
             let progress = &self.session.quest_progress;
             let quests = &self.quests;
             let tracked = |i: i32| usize::try_from(i).ok().and_then(|i| progress.get(i)).map(|q| quests.untracked.tracked(&q.name));
@@ -11721,6 +11732,9 @@ impl Play {
                     if !std::mem::take(&mut self.quest_from_hud) {
                         self.open_start_menu(false);
                     }
+                }
+                crate::questlog::QuestUp::Link(i) => {
+                    self.link_quest(i);
                 }
                 crate::questlog::QuestUp::Drop(i) => {
                     let m = self.quests.send_remove(i);
