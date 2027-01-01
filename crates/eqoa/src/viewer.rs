@@ -3533,6 +3533,10 @@ struct App {
     touch_script: Vec<(i64, u64, crate::touch::Phase, [f32; 2])>,
     /// Whether an editor has the keys and whether browser controller chat is active.
     typing: (bool, bool),
+    /// Android: a controller's button was used more lately than the screen
+    /// (`note_typing`).
+    #[cfg(target_os = "android")]
+    pad_last: bool,
     /// The system's input method: on, and where it was last told the caret is
     /// (`sync_ime`).
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -3765,6 +3769,8 @@ fn run_app(lib: Library, source: Source, play: Option<crate::play::Play>, pendin
             s
         },
         typing: (false, false),
+        #[cfg(target_os = "android")]
+        pad_last: false,
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         ime: (false, None),
         frames: crate::frames::Frames::default(),
@@ -4444,6 +4450,10 @@ impl App {
     fn poll_pad(&mut self, el: &ActiveEventLoop) {
         let (mut report, mut connected, motors) = self.pads.poll();
         self.arrival_pad(report.buttons);
+        #[cfg(target_os = "android")]
+        if report.buttons != 0 {
+            self.pad_last = true;
+        }
         // Read the physical buttons before adding the touchscreen's pad.
         #[cfg(any(target_arch = "wasm32", target_os = "android"))]
         let may_open_controller_chat = report.buttons != 0 && self.play.as_ref().is_some_and(|p| p.mode != 2);
@@ -5334,6 +5344,10 @@ impl App {
     /// there does.
     fn finger(&mut self, id: u64, phase: crate::touch::Phase, at: [f32; 2], size: (u32, u32)) {
         use crate::touch::Phase;
+        #[cfg(target_os = "android")]
+        if phase == Phase::Started {
+            self.pad_last = false;
+        }
         // A touch on a controller-opened chat's text brings the device's
         // keyboard up: a browser shows it only during the gesture, before a
         // queued touchpad click is handled in the next frame.
@@ -5509,7 +5523,9 @@ impl App {
     /// trade's chat line among them, `Play::keyboard_typing`), told to a page
     /// or Android when it changes: a phone's or a tablet's own keyboard comes
     /// up for it there (`web::want_text`, `android::want_text`), but not for
-    /// a controller-opened chat until its text is touched.
+    /// a controller-opened chat until its text is touched, nor on Android for
+    /// any other box (mail, a report) while a controller is what was used
+    /// last: the game's keyboard is its, and a touch brings the phone's.
     fn note_typing(&mut self) {
         let on = match self.host.as_ref() {
             Some(h) => h.pre.typing(),
@@ -5519,6 +5535,9 @@ impl App {
         let controller_chat = self.play.as_ref().is_some_and(|p| p.controller_chat());
         #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
         let controller_chat = false;
+        // (petition 7091: both keyboards came up over mail and reports)
+        #[cfg(target_os = "android")]
+        let controller_chat = controller_chat || (on && self.pad_last);
         let typing = (on, controller_chat);
         if typing != std::mem::replace(&mut self.typing, typing) {
             #[cfg(target_arch = "wasm32")]

@@ -5,6 +5,11 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2027-01-01 · Android: one keyboard for mail and reports too
+
+- **With a controller on Android, writing mail, a reply or a report now shows only the game's keyboard**, as chat does.
+  Touch the screen to type on your phone's keyboard instead.
+
 ## 2027-01-01 · Dense or far foliage no longer flickers
 
 - **Fixed: with Foliage Density above 1x or Foliage Distance past 100%, nearby plants could flicker as you turned

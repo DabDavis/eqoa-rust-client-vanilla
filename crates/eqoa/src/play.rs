@@ -14346,11 +14346,12 @@ impl Play {
         // a macro's lines (`quickchat`): the face of whichever was pressed
         // last, so a controller has its keys though `/macro` was typed
         let compact = compact && (self.keyboard || !self.quick.macro_typing());
-        // Android: with the phone's own keyboard up for the chat line, the
-        // game's letter grid is not drawn with it (petition 7091: "both phones
-        // keyboard and game keyboard comes up during chatting")
+        // Android: with the phone's own keyboard up for an edit box (the chat
+        // line, mail, a report), the game's letter grid is not drawn with it
+        // (petition 7091: "both phones keyboard and game keyboard comes up
+        // during chatting")
         #[cfg(target_os = "android")]
-        let compact = compact || (self.mode == 2 && self.edit.purpose == 0x0B0F_0000 && crate::android::keyboard_height() > 0);
+        let compact = compact || (crate::android::keyboard_height() > 0 && self.keyboard_typing());
         crate::editbox::set_pad_only(compact);
         let under_liquid = walker.cam.walk.is_under_liquid();
         let (start_stats, start_loc) = self.start_view(walker);
