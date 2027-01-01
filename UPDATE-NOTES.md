@@ -7,7 +7,7 @@ is put on the page by `.github/workflows/notes.yml`.
 
 ## 2027-01-01 · Advanced Weather: a low sun no longer whites out the sky
 
-- **Fixed: early and late in the day, a storm could turn the whole sky white toward the sun, sandstorms most of all.** Glow made it worse. The sky now keeps the storm's colour.
+- **Fixed: early and late in the day, a storm could turn the whole sky white toward the sun, blowing sand most of all.** Glow made it worse. The sky now keeps the storm's colour.
 - The sea no longer shows a fine weave under a storm at those hours.
 
 ## 2027-01-01 · Browser: the game goes on without Improved Sky if it won't load
