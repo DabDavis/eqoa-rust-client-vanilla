@@ -1541,8 +1541,9 @@ mod tests {
                 r.scroll_time = Some(t_s);
                 r.set_instances(&queue, &walker, &[at(Vec3::new(3.0 * (t_s * 2.0).cos(), 0.0, 5.0 * (t_s * 1.3).sin()))]);
                 // a light of the moment swaying within its leash, and a step
-                // off it every 13 frames; and a fire
-                let step = (k / 13) as f32;
+                // off it every 24 frames (its map then follows, at the end of
+                // the leash, through most of a sway); and a fire
+                let step = (k / 24) as f32;
                 let sway = Vec3::new((t_s * 9.0).sin(), 0.0, (t_s * 7.0).cos()) * (MOMENT_HOLD * 0.3);
                 let moment = lit::PointLight { at: origin + Vec3::new(-3.0 + step * 0.9, 2.0, 3.0 - step * 0.7) + sway, range: 14.0, color: Vec3::new(0.3, 0.5, 0.9), fixed: false, over_bake: false, key: (1 << 40) | 3 };
                 let fire = lit::PointLight { at: origin + Vec3::new(6.0, 2.5, -2.0), range: 14.0, color: Vec3::new(0.9, 0.5, 0.3), fixed: true, over_bake: false, key: 2 };

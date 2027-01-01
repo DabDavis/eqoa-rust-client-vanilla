@@ -374,7 +374,7 @@ fn a_sweep_over_a_thing_the_clock_moves_is_made_again() {
                 fresh.forget_sweeps();
                 let (got, want) = (ask(&mut w, x, z), ask(&mut fresh, x, z));
                 assert_eq!(got, want, "sprite {s} at {} ms, spot {i}", k * 170);
-                met += (want.4 == a) as u32;
+                met += (want.4 == a as i32) as u32;
                 moved += was.replace(want).is_some_and(|l| l != want) as u32;
             }
         }
