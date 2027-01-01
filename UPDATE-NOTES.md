@@ -5,6 +5,10 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2027-01-01 · A little less slowdown after long trips
+
+- **Fixed: after a lot of travel in one sitting, every frame took a little longer than it should.** Fires, smoke and other effects from places you had already left were still being worked out each frame.
+
 ## 2026-12-31 · Starting on older Intel graphics
 
 - **Fixed: on some Windows PCs with Intel graphics, the game closed by itself right as it started.**
