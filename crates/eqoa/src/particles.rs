@@ -110,16 +110,18 @@ impl Particles {
                 continue;
             }
             let act = &world.actors[inst.actor];
-            let c = match &inst.member {
-                Some(m) => Matrix44::mul(m, &act.object_to_world),
-                None => act.object_to_world,
-            };
-            let at = Vec3::new(c.m[3].x.0, c.m[3].y.0, c.m[3].z.0);
             let r = act.bound.r.0.max(1.0);
             let center = Vec3::new(act.bound.c.x.0, act.bound.c.y.0, act.bound.c.z.0);
             if !planes.iter().all(|p| p.dot(center.extend(1.0)) >= -r) {
                 continue;
             }
+            // after the test: this runs for every sprite of every zone walked
+            // through, and the emulated floats are slow
+            let c = match &inst.member {
+                Some(m) => Matrix44::mul(m, &act.object_to_world),
+                None => act.object_to_world,
+            };
+            let at = Vec3::new(c.m[3].x.0, c.m[3].y.0, c.m[3].z.0);
             let (def, flags) = (inst.def, inst.flags);
             let emitter = match inst.emitter {
                 Some(e) => e,
