@@ -5481,6 +5481,8 @@ pub fn capture_around(
     renderer.draw_tempest(&mut enc, st, &f.depth);
     if late {
         renderer.curve.finish_scene(queue, &mut enc);
+        let over = renderer.curve.scene_now();
+        let st = over.as_ref().unwrap_or(st);
         renderer.draw_tempest_drops(&mut enc, st, &f.depth);
         renderer.draw_plates(device, &mut enc, st, &f.depth, f.size);
     }

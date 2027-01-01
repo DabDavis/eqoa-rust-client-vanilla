@@ -2458,11 +2458,13 @@ fn draw_world(
     }
     if finishing || stormy {
         r.curve.finish_scene(queue, enc);
+        let over = r.curve.scene_now();
+        let color = over.as_ref().unwrap_or(t.color);
         if stormy {
-            r.draw_tempest_drops(enc, t.color, t.depth);
+            r.draw_tempest_drops(enc, color, t.depth);
         }
         if plates {
-            r.draw_plates(device, enc, t.color, t.depth, t.size);
+            r.draw_plates(device, enc, color, t.depth, t.size);
         }
     }
 }

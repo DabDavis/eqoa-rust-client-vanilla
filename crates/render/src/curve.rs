@@ -39,6 +39,8 @@ pub struct Curve {
     /// `finish_scene` ran its passes over this frame's scene: `apply` adds
     /// the glow
     finished: bool,
+    /// Edge Smoothing left this frame's scene in its own texture (`scene_now`)
+    smoothed: bool,
 }
 
 struct Gpu {
@@ -48,11 +50,14 @@ struct Gpu {
     table_view: wgpu::TextureView,
     /// the scene's texture, its size, its view and the bind group reading it
     scene: Option<((u32, u32), wgpu::Texture, wgpu::TextureView, wgpu::BindGroup)>,
+    /// Edge Smoothing's own texture and the bind group reading it, for a
+    /// scene it left there (`scene_now`) with no Glow
+    smoothed: Option<(wgpu::TextureView, wgpu::BindGroup)>,
 }
 
 impl Curve {
     pub(crate) fn new(format: wgpu::TextureFormat) -> Self {
-        Curve { format, table: None, saturation: 100, uploaded: None, gpu: None, pending: false, through: false, finish: crate::finish::Finish::new(), finished: false }
+        Curve { format, table: None, saturation: 100, uploaded: None, gpu: None, pending: false, through: false, finish: crate::finish::Finish::new(), finished: false, smoothed: false }
     }
 
     /// The table a level goes through (`None`: none, the picture as drawn).
@@ -95,10 +100,12 @@ impl Curve {
     /// `None`, the target itself.
     pub fn scene_target(&mut self, device: &wgpu::Device, size: (u32, u32)) -> Option<wgpu::TextureView> {
         self.finished = false;
+        self.smoothed = false;
         // none wanted: the texture let go
         if self.table_now().is_none() {
             if let Some(g) = &mut self.gpu {
                 g.scene = None;
+                g.smoothed = None;
             }
             self.finish.release();
             return None;
@@ -118,20 +125,17 @@ impl Curve {
                 view_formats: &[],
             });
             let view = texture.create_view(&Default::default());
-            let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("curve"),
-                layout: &g.layout,
-                entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
-                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&g.table_view) },
-                ],
-            });
+            let bind = g.reads(device, &view);
             g.scene = Some((size, texture, view, bind));
         }
         self.pending = true;
         let view = g.scene.as_ref().map(|s| s.2.clone());
         if let Some(v) = &view {
             self.finish.prepare(device, format, size, v, &g.table_view);
+            let own = self.finish.smoothed();
+            if g.smoothed.as_ref().map(|(v, _)| v) != own {
+                g.smoothed = own.map(|v| (v.clone(), g.reads(device, v)));
+            }
         }
         view
     }
@@ -151,6 +155,14 @@ impl Curve {
         }
         let Some((_, texture, _, _)) = self.gpu.as_ref().and_then(|g| g.scene.as_ref()) else { return };
         self.finished = self.finish.run(queue, encoder, texture);
+        self.smoothed = self.finish.smoothed().is_some();
+    }
+
+    /// Where this frame's scene is after `finish_scene`, when that is no
+    /// longer where `scene_target` had it drawn: what is drawn over the scene
+    /// from then on (the name plates) goes here.
+    pub fn scene_now(&self) -> Option<wgpu::TextureView> {
+        self.finish.smoothed().filter(|_| self.smoothed).cloned()
     }
 
     /// The scene's texture, while there is one (a test writes into it).
@@ -164,6 +176,8 @@ impl Curve {
         if !std::mem::take(&mut self.pending) {
             return;
         }
+        let over = self.scene_now();
+        self.smoothed = false;
         let (Some(table), Some(g)) = (self.table_now(), self.gpu.as_ref()) else { return };
         let Some((_, _, _, bind)) = &g.scene else { return };
         if self.uploaded != Some(table) {
@@ -176,9 +190,10 @@ impl Curve {
             self.uploaded = Some(table);
         }
         // Glow: the scene and its light through the table (`finish`)
-        if std::mem::take(&mut self.finished) && self.finish.composite(encoder, target) {
+        if std::mem::take(&mut self.finished) && self.finish.composite(encoder, target, over.is_some()) {
             return;
         }
+        let bind = g.smoothed.as_ref().filter(|_| over.is_some()).map_or(bind, |(_, b)| b);
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("curve"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -199,6 +214,18 @@ impl Curve {
 }
 
 impl Gpu {
+    /// What the curve's pass reads for the scene in `scene`.
+    fn reads(&self, device: &wgpu::Device, scene: &wgpu::TextureView) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("curve"),
+            layout: &self.layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(scene) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&self.table_view) },
+            ],
+        })
+    }
+
     fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
         let texture = |binding| wgpu::BindGroupLayoutEntry {
             binding,
@@ -237,6 +264,6 @@ impl Gpu {
             view_formats: &[],
         });
         let table_view = table.create_view(&Default::default());
-        Gpu { layout, pipeline, table, table_view, scene: None }
+        Gpu { layout, pipeline, table, table_view, scene: None, smoothed: None }
     }
 }
