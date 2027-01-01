@@ -1289,6 +1289,17 @@ mod tests {
         }
     }
 
+    /// A body is marked as far as it can be told from the ground, and in a
+    /// storm no farther than its fog lets anything be seen.
+    #[test]
+    fn bodies_are_marked_as_far_as_they_are_seen() {
+        let v = |fog, storm_fog| View { fog, storm_fog, ..View::daylight(glam::Mat4::IDENTITY) };
+        assert_eq!(movers_reach(&v(None, 1.0)), MOVERS_REACH);
+        assert_eq!(movers_reach(&v(Some((5.0, 36.0, Vec3::ONE)), 1.0)), 36.0 + MOVERS_SPARE);
+        assert_eq!(movers_reach(&v(Some((5.0, 400.0, Vec3::ONE)), 1.0)), MOVERS_REACH);
+        assert_eq!(movers_reach(&v(Some((5.0, 36.0, Vec3::ONE)), 0.9)), MOVERS_REACH, "a fog by the view's depth ends farther off at the sides");
+    }
+
     #[test]
     fn the_small_size() {
         assert_eq!((small((1920, 1080), true), small((2560, 1440), true), small((3840, 2160), true)), ((480, 270), (640, 360), (640, 360)));
