@@ -573,12 +573,34 @@ impl<K: std::hash::Hash + Eq + Clone> Ram<K> {
     /// of the least recently used of those no more wanted than it (the least
     /// wanted first); where that is not enough a drawn one is kept anyway
     /// (a frame wants it now) and any other refused. Whether it was kept.
+    ///
+    /// A zone's may also let go of the least recently drawn ones, as long as
+    /// those drawn keep half the budget: nothing else makes a drawn file less
+    /// wanted, so once those of the places left behind filled the memory,
+    /// every later zone's files were read ahead, refused, and read again on
+    /// being drawn, until the client was started again.
     pub fn insert(&mut self, key: K, prep: Arc<Prepared>, prio: Prio, budget: u64) -> bool {
         self.remove(&key);
         let bytes = prep.bytes();
         if self.used + bytes > budget {
             let mut order: Vec<(Prio, u64, K)> = self.entries.iter().filter(|(_, e)| e.prio <= prio).map(|(k, e)| (e.prio, e.stamp, k.clone())).collect();
             order.sort_by_key(|(p, s, _)| (*p, *s));
+            if prio == Prio::Zone {
+                let mut drawn: Vec<(u64, u64, &K)> = self.entries.iter().filter(|(_, e)| e.prio == Prio::Drawn).map(|(k, e)| (e.stamp, e.bytes, k)).collect();
+                drawn.sort_by_key(|d| d.0);
+                let mut left: u64 = drawn.iter().map(|d| d.1).sum();
+                // after the precache's, before any zone's: those are this
+                // zone's own, most likely
+                let mut at = order.partition_point(|o| o.0 == Prio::Background);
+                for (stamp, bytes, k) in drawn {
+                    if left - bytes < budget / 2 {
+                        break;
+                    }
+                    left -= bytes;
+                    order.insert(at, (Prio::Drawn, stamp, k.clone()));
+                    at += 1;
+                }
+            }
             let freeable: u64 = order.iter().map(|(_, _, k)| self.entries[k].bytes).sum();
             if prio != Prio::Drawn && self.used - freeable + bytes > budget {
                 self.refused += 1;
@@ -979,7 +1001,9 @@ mod tests {
     /// The memory's budget: a drawn file lets go of the least recently used
     /// precached ones first, then zones', then drawn ones; a precache file
     /// never lets go of a drawn or zone one (refused instead), nor a zone's
-    /// of a drawn one; a drawn one is kept even past the budget.
+    /// of a drawn one while those hold no more than half of it
+    /// (`a_zones_files_come_in_after_long_travel`); a drawn one is kept even
+    /// past the budget.
     #[test]
     fn memory_by_priority_then_use() {
         const MB: usize = 1 << 20;
@@ -1006,6 +1030,34 @@ mod tests {
         assert!(ram.insert(11, prep(8 * MB), Prio::Drawn, budget));
         assert!(ram.used() >= 8 * MB as u64);
         assert_eq!(ram.refused, 2);
+    }
+
+    /// Memory full of files drawn on the way here: the next zone's come in,
+    /// in place of those drawn longest ago, until the drawn ones are down to
+    /// half the budget; a file drawn again is not one of the oldest. The
+    /// controls: the precache's are still refused, and one zone file too
+    /// large for the other half is too, with nothing let go for it.
+    #[test]
+    fn a_zones_files_come_in_after_long_travel() {
+        const MB: usize = 1 << 20;
+        let budget = 8 * MB as u64;
+        let mut ram: Ram<u32> = Ram::default();
+        for k in 0..8 {
+            assert!(ram.insert(k, prep(MB), Prio::Drawn, budget));
+        }
+        ram.get(&0, Prio::Drawn);
+        assert!(!ram.insert(50, prep(MB), Prio::Background, budget), "the control: the precache's");
+        assert!(!ram.insert(51, prep(5 * MB), Prio::Zone, budget), "the control: past half");
+        assert_eq!((ram.len(), ram.evicted, ram.refused), (8, 0, 2), "nothing let go for a refused one");
+        for k in 100..104 {
+            assert!(ram.insert(k, prep(MB), Prio::Zone, budget), "zone file {k}");
+        }
+        assert!((1..5).all(|k| !ram.contains(&k)), "the longest undrawn went");
+        assert!([0, 5, 6, 7].iter().all(|k| ram.contains(k)), "half the budget stays drawn");
+        // and the next zone's in place of the last one's, no more of the drawn
+        assert!(ram.insert(104, prep(MB), Prio::Zone, budget));
+        assert!(!ram.contains(&100) && [0, 5, 6, 7].iter().all(|k| ram.contains(k)));
+        assert!(ram.used() <= budget);
     }
 
     /// The queue gives the most wanted first, in order within each.
