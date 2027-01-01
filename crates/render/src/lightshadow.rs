@@ -682,6 +682,11 @@ pub(crate) struct Points {
     /// and their caches whole, a cache's face copied into its live one by
     /// the GPU's copy rather than by a pass writing each texel's depth.
     blit: Option<(wgpu::Texture, wgpu::Texture)>,
+    /// Drawn by that pass all the same: a built-in card turns a depth texture
+    /// into plain texels and back for each copy, which cost it a tenth of a
+    /// town's frame; drawn, a face's 16 bits are the same
+    /// (`a_face_drawn_over_is_the_face_copied`).
+    by_pass: std::cell::Cell<bool>,
     /// The casters: alpha tested, and a solid layer's, depth alone.
     caster: wgpu::RenderPipeline,
     solid: wgpu::RenderPipeline,
@@ -865,6 +870,7 @@ impl Points {
             live,
             cache,
             blit: blit.then_some((live_map, cache_map)),
+            by_pass: std::cell::Cell::new(crate::built_in(&crate::device_info(device))),
             caster,
             solid,
             mover,
@@ -1087,7 +1093,7 @@ impl Points {
                 }
                 let layer = (k * 6 + face) as u32;
                 drawn.copied += 1;
-                if let Some((live, cache)) = &self.blit {
+                if let Some((live, cache)) = self.blit.as_ref().filter(|_| !self.by_pass.get()) {
                     // the cache's face as it is, then the movers over it
                     let layer_of = |texture| wgpu::TexelCopyTextureInfo { texture, mip_level: 0, origin: wgpu::Origin3d { x: 0, y: 0, z: layer }, aspect: wgpu::TextureAspect::All };
                     encoder.copy_texture_to_texture(layer_of(cache), layer_of(live), wgpu::Extent3d { width: self.size, height: self.size, depth_or_array_layers: 1 });
@@ -1421,6 +1427,48 @@ fn opaque(passes: &[Material]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The pass that draws a kept face into its live one (`Points::by_pass`)
+    /// writes every one of the format's 65,536 depths as it is.
+    #[test]
+    fn a_face_drawn_over_is_the_face_copied() {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::from_env().unwrap_or_default(), ..Default::default() })) else {
+            eprintln!("SKIP: no graphics adapter");
+            return;
+        };
+        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+        let mut r = Renderer::new(&device, &queue, crate::TARGET_FORMAT);
+        r.set_dynamic_lighting(&device, true);
+        r.set_light_shadows(&device, true);
+        let p = r.points.as_ref().unwrap();
+        let Some((live, cache)) = &p.blit else {
+            eprintln!("SKIP: no copies of depth here");
+            return;
+        };
+        let n = p.size;
+        let extent = wgpu::Extent3d { width: n, height: n, depth_or_array_layers: 1 };
+        let layout = wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(n * 2), rows_per_image: None };
+        let depths: Vec<u16> = (0..n * n).map(|k| (k % 65_536) as u16).collect();
+        queue.write_texture(cache.as_image_copy(), bytemuck::cast_slice(&depths), layout, extent);
+        let back = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (n * n * 2) as u64, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
+        let mut enc = device.create_command_encoder(&Default::default());
+        {
+            // (the faces' uniform as made, all nothing: the first layer)
+            let mut pass = p.pass(&mut enc, &p.live[0]);
+            pass.set_pipeline(&p.copy);
+            pass.set_bind_group(0, &p.face_bgs[0], &[]);
+            pass.set_bind_group(1, &p.copy_bg, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        enc.copy_texture_to_buffer(live.as_image_copy(), wgpu::TexelCopyBufferInfo { buffer: &back, layout }, extent);
+        queue.submit([enc.finish()]);
+        back.slice(..).map_async(wgpu::MapMode::Read, |r| r.unwrap());
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        let out: Vec<u16> = bytemuck::cast_slice(&back.slice(..).get_mapped_range().unwrap()).to_vec();
+        assert!(n * n >= 65_536, "every depth is in the face");
+        assert_eq!(out.iter().zip(&depths).filter(|(a, b)| a != b).count(), 0);
+    }
 
     /// A solid box from `lo` to `hi`.
     fn block(lo: Vec3, hi: Vec3) -> esf::Model {
