@@ -174,7 +174,7 @@ mod tests {
         let mut m = r.upload(&device, &queue, &flat, &[IDENTITY], &|_| None);
         let eye = Vec3::new(0.0, 4.0, 3.0);
         let vp = glam::camera::rh::proj::directx::perspective(60f32.to_radians(), 1.0, 0.3, 200.0) * glam::camera::rh::view::look_at_mat4(eye, Vec3::ZERO, Vec3::Y);
-        let view = View { eye, sun: Vec3::splat(0.7), sun_dir: Vec3::new(0.2, -1.0, 0.3).normalize(), ..View::daylight(vp) };
+        let view = View { eye, sun: Vec3::splat(0.7), sun_dir: Vec3::new(0.2, -1.0, 0.3).normalize(), lights: Some(crate::lit::Lights::new(&[])), ..View::daylight(vp) };
         let shot = |r: &mut Renderer, m: &crate::GpuModel| crate::capture(&device, &queue, r, 64, 64, &view, &[Draw::Model(m)], None);
         let places = |m: &crate::GpuModel| m.kept.borrow().iter().map(|k| (k.place, k.bundle.is_some())).collect::<Vec<_>>();
         let first = shot(&mut r, &m);

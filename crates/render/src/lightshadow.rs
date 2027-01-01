@@ -1500,7 +1500,8 @@ mod tests {
     /// shadows are seen.
     #[test]
     fn a_face_left_out_is_right_when_next_seen() {
-        const SIZE: u32 = 160;
+        // (a row of it copied is a multiple of 256 bytes)
+        const SIZE: u32 = 192;
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
         let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
             eprintln!("SKIP: no graphics adapter");
