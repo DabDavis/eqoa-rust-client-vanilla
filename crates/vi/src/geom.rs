@@ -164,6 +164,32 @@ impl<M: Model> Plane<M> {
         v.x * self.n.x + v.y * self.n.y + v.z * self.n.z + self.d
     }
 
+    /// Whether `distance(v)` is past `r` or short of it, where the host's sum
+    /// says so for certain: clear of `r` by more than both sums' rounding
+    /// (each of the model's seven steps is within 2^-22 of what goes through
+    /// it). None for anything nearer, or of a size that saturates or flushes.
+    #[inline]
+    fn clear_of(&self, v: &Vect3<M>, r: F<M>) -> Option<bool> {
+        let [x, y, z, nx, ny, nz, d, r] = [v.x, v.y, v.z, self.n.x, self.n.y, self.n.z, self.d, r].map(|f| f.0 as f64);
+        let (px, py, pz) = (x * nx, y * ny, z * nz);
+        let over = px + py + pz + d - r;
+        let slack = (px.abs() + py.abs() + pz.abs() + d.abs() + r.abs()) * 4e-6 + 1e-12;
+        let size = x.abs() + y.abs() + z.abs() + nx.abs() + ny.abs() + nz.abs() + d.abs() + r.abs();
+        (over.abs() > slack && size < 1e12).then_some(over > 0.0)
+    }
+
+    /// `r < distance(v)`, mostly without the model's sum (`clear_of`).
+    #[inline]
+    pub fn farther(&self, v: &Vect3<M>, r: F<M>) -> bool {
+        self.clear_of(v, r).unwrap_or_else(|| r < self.distance(v))
+    }
+
+    /// `distance(v) < r`, the same way.
+    #[inline]
+    pub fn nearer(&self, v: &Vect3<M>, r: F<M>) -> bool {
+        self.clear_of(v, r).map_or_else(|| self.distance(v) < r, |past| !past)
+    }
+
     /// `operator()(a, b, c)`: the plane through a triangle; 0 when degenerate.
     pub fn from_tri(&mut self, a: &Vect3<M>, b: &Vect3<M>, c: &Vect3<M>) -> i32 {
         let u = Vect3::new(b.x - a.x, b.y - a.y, b.z - a.z);
@@ -348,6 +374,46 @@ mod tests {
             }
         }
         differ
+    }
+
+    /// `farther` is `r < distance(v)`, and `nearer` the other way, on both arithmetics: a walk's places and
+    /// planes, points put within a few rounding steps of the plane and the
+    /// distance, and floats of every kind. The control: the host's sum alone
+    /// is not.
+    #[test]
+    fn farther_and_nearer_are_the_models_answers() {
+        fn run<M: Model>() -> (u32, u32) {
+            let mut seed = 23u64;
+            let (mut yes, mut alone) = (0, 0);
+            for i in 0..600_000u32 {
+                let mut q = [0.0f32; 8].map(|_| floats(&mut seed));
+                if i % 4 != 0 {
+                    // a unit normal, a place in the world, and d for a distance near r
+                    let u = |f: f32| (f.to_bits() >> 3) as f32 / (1u64 << 29) as f32 - 0.5;
+                    let n = glam_free_unit([u(q[3]), u(q[4]), u(q[5])]);
+                    q = [u(q[0]) * 60_000.0, u(q[1]) * 500.0, u(q[2]) * 60_000.0, n[0], n[1], n[2], 0.0, if i % 3 == 0 { 0.0 } else { u(q[7]).abs() * 50.0 }];
+                    let sum = q[0] as f64 * n[0] as f64 + q[1] as f64 * n[1] as f64 + q[2] as f64 * n[2] as f64;
+                    let off = [0.0, 1e-3, 0.02, 0.3, 20.0][(i % 5) as usize] * u(q[6] + i as f32) as f64;
+                    q[6] = (q[7] as f64 - sum + off) as f32;
+                }
+                let [x, y, z, a, b, c, d, r] = q.map(F::<M>::new);
+                let (p, v) = (Plane { n: Vect3::new(a, b, c), d }, Vect3::new(x, y, z));
+                let want = r < p.distance(&v);
+                assert_eq!(p.farther(&v, r), want, "{q:?}");
+                assert_eq!(p.nearer(&v, r), p.distance(&v) < r, "{q:?}");
+                yes += want as u32;
+                let host = (q[0] as f64 * q[3] as f64 + q[1] as f64 * q[4] as f64 + q[2] as f64 * q[5] as f64 + q[6] as f64) > q[7] as f64;
+                alone += (host != want) as u32;
+            }
+            (yes, alone)
+        }
+        fn glam_free_unit(v: [f32; 3]) -> [f32; 3] {
+            let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt().max(1e-6);
+            v.map(|x| x / l)
+        }
+        for (yes, alone) in [run::<Ee>(), run::<Ieee>()] {
+            assert!((30_000..500_000).contains(&yes) && alone > 500, "{yes} past, the host alone wrong on {alone}");
+        }
     }
 
     /// Four lanes at once are the scalar operations bit for bit, on the

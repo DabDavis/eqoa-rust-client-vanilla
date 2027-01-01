@@ -2247,10 +2247,13 @@ impl<M: Model> Rend<'_, M> {
 fn volume_sides<M: Model>(pl: &Plane<M>, verts: &[Vect3<M>]) -> (bool, bool) {
     let (mut front, mut back) = (false, false);
     for p in verts {
-        if F::ZERO < pl.distance(p) {
+        if pl.farther(p, F::ZERO) {
             front = true;
         } else {
             back = true;
+        }
+        if front && back {
+            break;
         }
     }
     (front, back)
@@ -2416,10 +2419,10 @@ impl<M: Model> World<M> {
         }
         self.render_through_portals(z, r, v);
         if self.zones[z].rooms[r].bbox.distance_squared(&v.eye) < v.view_dist * v.view_dist {
-            let room = &self.zones[z].rooms[r];
-            let list: Vec<usize> = room.actors.iter().chain(room.moving.iter()).copied().collect();
-            for a in list {
-                self.raster_actor(a, v);
+            let World { zones, actors, stamp, .. } = self;
+            let room = &zones[z].rooms[r];
+            for &a in room.actors.iter().chain(&room.moving) {
+                raster_actor(actors, *stamp, a, v);
             }
         }
     }
@@ -2465,43 +2468,34 @@ impl<M: Model> World<M> {
             }
         }
     }
+}
 
-    /// `VIScene::RasterActor`'s tests, as far as its stamp.
-    fn raster_actor(&mut self, i: usize, v: &mut Rend<M>) {
-        let Some(a) = self.actors.get(i) else { return };
-        if a.stamp80 == self.stamp || a.flags & 5 != 0 {
-            return;
-        }
-        let Some(off) = (v.off)(i) else { return };
-        let (dx, dy, dz) = (a.location.x - v.eye.x, a.location.y - v.eye.y, a.location.z - v.eye.z);
-        let d2 = dx * dx + dy * dy + dz * dz;
-        if !(d2 < off * off) {
-            return;
-        }
-        if v.clip.cull_sphere(&a.bound) {
-            return;
-        }
-        self.actors[i].stamp80 = self.stamp;
-        v.out.push(i);
+/// `VIScene::RasterActor`'s tests, as far as its stamp.
+fn raster_actor<M: Model>(actors: &mut [Actor<M>], stamp: i32, i: usize, v: &mut Rend<M>) {
+    let Some(a) = actors.get_mut(i) else { return };
+    if a.stamp80 == stamp || a.flags & 5 != 0 {
+        return;
     }
+    let Some(off) = (v.off)(i) else { return };
+    let (dx, dy, dz) = (a.location.x - v.eye.x, a.location.y - v.eye.y, a.location.z - v.eye.z);
+    let d2 = dx * dx + dy * dy + dz * dz;
+    if !(d2 < off * off) {
+        return;
+    }
+    if v.clip.cull_sphere(&a.bound) {
+        return;
+    }
+    a.stamp80 = stamp;
+    v.out.push(i);
 }
 
 fn split<M: Model>(pl: &Plane<M>, b: &Sphere<M>, corners: &[Vect3<M>; 8]) -> (bool, bool) {
-    let d = pl.distance(&b.c);
-    if b.r < d {
+    if pl.farther(&b.c, b.r) {
         (true, false)
-    } else if d < -b.r {
+    } else if pl.nearer(&b.c, -b.r) {
         (false, true)
     } else {
-        let (mut front, mut back) = (false, false);
-        for c in corners {
-            if F::ZERO < pl.distance(c) {
-                front = true;
-            } else {
-                back = true;
-            }
-        }
-        (front, back)
+        volume_sides(pl, corners)
     }
 }
 

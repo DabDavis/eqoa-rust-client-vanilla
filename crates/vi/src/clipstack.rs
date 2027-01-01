@@ -157,7 +157,7 @@ impl<M: Model> ClipStack<M> {
     /// from any one plane than the radius.
     pub fn cull_sphere(&self, s: &Sphere<M>) -> bool {
         let (_, planes) = self.top();
-        planes.iter().any(|p| s.r < s.c.x * p.n.x + s.c.y * p.n.y + s.c.z * p.n.z + p.d)
+        planes.iter().any(|p| p.farther(&s.c, s.r))
     }
 
     /// `CullByTop(const VIBBox &)`: per plane, the corner furthest along the
@@ -168,7 +168,7 @@ impl<M: Model> ClipStack<M> {
             let x = if F::ZERO <= p.n.x { b.min.x } else { b.max.x };
             let y = if F::ZERO <= p.n.y { b.min.y } else { b.max.y };
             let z = if F::ZERO <= p.n.z { b.min.z } else { b.max.z };
-            F::ZERO < x * p.n.x + y * p.n.y + z * p.n.z + p.d
+            p.farther(&Vect3::new(x, y, z), F::ZERO)
         })
     }
 
