@@ -2,9 +2,9 @@
 //! reply 0x0E02, a stale serial dropped), `VIWndWhoList` (ten rows of name,
 //! race, class and level in a titled window, "searching..." while the reply
 //! is out) and `VIWndOptionList`, the popup a row opens: Tell (the edit box,
-//! then `/t name text`), Invite (`InviteToGroup`), Mail (not ported). A
-//! pointer (`pointer`) selects a row and opens its popup from the selection;
-//! off the popup it closes it.
+//! then `/t name text`), Invite (`InviteToGroup`), Mail (a letter to the
+//! player over the list: `Play::buddy_mail`). A pointer (`pointer`) selects
+//! a row and opens its popup from the selection; off the popup it closes it.
 //!
 //! Not the game's: the rows' order. The game shows the list as the server
 //! sent it; here it is sorted (`Sort`, F3 20261023-085524 and -090229, the
@@ -484,7 +484,7 @@ pub enum WhoUp {
     /// Invite: `InviteToGroup` with the row as a `VIInviteRec` (its +0x1C
     /// the id)
     Invite(String, u32),
-    /// Mail: the gram window (not ported)
+    /// Mail: the list's own compose, `name` its To
     Mail(String),
 }
 
@@ -751,7 +751,7 @@ impl WhoList {
             let c = UI_COLORS[(i == self.sel) as usize];
             let race = crate::racelabel::short(&e.name).map_or_else(|| w(race_word(e.race)), |s| wide(&s));
             let class = crate::classlabel::long(&e.name).map_or_else(|| w(class_word(e.class)), |s| wide(&s));
-            self.window.text_box(vui, r, &wide(&e.name), x[0], row, x[1] - x[0], 1, c, 2);
+            lang::plain(|| self.window.text_box(vui, r, &wide(&e.name), x[0], row, x[1] - x[0], 1, c, 2));
             self.window.text_box(vui, r, &race, x[1], row, x[2] - x[1], 1, c, 2);
             self.window.text_box(vui, r, &class, x[2], row, x[3] - x[2], 1, c, 2);
             self.window.text_box(vui, r, &wide(&e.level.to_string()), x[3], row, width - x[3] - 40, 1, c, 2);
@@ -767,7 +767,7 @@ impl WhoList {
         // patch's, with its keys and its word, when it sorts
         let legend = match &self.patch {
             Some(p) => crate::searchwnd::format(&p.legend, &[&w(212), &w(161), &w(811), &p.sort_word], 256),
-            None => wide(&format!("|x{}   |t{}   |s{}   |c{}: {}", word(212), word(161), word(811), SORT, word(self.sort.word()))),
+            None => wide(&format!("|x{}   |t{}   |s{}   |c{}", word(212), word(161), word(811), lang::fill("Sort: {}", &[&word(self.sort.word())]))),
         };
         self.window.text_box(vui, r, &legend, 30, 12, width - 60, 1, c0, 0);
         self.ticks -= 1;

@@ -31,6 +31,12 @@ mod liveplay;
 mod duelplay;
 #[path = "recordplay.rs"]
 mod recordplay;
+#[path = "chessplay.rs"]
+mod chessplay;
+#[path = "groupfinderplay.rs"]
+mod groupfinderplay;
+#[path = "guildfinderplay.rs"]
+mod guildfinderplay;
 #[path = "bestiaryplay.rs"]
 mod bestiaryplay;
 #[path = "raidplay.rs"]
@@ -53,6 +59,8 @@ mod mercplay;
 mod dyeplay;
 #[path = "autoplay.rs"]
 mod autoplay;
+#[path = "onehandplay.rs"]
+mod onehandplay;
 #[path = "spellgems.rs"]
 mod spellgems;
 #[path = "macroplay.rs"]
@@ -60,6 +68,8 @@ mod macroplay;
 #[path = "acctplay.rs"]
 mod acctplay;
 pub use mercplay::{ENTRY as MERC_ENTRY, MSG_DISMISS_MERC};
+pub(crate) use acctplay::PASTE_PURPOSE;
+pub(crate) use mapsuggest::LEVEL_PURPOSE;
 
 use crate::walker::{Placing, Spawn, Walker};
 use esf::Library;
@@ -143,7 +153,8 @@ struct Puppet {
     /// The world box of its posed skeleton's nodes this frame (min, max),
     /// which a mouse click hits as well as its upright (`creature_at_for`:
     /// a drake's wings, a horse's length, a giant's breadth; Heirloom 4502).
-    pick_box: Option<([f32; 3], [f32; 3])>,
+    /// Made when asked for (`Puppet::pick_box`); whether it has one.
+    boxed: bool,
     /// Slot 4's place this frame (`CalcSlotWorldTransform(4)`), which a
     /// damage number floats from.
     slot4_at: Option<[f32; 3]>,
@@ -162,6 +173,8 @@ struct Puppet {
     /// The art it was built in (`esf::Library::view_for` its model): a model
     /// the 2002 disc has is built whole as that disc has it, F9 rebuilds it.
     era: esf::Era,
+    /// The items' art it was dressed in (`Library::items_drawn`).
+    items: u64,
     /// The textures it was built with (`texpack::generation`): a texture
     /// pack turned on or off rebuilds it.
     textures: u64,
@@ -176,7 +189,7 @@ struct Puppet {
     lights: Option<crate::toys::Lights>,
     /// A server's race's look its body took (`raceopts`: a player's, by its
     /// name): another, or one gone, rebuilds it.
-    race_look: Option<std::rc::Rc<net::raceopts::Look>>,
+    race_look: Option<std::sync::Arc<net::raceopts::Look>>,
     /// The tint the server names for its body (`npctint`: an NPC's, by its
     /// name): another, or one gone, rebuilds it.
     tint: Option<crate::npctint::Tint>,
@@ -209,6 +222,9 @@ struct Puppet {
     /// Dressed as a player's character (`dressed_as_player`: a player's, or a
     /// server's mercenary's): a merc told after it was made is made anew.
     player: bool,
+    /// Made with nothing worn, a were form (`bare_were`): Were Form Armor
+    /// turned on or off makes it anew.
+    bare: bool,
     /// Feet on Slopes' fit of its legs to the ground (`feet`).
     plant: crate::feet::Plant,
     /// Whether it treads the ground as it was last posed, near the eye and its
@@ -305,6 +321,9 @@ pub struct Plate {
     pub at: [f32; 3],
     pub color: [f32; 4],
     pub name: String,
+    /// `name` in the player's language, a creature's that has one there: drawn
+    /// in its place once the plates' font has its letters (`in_language`)
+    pub shown: Option<String>,
     pub tag: Option<String>,
     pub mark: Option<u8>,
     /// Debuff Icons (petition 2997): the player's harmful effects on the
@@ -334,6 +353,15 @@ fn mark_size(w: f32) -> f32 {
     MARK_SIZE * (MARK_NEAR / w.max(1e-3)).clamp(MARK_SCALE.0, MARK_SCALE.1)
 }
 
+/// What play holds most of, taken out of it (`Play::heavy`).
+pub struct Heavy {
+    _bodies: Vec<Option<Puppet>>,
+    _own: Option<Puppet>,
+    _spells: Option<crate::spells::Spells>,
+    _hud: Option<(crate::ui::Vui, crate::ui::UiAssets, crate::hud::Hud)>,
+    _map: crate::map::Heavy,
+}
+
 /// Out of the world, nothing the server turned off stays off
 /// (`settings::qol`): the pregame's Extended, and the next server until it
 /// says, have every addition.
@@ -348,6 +376,15 @@ pub struct FrameTimings {
     pub packets: f64,
     pub creatures: f64,
 }
+
+/// What a line for LFG is answered with while it is closed.
+const LFG_CLOSED_LINE: &str = "LFG is closed. Type /l on to open it.";
+
+/// A line for the chat box until the box takes it: as shown, its colour, its
+/// time, its links, its speaker's name, whether it is for the box looked at
+/// (`add_chat_here`), and the English of one of the client's own that is
+/// shown in the player's language.
+type ChatPending = (String, [f32; 4], u32, Vec<net::itemlink::ChatLink>, Option<(u16, u16)>, bool, Option<String>);
 
 pub struct Play {
     pub session: Session,
@@ -390,6 +427,10 @@ pub struct Play {
     /// its pad key, and when it walks next (`bar_hold_tick`)
     bar_hold: Option<(crate::hudmenu::Key, i32, i64)>,
     pc_gems: spellgems::SpellGems,
+    /// One-Handed Mode (`onehand`, `onehandplay`)
+    one_hand: onehandplay::State,
+    /// the mouse steers with no button held (`mouse::Mouse::steer_lock`)
+    pub steer_locked: bool,
     /// The quick bars' auto slots and auto targeting (`autocast`, `autoplay`).
     pub autocast: crate::autocast::AutoCast,
     /// Quick-chat lines on the bars' slots, and one held for a slot
@@ -435,6 +476,9 @@ pub struct Play {
     /// Each player's jump as drawn, by slot (`jump::Air`): its fall in by the
     /// top of its arc, its landing played once it comes down.
     airs: Vec<crate::jump::Air>,
+    /// Where each creature last had a floor since its last update, by slot:
+    /// what one not heard of for a while goes back to (`late`).
+    footing: Vec<crate::late::Footing>,
     /// Each slot's creature carried by a flying vehicle (`carried_by`): the
     /// sleigh's team, Santa at the reins, its riders. Carried along their
     /// velocity like the vehicle, never stood on a floor.
@@ -520,6 +564,11 @@ pub struct Play {
     /// `DrawReticle`'s static `s_reticleAlpha`: 1 as the target changes,
     /// then 0.05 less a frame of the game's, down to 0.5.
     reticle_alpha: F<Ee>,
+    /// The reticle for two eyes (`reticle_probe`): its place in the world
+    /// while the manual camera aims, and its alpha since the last of the
+    /// game's frames.
+    reticle_at: Option<glam::Vec3>,
+    reticle_shown: Option<f32>,
     /// `m_p50318`: the pad's mode last frame (1 a DualShock read).
     pad_mode: i32,
     /// `CycleTarget`'s static `lastGroup`.
@@ -561,7 +610,7 @@ pub struct Play {
     ui_assets: Option<crate::ui::UiAssets>,
     /// The art the HUD's layer was made in, and the textures
     /// (`texpack::generation`) it was made with (`attach_ui`).
-    ui_art: Option<(esf::Era, u64)>,
+    ui_art: Option<(esf::Era, u64, u64)>,
     /// CLIENT's and SUPPORT's images taken up (`take_modules`).
     modules_taken: [bool; 2],
     /// The HUD, once the viewer has a device (`attach_ui`): `VIUI`, the
@@ -593,7 +642,7 @@ pub struct Play {
     /// Chat lines waiting for the chat box, with when they came, their item
     /// links (`itemlink`), their speaker, and whether the line is for the box
     /// the player is looking at rather than its kind's tab (`add_chat_here`).
-    chat_pending: Vec<(String, [f32; 4], u32, Vec<net::itemlink::ChatLink>, Option<(u16, u16)>, bool)>,
+    chat_pending: Vec<ChatPending>,
     /// Item links (`itemlink`): the windows open; the chat line kept with its
     /// links (cancelled with a link in it: until it is sent or emptied); the
     /// events read this frame counted, and the links of the line the next one
@@ -628,8 +677,13 @@ pub struct Play {
     /// answers, 9 a dialog showing, 13 the start menu, 14 a message box,
     /// 12 the trainer, 22 the quest journal, 40 Class Mastery, 41 factions, 35 the who list.
     pub mode: i32,
-    /// `m_dialogs`: dialogs waiting while another mode is up (at most 11).
-    dialogs: std::collections::VecDeque<Vec<u16>>,
+    /// `m_dialogs`: dialogs waiting while another mode is up (at most 11),
+    /// and whether each is a point notice (`point_up`).
+    dialogs: std::collections::VecDeque<(Vec<u16>, bool)>,
+    /// The dialog showing is a training or mastery point's notice
+    /// (`point_notice`), which comes by itself and holds no Auto Cast
+    /// (`window_holds`).
+    point_up: bool,
     /// `VIWndPrivChat`: the dialog box.
     priv_chat: crate::dialog::PrivChat,
     /// `VIWndResponse`: a dialog's answers.
@@ -689,7 +743,12 @@ pub struct Play {
     /// frames between the game's keep (`DeathCamera` swings by a step a
     /// frame of the game's).
     death_ms: i64,
-    death_eye: Option<(Vect3<Ee>, Vect3<Ee>)>,
+    /// the last step's eye and look, and the one's before it (`death::between`)
+    death_eye: Option<[(Vect3<Ee>, Vect3<Ee>); 2]>,
+    /// how far the display is between two of the game's frames: for it, and
+    /// for the HUD's scrolling texts (`render::ui::Ui::glide`)
+    death_part: crate::frames::Between,
+    hud_part: crate::frames::Between,
     /// The camera: the race cameras (CLIENT's, when its image was read), the
     /// preset the start menu's framing put aside (`m_camPreset`) and the
     /// style's (`m_camSaved`), whether the world was entered (`m_p2BD50`),
@@ -728,6 +787,9 @@ pub struct Play {
     /// Start-menu work waiting for the HUD's raster (the font): an open
     /// (with its reset) and keys (code, down).
     start_open: Option<bool>,
+    /// A start menu window's key pressed (`menu_key`): its entry's message,
+    /// done once the menu has been shown.
+    menu_asked: Option<u32>,
     /// `VIWndSpellBook` (mode 5): the book, whether it waits to be opened
     /// (with the HUD's raster), and its keys.
     pub book: crate::spellbook::SpellBook,
@@ -820,6 +882,13 @@ pub struct Play {
     /// it sent dropped since (said once in the log).
     shouts_told: bool,
     shouts_dropped: bool,
+    /// Ignore Guild told the server this login (`tell_guild_chat`), a line of
+    /// the guild's dropped since (said once in the log), and the choice just
+    /// made, said here at once: the server's own answer to it, at most
+    /// `GUILD_ECHO_MS` later, says no more (`guild_word`).
+    guild_told: bool,
+    guild_dropped: bool,
+    guild_said: Option<(bool, u32)>,
     /// Chat lines `chat_line` dropped because this connection has no self id
     /// (CLIENT's `m_selfId == -1`: no world entry on it, or the server opened a
     /// new game connection after one, `ResetWorld`), and how many times that
@@ -885,6 +954,12 @@ pub struct Play {
     duel: duelplay::Duel,
     /// the combat record and its window (`recordplay`)
     record: recordplay::CombatRecord,
+    /// the group finder and its window (`groupfinderplay`)
+    group_finder: groupfinderplay::GroupFinder,
+    /// the chess tables' window (`chessplay`)
+    chess: chessplay::Chess,
+    /// the guild list and its window (`guildfinderplay`)
+    guild_list: guildfinderplay::GuildList,
     /// the bestiary and its window (`bestiaryplay`)
     bestiary: bestiaryplay::Bestiary,
     /// a raid's state and its loot rolls' pop-up (`raidplay`)
@@ -947,6 +1022,9 @@ const FAR_POSE_BUDGET: u32 = 50;
 /// marks and tracker before making its own (`Play::guide_on`): go-eqoa-server
 /// offers them at once, with the world entry's first replies.
 const GUIDE_WAIT_MS: u32 = 3000;
+/// How long after Ignore Guild or Restore Guild is chosen the server's answer to
+/// it says nothing again (`Play::guild_word`).
+const GUILD_ECHO_MS: u32 = 10_000;
 
 /// How long a monster's name and level stay in the target's info window from
 /// the server's answer to a press of □ or Q (`Play::mob_info_shown`): a tap is
@@ -970,7 +1048,7 @@ fn number_rgb(patch: bool, rest: &[u8], tags: bool, choices: &[crate::numcolor::
 /// "Spell Merchant (Wizard)" with the class the server named, else the role.
 fn mini_role_line(r: crate::minimapcolor::Role, spell_class: Option<u8>) -> String {
     match (r, spell_class.and_then(crate::minimapcolor::class_name)) {
-        (crate::minimapcolor::Role::Spells, Some(class)) => format!("{} ({class})", r.label()),
+        (crate::minimapcolor::Role::Spells, Some(class)) => format!("{} ({})", lang::text(r.label()), lang::text(class)),
         _ => r.label().to_string(),
     }
 }
@@ -1000,11 +1078,16 @@ fn coachman_near(entities: &Entities, at: [f32; 3], from: u32) -> Option<u32> {
         .map(|(id, _)| id)
 }
 
+/// The Quest Helper's key in the chat (`Play::toggle_quest_helper`).
+const HELPER_ON: &str = "Quest Helper on: quest marks and the tracker are shown.";
+const HELPER_OFF: &str = "Quest Helper off: quest marks and the tracker are hidden. Press the same key again to show them.";
+
 /// The quest marks for the map and the minimap: the guide's while it is on
 /// (`guide_on`), else the server's while it offers them, none of either with
-/// Quest Markers off; `None` (no Quests button) with neither, or with the
-/// Quest Helper off. Of the fields, not of `Play`, so the map borrows beside
-/// it.
+/// Quest Markers off; `None` with neither (no Quests button), or with the
+/// Quest Helper off (the map's button is there unlit and turns it on:
+/// `Map::toggle_quests`). Of the fields, not of `Play`, so the map borrows
+/// beside it.
 fn quest_marks_of<'a>(session: &'a Session, guide: &'a crate::questguide::Guide, guide_on: bool) -> Option<&'a [net::session::QuestMark]> {
     if !crate::settings::quest_helper() {
         return None;
@@ -1396,6 +1479,10 @@ fn drains_power_only(a: &net::dump::Ability) -> bool {
     power && !["hitpoints", "hit points", "hp ", "life force", "health"].iter().any(|w| d.contains(w))
 }
 
+/// A chat line in the language, its links, its English where it changed, and
+/// where a player's name in it went (`Play::line_in_language`).
+type InLanguage = (String, Vec<net::itemlink::ChatLink>, Option<String>, Option<(u16, u16)>);
+
 impl Play {
     /// `ShowDialog` as 0x0046 calls it (`b` 1): expanded (`%p` and the icon
     /// codes), shown now when nothing else is up, else queued.
@@ -1406,12 +1493,18 @@ impl Play {
     /// `ShowDialog(id, text, a, b)`: `b` is `OpenDialog`'s sound 15 when the
     /// dialog opens at once; a queued one opens with it whatever `b` was.
     fn show_dialog_b(&mut self, text: &[u16], b: bool) {
+        self.show_dialog_of(text, b, false);
+    }
+
+    /// `show_dialog_b`, and whether it is a point's notice.
+    fn show_dialog_of(&mut self, text: &[u16], b: bool, point: bool) {
         let ctx = vi::ui::ExpandContext { player_name: self.dump.player.name.clone(), ..Default::default() };
         let buf = vi::ui::expand(text, 218, true, &ctx);
         if self.mode == 0 {
             self.open_dialog(&buf, b);
+            self.point_up = point;
         } else if self.dialogs.len() < 11 {
-            self.dialogs.push_back(buf);
+            self.dialogs.push_back((buf, point));
         }
     }
 
@@ -1448,7 +1541,7 @@ impl Play {
     /// Popups off a chat line (Heirloom petition 4583).
     fn point_notice(&mut self, text: String) {
         if crate::settings::point_popups() {
-            self.show_dialog_b(&vi::ui::wide(&text), false);
+            self.show_dialog_of(&vi::ui::wide(&text), false, true);
         } else {
             self.add_chat(text, [1.0; 4]);
         }
@@ -1580,6 +1673,7 @@ impl Play {
         }
         self.priv_chat.set_text(text);
         self.mode = 9;
+        self.point_up = false;
     }
 
     /// The dialog box answered (279): back to play.
@@ -1597,6 +1691,11 @@ impl Play {
         // tap (`mob_shown_at`); this press's own answer may show them again
         self.mob_shown_at = None;
         let Some(e) = self.entities.slots.iter().flatten().find(|e| e.id == self.target) else { return };
+        // one hand's Talk opens a corpse too, as the attack's button does
+        if e.p18 & 2 != 0 && crate::onehand::on() {
+            self.attack_press();
+            return;
+        }
         let Some(c) = &e.creature else { return };
         let f = c.npc_flags;
         let op = if f & 1 != 0 {
@@ -1697,6 +1796,14 @@ fn pick_head(foot: glam::Vec3, name_at: Option<[f32; 3]>) -> glam::Vec3 {
         head.y = foot.y + MIN_PICK_HEIGHT;
     }
     head
+}
+
+impl Puppet {
+    /// Its `boxed` box: its skeleton and its place are as this frame drew them
+    /// until the next one poses it, which takes `boxed` back first.
+    fn pick_box(&self) -> Option<([f32; 3], [f32; 3])> {
+        self.sprite.as_ref().filter(|_| self.boxed).and_then(|cs| node_box(cs, &self.centre))
+    }
 }
 
 /// The world box (min, max) of a posed sprite's nodes under the actor's
@@ -1800,7 +1907,7 @@ fn dressed_as_player(e: &net::entity::Entity, mercs: Option<&net::session::Mercs
 /// the creature is dressed as a player's character (`dressed_as_player`: a
 /// player's, or a server's merc, whose look the server sends by its name too:
 /// a Wisp merc's wisp, Heirloom petition 3567).
-fn race_look_of(e: &net::entity::Entity, dressed: bool) -> Option<std::rc::Rc<net::raceopts::Look>> {
+fn race_look_of(e: &net::entity::Entity, dressed: bool) -> Option<std::sync::Arc<net::raceopts::Look>> {
     e.creature.as_ref().filter(|_| dressed).and_then(|c| crate::raceopts::look_of(&c.name))
 }
 
@@ -2006,8 +2113,8 @@ fn build_puppet_in(lib: &Library, g: &mut Gpu, e: &net::entity::Entity, look: Op
         return None;
     }
     // a player in a were form wears nothing (Live petition 5988): no armour,
-    // robe or helm drawn over the were's body (`racebody::were_form`)
-    let were = player && e.creature.as_ref().is_some_and(|c| crate::racebody::were_form(e.drawn_model, &c.name, races));
+    // robe or helm drawn over the were's body (`racebody::drawn_bare`)
+    let were = bare_were(e, player, races);
     // (the puppet keeps the look it was given, so the same look next time is
     // no change: `apply_view`'s `redo`)
     let given = look;
@@ -2138,7 +2245,7 @@ fn build_puppet_in(lib: &Library, g: &mut Gpu, e: &net::entity::Entity, look: Op
                     if !trims.is_empty() {
                         g.renderer.set_trims(g.device, g.queue, &mut gpu, &model, &trims, &textures);
                     }
-                    let mut p = Puppet { id: e.id, model: e.drawn_model, look: given, sprite, anims, rand, gpu, fp_body_requested: body_wanted, fp_body, attached, held, projectile, name_at: None, pick_box: None, slot4_at: None, actor_m: Matrix44::identity(), centre: Matrix44::identity(), weapons, trail: Default::default(), first: true, shown: false, era, textures: crate::texpack::generation(), device: crate::gpulost::device(), cape: None, lights: None, race_look, tint, petdye, pet_particles, aura, pieces, wisp, wisp_rig, prop, player, plant: Default::default(), treads: false };
+                    let mut p = Puppet { id: e.id, model: e.drawn_model, look: given, sprite, anims, rand, gpu, fp_body_requested: body_wanted, fp_body, attached, held, projectile, name_at: None, boxed: false, slot4_at: None, actor_m: Matrix44::identity(), centre: Matrix44::identity(), weapons, trail: Default::default(), first: true, shown: false, era, items: lib.items_drawn(), textures: crate::texpack::generation(), device: crate::gpulost::device(), bare: were, cape: None, lights: None, race_look, tint, petdye, pet_particles, aura, pieces, wisp, wisp_rig, prop, player, plant: Default::default(), treads: false };
                     p.set_casts();
                     Some(p)
                 })
@@ -2203,14 +2310,20 @@ fn wear_cape(lib: &Library, g: &mut Gpu, p: &mut Puppet, want: Option<net::cape:
     p.set_casts();
 }
 
+/// Whether `e`, a player's character (`player`), is drawn with nothing worn:
+/// a were form, Were Form Armor off (`racebody::drawn_bare`).
+fn bare_were(e: &net::entity::Entity, player: bool, races: Option<&net::creation::Creation>) -> bool {
+    player && e.creature.as_ref().is_some_and(|c| crate::racebody::drawn_bare(e.drawn_model, &c.name, races))
+}
+
 /// The cape `e` wears by what the server sent (`capes_in_view`): only a
 /// player's character, only while the session took capes.
 fn cape_of(session: &net::session::Session, e: &net::entity::Entity) -> Option<net::cape::Cape> {
     if !session.capes || !a_player(e) {
         return None;
     }
-    // a were form wears none (Live petition 5988, `racebody::were_form`)
-    if e.creature.as_ref().is_some_and(|c| crate::racebody::were_form(e.drawn_model, &c.name, session.creation.as_ref())) {
+    // a were form wears none (Live petition 5988, `racebody::drawn_bare`)
+    if e.creature.as_ref().is_some_and(|c| crate::racebody::drawn_bare(e.drawn_model, &c.name, session.creation.as_ref())) {
         return None;
     }
     session.capes_in_view.get(&e.id).copied()
@@ -2227,6 +2340,7 @@ pub(crate) fn ui_layer(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu:
     let mut ui = render::ui::Ui::new(device, format, render::DEPTH_FORMAT);
     let mut assets = crate::ui::UiAssets::default();
     assets.add_white(&mut ui, device, queue);
+    assets.add_own(&mut ui, device, queue, crate::chess::PIECES, crate::chess::pieces());
     let files = lib.in_view();
     for &f in &files {
         let (name, c) = &lib.files[f];
@@ -2240,7 +2354,7 @@ pub(crate) fn ui_layer(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu:
     let id = vi::ui::font_id() as i32;
     let font = files.iter().map(|&f| lib.file(f)).find_map(|c| (0..c.nodes.len()).filter(|&i| c.nodes[i].ty == 0x7000).find_map(|i| esf::font::read(c, i).filter(|f| f.id == id)));
     if let Some(f) = font {
-        assets.font = Some(ui.add_font(device, queue, &f));
+        assets.font = Some(crate::language::add_font(&mut ui, device, queue, &f));
     }
     (ui, assets)
 }
@@ -2449,13 +2563,14 @@ fn apply_view(lib: &Library, g: &mut Gpu, p: &mut Option<Puppet>, e: &net::entit
     // piece's aura (`aura::pieces`), or a merc told or no longer
     // (`dressed_as_player`): made anew
     let r = match p.as_ref() {
-        Some(p) if r != Redo::Build && (p.tint != tint_of(e) || p.petdye != petdye_of(e) || p.pieces != pieces_of(e) || p.player != player) => Redo::Build,
+        // or Were Form Armor turned on or off (`bare_were`)
+        Some(p) if r != Redo::Build && (p.tint != tint_of(e) || p.petdye != petdye_of(e) || p.pieces != pieces_of(e) || p.player != player || p.bare != bare_were(e, player, races)) => Redo::Build,
         _ => r,
     };
     // Spread rebuilds that only change the texture pack across frames.
     let r = match p.as_ref() {
         Some(p) if p.fp_body_requested != body_wanted => Redo::Build,
-        Some(p) if p.era != lib.view_for(e.drawn_model as i32) => Redo::Build,
+        Some(p) if p.era != lib.view_for(e.drawn_model as i32) || p.items != lib.items_drawn() => Redo::Build,
         // built on a device since lost: at once, never one a frame (Live crash report 5821)
         Some(p) if p.device != crate::gpulost::device() => Redo::Build,
         Some(p) if r != Redo::Build && p.textures != crate::texpack::generation() && g.renderer.take_model_pack_refresh() => Redo::Build,
@@ -2463,10 +2578,15 @@ fn apply_view(lib: &Library, g: &mut Gpu, p: &mut Option<Puppet>, e: &net::entit
     };
     match r {
         Redo::Keep => None,
-        Redo::Build => Some(std::mem::replace(p, build_puppet(lib, g, e, look, slot, game_ms, races, player, jumps, body_wanted))),
+        Redo::Build => {
+            crate::freeze::doing_one("a creature made, model", crate::freeze::Of::Number(e.drawn_model));
+            let made = build_puppet(lib, g, e, look, slot, game_ms, races, player, jumps, body_wanted);
+            crate::freeze::doing("the creatures");
+            Some(std::mem::replace(p, made))
+        }
         Redo::Items => {
             // a were form's helm stays off (`build_puppet_in`)
-            let bare = e.creature.as_ref().filter(|c| player && crate::racebody::were_form(e.drawn_model, &c.name, races)).map(|c| net::entity::Creature { armor: [0; 6], ..c.clone() });
+            let bare = e.creature.as_ref().filter(|_| bare_were(e, player, races)).map(|c| net::entity::Creature { armor: [0; 6], ..c.clone() });
             if let Some(p) = p.as_mut()
                 && let (Some(cs), Some(c)) = (&p.sprite, bare.as_ref().or(e.creature.as_ref()))
             {
@@ -2737,6 +2857,17 @@ pub fn labels(plates: &[Plate], view: &PlateView, to_clip: glam::DMat4, text: &r
     labels_by(plates, view, to_clip, |s| text.width(s), text.height())
 }
 
+/// The plates in the player's language, each as soon as `text` has every
+/// letter of it: until then its English stays, whole. Before the plates are
+/// measured (`labels`, `debuff_marks`, `head_icons`).
+pub fn in_language(plates: &mut [Plate], text: &render::text::Text) {
+    for p in plates {
+        if p.shown.as_ref().is_some_and(|s| text.ready(s)) {
+            p.name = p.shown.take().unwrap_or_default();
+        }
+    }
+}
+
 /// `labels` with the font's measures: a string's `width` and the `height`,
 /// in the PS2's pixels.
 fn labels_by(plates: &[Plate], view: &PlateView, to_clip: glam::DMat4, width: impl Fn(&str) -> u32, height: u32) -> Vec<render::text::Label> {
@@ -2745,24 +2876,29 @@ fn labels_by(plates: &[Plate], view: &PlateView, to_clip: glam::DMat4, width: im
     // PS2's 448 lines is 2 / 448 high)
     let line = 2.0 * height as f32 * view.scale / render::text::SCREEN_H;
     let mut out = Vec::new();
-    for (w, ndc, p, fade) in kept_plates(plates, view, to_clip, width, height) {
-        let up = if p.tag.is_some() { line } else { 0.0 };
-        let color = [p.color[0], p.color[1], p.color[2], p.color[3] * fade];
-        out.push(render::text::Label { at: [ndc.x, ndc.y + up, ndc.z], color, text: p.name.clone(), size: 1.0 });
-        if let Some(t) = &p.tag {
-            out.push(render::text::Label { at: ndc.to_array(), color, text: t.clone(), size: tag_size(height) });
-        }
-        // the quest mark over the name: its centre half the name's line and
-        // half its own above the name's, and a little more
-        if let Some(sign) = p.mark.and_then(net::headmarks::sign) {
-            let size = mark_size(w);
-            let at = ndc.y + up + line * (0.5 + 0.5 * size + 0.15);
-            let mut color = MARK_COLOR;
-            color[3] *= fade;
-            out.push(render::text::Label { at: [ndc.x, at, ndc.z], color, text: sign.into(), size });
-        }
+    for kept in kept_plates(plates, view, to_clip, width, height) {
+        plate_labels(kept, line, height, &mut out);
     }
     out
+}
+
+/// One kept plate's labels (`labels_by`), its font's lines `line` high.
+fn plate_labels((w, ndc, p, fade): (f32, glam::Vec3, &Plate, f32), line: f32, height: u32, out: &mut Vec<render::text::Label>) {
+    let up = if p.tag.is_some() { line } else { 0.0 };
+    let color = [p.color[0], p.color[1], p.color[2], p.color[3] * fade];
+    out.push(render::text::Label { at: [ndc.x, ndc.y + up, ndc.z], color, text: p.name.clone(), size: 1.0 });
+    if let Some(t) = &p.tag {
+        out.push(render::text::Label { at: ndc.to_array(), color, text: t.clone(), size: tag_size(height) });
+    }
+    // the quest mark over the name: its centre half the name's line and
+    // half its own above the name's, and a little more
+    if let Some(sign) = p.mark.and_then(net::headmarks::sign) {
+        let size = mark_size(w);
+        let at = ndc.y + up + line * (0.5 + 0.5 * size + 0.15);
+        let mut color = MARK_COLOR;
+        color[3] *= fade;
+        out.push(render::text::Label { at: [ndc.x, at, ndc.z], color, text: sign.into(), size });
+    }
 }
 
 /// One plate's Debuff Icons (petition 2997) where `debuff_marks` placed them:
@@ -2793,12 +2929,15 @@ fn debuff_marks_by(plates: &[Plate], view: &PlateView, to_clip: glam::DMat4, wid
     kept_plates(plates, view, to_clip, width, height)
         .into_iter()
         .filter(|(_, _, p, _)| !p.debuffs.is_empty())
-        .map(|(_, ndc, p, fade)| {
-            // the lowest line's foot: the name's, or the tag's (a smaller line at the name's place)
-            let half = if p.tag.is_some() { 0.5 * line * tag_size(height) } else { 0.5 * line };
-            DebuffMark { at: [ndc.x, ndc.y - half], scale: view.scale, fade, icons: p.debuffs.clone() }
-        })
+        .map(|kept| debuff_mark(kept, line, view.scale, height))
         .collect()
+}
+
+/// One kept plate's (`debuff_marks_by`).
+fn debuff_mark((_, ndc, p, fade): (f32, glam::Vec3, &Plate, f32), line: f32, scale: f32, height: u32) -> DebuffMark {
+    // the lowest line's foot: the name's, or the tag's (a smaller line at the name's place)
+    let half = if p.tag.is_some() { 0.5 * line * tag_size(height) } else { 0.5 * line };
+    DebuffMark { at: [ndc.x, ndc.y - half], scale, fade, icons: p.debuffs.clone() }
 }
 
 /// One plate's icon over its head (`Plate::over`) where `head_icons` placed
@@ -2827,18 +2966,76 @@ fn head_icons_by(plates: &[Plate], view: &PlateView, to_clip: glam::DMat4, width
     let line = 2.0 * height as f32 * view.scale / render::text::SCREEN_H;
     kept_plates(plates, view, to_clip, width, height)
         .into_iter()
-        .filter_map(|(w, ndc, p, fade)| {
-            let (kind, icon) = p.over?;
-            let up = if p.tag.is_some() { line } else { 0.0 };
-            // the name's top, or the quest mark's (its centre as `labels_by` puts it, and half its size)
-            let top = match p.mark.and_then(net::headmarks::sign) {
-                Some(_) => ndc.y + up + line * (0.5 + mark_size(w) + 0.15),
-                None => ndc.y + up + 0.5 * line,
-            };
-            Some(HeadIcon { at: [ndc.x, top + 0.15 * line], scale: view.scale, fade, kind, icon })
+        .filter_map(|kept| head_icon(kept, line, view.scale))
+        .collect()
+}
+
+/// One kept plate's (`head_icons_by`).
+fn head_icon((w, ndc, p, fade): (f32, glam::Vec3, &Plate, f32), line: f32, scale: f32) -> Option<HeadIcon> {
+    let (kind, icon) = p.over?;
+    let up = if p.tag.is_some() { line } else { 0.0 };
+    // the name's top, or the quest mark's (its centre as `labels_by` puts it, and half its size)
+    let top = match p.mark.and_then(net::headmarks::sign) {
+        Some(_) => ndc.y + up + line * (0.5 + mark_size(w) + 0.15),
+        None => ndc.y + up + 0.5 * line,
+    };
+    Some(HeadIcon { at: [ndc.x, top + 0.15 * line], scale, fade, kind, icon })
+}
+
+/// `labels` for a picture of two eyes: each plate kept (by `rules`, one
+/// camera's for both) once, its labels in the PS2's pixels right and down from
+/// where it stands, with the place and the plate's own `kept` tuple's depth and
+/// fade for what goes with it.
+fn standing_plates<'a>(plates: &'a [Plate], view: &PlateView, rules: glam::DMat4, width: impl Fn(&str) -> u32, height: u32) -> Vec<(f32, &'a Plate, f32, Vec<render::text::Label>)> {
+    let line = 2.0 * height as f32 * view.scale / render::text::SCREEN_H;
+    kept_plates(plates, view, rules, width, height)
+        .into_iter()
+        .map(|(w, _, p, fade)| {
+            let mut labels = Vec::new();
+            plate_labels((w, glam::Vec3::ZERO, p, fade), line, height, &mut labels);
+            for l in &mut labels {
+                l.at = [l.at[0], -l.at[1] * 0.5 * render::text::SCREEN_H, 0.0];
+                l.size *= view.scale;
+            }
+            (w, p, fade, labels)
         })
         .collect()
 }
+
+/// Quads laid out round the middle of the frame (`STAND_FRAME`), as pixels
+/// right and down from it.
+/// The name of what a bar's entry holds, by its message and id: an
+/// ability's, an item's, a weapon set's, a macro gem's.
+fn bar_names<'a>(
+    abilities: &'a std::collections::BTreeMap<i64, net::dump::Ability>,
+    inventory: &'a [net::dump::NetItem],
+    gear: &'a crate::gear::Gear,
+    macro_gems: &'a crate::macrogems::MacroGems,
+    second_items: [Option<usize>; crate::itemquickbar::SLOTS],
+    vui: &'a vi::ui::Vui,
+) -> impl Fn(u32, i64) -> Vec<u16> + 'a {
+    move |msg, id| match msg {
+        0x08060000 => abilities.get(&id).map(|a| crate::ui::wide(&lang::server(&a.name))).unwrap_or_default(),
+        0x02030000 => inventory.get(id as usize).map(|it| crate::ui::wide(&lang::server(&it.item.name))).unwrap_or_default(),
+        crate::itemquickbar::USE => second_items.get(id as usize).copied().flatten()
+            .and_then(|i| inventory.get(i))
+            .map(|it| crate::ui::wide(&lang::server(&it.item.name)))
+            .unwrap_or_default(),
+        crate::gear::MSG => crate::ui::wide(&gear.name(id, &vui.words, vui.language)),
+        crate::macrogems::MSG => macro_gems.get(id).map(|g| g.name.clone()).unwrap_or_default(),
+        _ => Vec::new(),
+    }
+}
+
+fn from_middle(mut quads: Vec<render::ui::Quad>) -> Vec<render::ui::Quad> {
+    for p in quads.iter_mut().flat_map(|q| &mut q.pos) {
+        *p = [p[0] - 0.5 * render::ui::SCREEN_W, p[1] - 0.5 * render::ui::SCREEN_H];
+    }
+    quads
+}
+
+/// A target the frame fills, to lay out round its middle in.
+const STAND_FRAME: (u32, u32) = (640, 480);
 
 /// An icon over the head's height at the plates' size 1 (the HUD's frame's
 /// pixels); an item's icon is twice as wide as high, a spell's square.
@@ -3646,6 +3843,28 @@ fn off_level(dy: f32) -> f32 {
     ((dy.abs() - SAME_LEVEL) / (OTHER_LEVEL - SAME_LEVEL)).clamp(0.0, 1.0)
 }
 
+/// `off_level`, but 0 for a creature at `at` with nothing of the world between it and the character (`between`): one
+/// up or down a hill, or seen down stairs, is not on another level (petition 7269).
+fn level_off(dy: f32, at: glam::Vec3, between: &mut dyn FnMut(glam::Vec3) -> bool) -> f32 {
+    let off = off_level(dy);
+    if off > 0.0 && between(at) { off } else { 0.0 }
+}
+
+/// Whether the world stands between a character with its feet at `me` and a creature with its feet at `it`: a floor,
+/// a ceiling or a hill's shoulder. Both lines from over the character's head, to the creature's knees and over its
+/// head, meet the world one way or the other (the game's collision is one-sided, `collide_ray_tri`).
+fn world_between(world: &mut vi::world::World<Ee>, me: glam::Vec3, it: glam::Vec3) -> bool {
+    let eye = me + glam::Vec3::Y * 1.8;
+    [0.7, 2.5].into_iter().all(|up| {
+        let at = it + glam::Vec3::Y * up;
+        [(eye, at), (at, eye)].into_iter().any(|(a, b)| {
+            let mut ray = vi::coll::CollRay::<Ee>::default();
+            ray.init(Vect3::of(a.x, a.y, a.z), Vect3::of(b.x, b.y, b.z));
+            world.collide_ray(&mut ray, &mut vi::scene::Filter::new(vi::scene::FilterKind::WalkCamera, -1))
+        })
+    })
+}
+
 /// Where Tab and R1 measure from: the camera (`CycleTarget`, the PS2's), with
 /// the height of the character's `feet`, or the drawn character (the PC
 /// interface's).
@@ -3753,6 +3972,26 @@ fn reticle_step(alpha: F<Ee>, flash: bool) -> (F<Ee>, F<Ee>) {
     (a, if next < F::new(0.5) { F::new(0.5) } else { next })
 }
 
+/// How far off the reticle stands for two eyes with nothing before it (past
+/// some 30 the eyes tell no more), and the nearest it comes.
+const RETICLE_FAR: f32 = 50.0;
+const RETICLE_NEAR: f32 = 0.5;
+/// How far off the look the target's middle may be for the reticle to be on it.
+const RETICLE_BODY: f32 = 1.0;
+
+/// Where the reticle stands for two eyes: on the game's own look (`dir`, a
+/// length of 1, from its camera at `eye`), however the head is turned, as far
+/// as what it points at: the first thing `solid` along it, or the target
+/// where the look goes through it; else far off.
+fn reticle_place(eye: glam::Vec3, dir: glam::Vec3, solid: Option<f32>, target: Option<glam::Vec3>) -> glam::Vec3 {
+    let on = target.and_then(|t| {
+        let along = (t - eye).dot(dir);
+        (along > 0.0 && (t - eye - dir * along).length() < RETICLE_BODY).then_some(along)
+    });
+    let far = [solid, on].into_iter().flatten().fold(RETICLE_FAR, f32::min);
+    eye + dir * far.max(RETICLE_NEAR)
+}
+
 /// `DrawFade`: black over the whole screen at the fade's alpha `a` (the
 /// game's spans the wide edges; here past the 4:3 frame's sides), nothing
 /// at 0.
@@ -3804,7 +4043,7 @@ mod name_plates {
     /// A plate at `at` (the view is the identity, so its x and y are where
     /// it is on the screen, -1 to 1).
     fn plate(at: [f32; 3], name: &str) -> Plate {
-        Plate { at, color: [1.0; 4], name: name.into(), tag: None, mark: None, debuffs: Vec::new(), over: None }
+        Plate { at, color: [1.0; 4], name: name.into(), shown: None, tag: None, mark: None, debuffs: Vec::new(), over: None }
     }
 
     fn names(view: &PlateView, plates: &[Plate]) -> Vec<String> {
@@ -3989,6 +4228,29 @@ mod name_plates {
         let p = [plate([0.0, 0.0, 10.0], "Ab")];
         assert_eq!(names(&PlateView::game(near), &p), ["Ab"]);
         assert!(names(&PlateView::game(camera), &p).is_empty(), "the control must fail");
+    }
+
+    /// For two eyes the names kept, their order, their size and where each line
+    /// goes round its place are the flat game's: every line that is over or
+    /// under another there is by as much here. The controls: a name that meets
+    /// a nearer one is not kept, and the lines are not all in one place.
+    #[test]
+    fn two_eyes_keep_the_flat_games_names() {
+        let mut merc = plate([0.1, 0.2, 0.3], "Ralthas");
+        merc.tag = Some("<Lonewulf's Mercenary>".into());
+        merc.mark = Some(net::headmarks::TAKE);
+        let plates = [plate([-0.7, 0.2, 0.5], "Ab"), merc, plate([-0.7, 0.21, 0.6], "Met"), plate([0.5, -0.6, 0.1], "Cd")];
+        let view = PlateView { scale: 0.8, ..PlateView::game(Vec3::ZERO) };
+        let flat = labels_by(&plates, &view, DMat4::IDENTITY, width, 12);
+        let two: Vec<_> = standing_plates(&plates, &view, DMat4::IDENTITY, width, 12).into_iter().flat_map(|(_, p, _, l)| l.into_iter().map(move |l| (p.at, l))).collect();
+        let texts: Vec<_> = flat.iter().map(|l| l.text.as_str()).collect();
+        assert_eq!(texts, two.iter().map(|(_, l)| l.text.as_str()).collect::<Vec<_>>());
+        assert!(!texts.contains(&"Met") && texts.len() == 5, "the control: {texts:?}");
+        for (f, (at, t)) in flat.iter().zip(&two) {
+            assert!((f.at[1] - at[1] + t.at[1] / 224.0).abs() < 1e-5 && (f.at[0] - at[0]).abs() < 1e-6 && t.at[0] == 0.0, "{f:?} {t:?}");
+            assert!((t.size - f.size * view.scale).abs() < 1e-6 && t.color == f.color);
+        }
+        assert!(two.iter().any(|(_, l)| l.at[1] < -5.0), "the control: a line above its place");
     }
 
     /// The walker's view of them (`PlateView::of`): in the follow orbit 50
@@ -4413,7 +4675,7 @@ mod held {
         let r = lib.lookup(HUMAN as i32).unwrap();
         let cs = load_csprite(&lib, r, &mut AnimScene::default(), &mut AnimCache::new(), &mut Rand(1)).unwrap();
         let look = net::raceopts::Look { body: HUMAN, parts: vec![(net::raceopts::Kind::Texture, WISP, net::raceopts::Part { entries: vec![2], rects: vec![] })] };
-        crate::raceopts::set_looks(std::collections::HashMap::from([("Glim".to_string(), std::rc::Rc::new(look))]));
+        crate::raceopts::set_looks(std::collections::HashMap::from([("Glim".to_string(), std::sync::Arc::new(look))]));
         let named = |name: &str| net::entity::Creature { name: name.into(), ..Default::default() };
         let (node, m) = wisp_of(&lib, &cs, &named("Glim"), HUMAN, true).expect("a Wisp's wisp");
         assert_eq!(node, crate::wisp::node(&cs));
@@ -4457,7 +4719,7 @@ mod held {
         for f in crate::dressview::FILES {
             lib.add(*f, esf::Container::open(iso.read(f).unwrap()).unwrap());
         }
-        let wisp_look = || std::rc::Rc::new(net::raceopts::Look { body: HUMAN, parts: vec![(net::raceopts::Kind::Texture, WISP, net::raceopts::Part { entries: vec![2], rects: vec![] })] });
+        let wisp_look = || std::sync::Arc::new(net::raceopts::Look { body: HUMAN, parts: vec![(net::raceopts::Kind::Texture, WISP, net::raceopts::Part { entries: vec![2], rects: vec![] })] });
         crate::raceopts::set_looks(std::collections::HashMap::from([("Glim".to_string(), wisp_look()), ("Wil".to_string(), wisp_look())]));
         let entity = |id: u32, name: &str, hand: u32| net::entity::Entity {
             id,
@@ -4853,7 +5115,7 @@ impl Play {
         // from here the settings are this character's (`settings`)
         crate::settings::set_character(player.server_id, &dump.player.name);
         let item_quickbar = crate::itemquickbar::ItemQuickbar::load(player.server_id, &dump.player.name);
-        let mut p = Play { session, player, dump, entities: Entities::default(), view_sent: None, last_send: -1, stood_sent: false, last_pos: [0.0; 3], send_interval: 100, puppets: (0..MAX_SLOTS).map(|_| None).collect(), cues: vec![crate::sound::Cue::Named("respawn", 0.4)], weather: Vec::new(), regional: Default::default(), cinder_pool: None, rime: Default::default(), cutscene: Default::default(), scene_mark: None, regional_clock: web_time::Instant::now(), retail_weather: 0, weather_fog: None, abilities: Default::default(), ability_token: 0, presses: Default::default(), hud_menus: Default::default(), bar_hold: None, pc_gems: Default::default(), autocast: Default::default(), macro_gems: Default::default(), macro_run: Default::default(), item_quickbar, slot_asked: None, gear: Default::default(), walks: (0..MAX_SLOTS).map(|_| None).collect(), aloft_vy: vec![None; MAX_SLOTS], airs: vec![Default::default(); MAX_SLOTS], carried: vec![false; MAX_SLOTS], carry_buf: vec![Default::default(); MAX_SLOTS], server_at: vec![None; MAX_SLOTS], actors: vec![None; MAX_SLOTS], actor_passes: vec![false; MAX_SLOTS], shortcuts: (false, false), self_actor: None, actors_in: 0, refresh_collision: false, self_model: None, self_puppet: None, self_shown: true, cam_inside: false, cam_carry: None, chat: Default::default(), typing: None, target: u32::MAX, auto_attack: false, attack: Default::default(), swung: 0, stats: Default::default(), effects: Default::default(), damage: Default::default(), rings: Default::default(), self_at: None, words: None, ui_textures: None, ui_data: None, ui_assets: None, ui_art: None, modules_taken: [false; 2], hud: None, target_info: None, target_title: String::new(), target_guild: String::new(), info_up: false, mob_info: None, talk_held: false, mob_shown_at: None, pet_id: u32::MAX, pet_name: String::new(), info_window: Default::default(), chat_pending: Vec::new(), links: Default::default(), mobwnd: Default::default(), buffs: Default::default(), link_draft: None, event_no: 0, macro_circle: false, button_macro: false, next_links: None, shift: false, wnd_chat: None, hud_last: 0, channel: 0, reply_name: String::new(), mode: 0, dialogs: Default::default(), priv_chat: Default::default(), response: Default::default(), pending_box: None, world_change: None, arrival: Vec::new(), group: Default::default(), mbox: Default::default(), trails: Default::default(), trail_strips: Vec::new(), race_cams: None, light: Default::default(), cam_preset: Default::default(), cam_saved: Default::default(), cam_entered: false, race_framed: false, race_frame_due: Vec::new(), death: None, fade: Default::default(), dead_casters: Vec::new(), death_ms: 0, death_eye: None, start: None, quit: false, booted: false, disconnected: None, hc_fall: None, start_open: None, start_keys: Vec::new(), emote: None, edit: Default::default(), edit_keys: Vec::new(), who: Default::default(), who_wnd: Default::default(), who_open: false, search_mode: false, search: Default::default(), who_keys: Vec::new(), who_tell: None, edit_typed: 0, spells: None, projectiles: Default::default(), casts: Vec::new(), petart: Default::default(), pet_tops: Default::default(), spell_ids: vec![None; MAX_SLOTS], spell_rand: Rand(1), book: Default::default(), book_open: false, book_keys: Vec::new(), items: Default::default(), waiting: false, quests: Default::default(), quest_log: Default::default(), quest_open: false, quest_from_hud: false, quest_keys: Vec::new(), guide: Default::default(), server_quests: false, guide_from: None, guide_forced: std::env::var_os("EQOA_QUEST_GUIDE").is_some(), trainer: Default::default(), trainer_open: false, trainer_refresh: false, trainer_keys: Vec::new(), cm: Default::default(), cm_wnd: Default::default(), cm_wait_since: None, cm_open: false, cm_msgs: Vec::new(), cm_keys: Vec::new(), factions: Default::default(), faction_wnd: Default::default(), faction_open: false, faction_keys: Vec::new(), faction_follow: Default::default(), faction_heard: None, npcw: Default::default(), options: crate::options::GameOptions { compact: std::env::var_os("EQOA_SOFT_KEYBOARD").is_none() as u8, ..Default::default() }, options_wnd: Default::default(), sound_ops: Vec::new(), apply_camera: false, filters_sent: None, shouts_told: false, shouts_dropped: false, chat_unsent: 0, reopened: 0, buddies: Default::default(), buddy_wnd: crate::social::BuddyList::new(0), ignore: Default::default(), ignore_wnd: crate::social::IgnoreList::new(0), panel_open: false, pc_windows: Default::default(), hud_cursor: Default::default(), panel_keys: Vec::new(), controls_open: false, guild: Default::default(), guild_cmds: Default::default(), guild_wnd: Default::default(), guild_open: None, guild_keys: Vec::new(), craft: Default::default(), recipe_wnd: Default::default(), exp_wnd: Default::default(), craft_keys: Vec::new(), craft_outs: Vec::new(), mail: Default::default(), support: Default::default(), bank: Default::default(), autorun: false, following: false, follow_id: u32::MAX, cast_window: (0, 0), rooted: false, ride: None, locks: (true, true), aim_hold: false, aim_at: 0, manual_on: false, reticle_alpha: F::new(0.5), pad_mode: 0, last_group: false, keyboard: true, touched: false, hud_size: (640, 480), rumbles: Vec::new(), glyphs: Default::default(), bars: Vec::new(), bar_follow: None, wheel: 0.0, key_queue: Default::default(), held: None, quick: Default::default(), quick_held: None, alarm: Default::default(), quick_typed: (0, 0), map: Default::default(), loading: Default::default(), speed, walk_speed: 3.0, drawn: 0, far_last: 0, fish: Default::default(), admin: Default::default(), live: Default::default(), duel: Default::default(), record: Default::default(), bestiary: Default::default(), raid: Default::default(), meter: Default::default(), merc: Default::default(), dyepick: Default::default(), stat_panel: None, focus: None, freecam_seen: false, freecam_key: None, pointer: None, pointer_view: None, coach_talk: None, self_name_at: None, fp_body_eye: None, fp_body_said: None, acct: Default::default() };
+        let mut p = Play { session, player, dump, entities: Entities::default(), view_sent: None, last_send: -1, stood_sent: false, last_pos: [0.0; 3], send_interval: 100, puppets: (0..MAX_SLOTS).map(|_| None).collect(), cues: vec![crate::sound::Cue::Named("respawn", 0.4)], weather: Vec::new(), regional: Default::default(), cinder_pool: None, rime: Default::default(), cutscene: Default::default(), scene_mark: None, regional_clock: web_time::Instant::now(), retail_weather: 0, weather_fog: None, abilities: Default::default(), ability_token: 0, presses: Default::default(), hud_menus: Default::default(), bar_hold: None, pc_gems: Default::default(), autocast: Default::default(), one_hand: Default::default(), steer_locked: false, macro_gems: Default::default(), macro_run: Default::default(), item_quickbar, slot_asked: None, gear: Default::default(), walks: (0..MAX_SLOTS).map(|_| None).collect(), aloft_vy: vec![None; MAX_SLOTS], airs: vec![Default::default(); MAX_SLOTS], footing: vec![Default::default(); MAX_SLOTS], carried: vec![false; MAX_SLOTS], carry_buf: vec![Default::default(); MAX_SLOTS], server_at: vec![None; MAX_SLOTS], actors: vec![None; MAX_SLOTS], actor_passes: vec![false; MAX_SLOTS], shortcuts: (false, false), self_actor: None, actors_in: 0, refresh_collision: false, self_model: None, self_puppet: None, self_shown: true, cam_inside: false, cam_carry: None, chat: Default::default(), typing: None, target: u32::MAX, auto_attack: false, attack: Default::default(), swung: 0, stats: Default::default(), effects: Default::default(), damage: Default::default(), rings: Default::default(), self_at: None, words: None, ui_textures: None, ui_data: None, ui_assets: None, ui_art: None, modules_taken: [false; 2], hud: None, target_info: None, target_title: String::new(), target_guild: String::new(), info_up: false, mob_info: None, talk_held: false, mob_shown_at: None, pet_id: u32::MAX, pet_name: String::new(), info_window: Default::default(), chat_pending: Vec::new(), links: Default::default(), mobwnd: Default::default(), buffs: Default::default(), link_draft: None, event_no: 0, macro_circle: false, button_macro: false, next_links: None, shift: false, wnd_chat: None, hud_last: 0, channel: 0, reply_name: String::new(), mode: 0, dialogs: Default::default(), point_up: false, priv_chat: Default::default(), response: Default::default(), pending_box: None, world_change: None, arrival: Vec::new(), group: Default::default(), mbox: Default::default(), trails: Default::default(), trail_strips: Vec::new(), race_cams: None, light: Default::default(), cam_preset: Default::default(), cam_saved: Default::default(), cam_entered: false, race_framed: false, race_frame_due: Vec::new(), death: None, fade: Default::default(), dead_casters: Vec::new(), death_ms: 0, death_eye: None, death_part: Default::default(), hud_part: Default::default(), start: None, quit: false, booted: false, disconnected: None, hc_fall: None, start_open: None, menu_asked: None, start_keys: Vec::new(), emote: None, edit: Default::default(), edit_keys: Vec::new(), who: Default::default(), who_wnd: Default::default(), who_open: false, search_mode: false, search: Default::default(), who_keys: Vec::new(), who_tell: None, edit_typed: 0, spells: None, projectiles: Default::default(), casts: Vec::new(), petart: Default::default(), pet_tops: Default::default(), spell_ids: vec![None; MAX_SLOTS], spell_rand: Rand(1), book: Default::default(), book_open: false, book_keys: Vec::new(), items: Default::default(), waiting: false, quests: Default::default(), quest_log: Default::default(), quest_open: false, quest_from_hud: false, quest_keys: Vec::new(), guide: Default::default(), server_quests: false, guide_from: None, guide_forced: std::env::var_os("EQOA_QUEST_GUIDE").is_some(), trainer: Default::default(), trainer_open: false, trainer_refresh: false, trainer_keys: Vec::new(), cm: Default::default(), cm_wnd: Default::default(), cm_wait_since: None, cm_open: false, cm_msgs: Vec::new(), cm_keys: Vec::new(), factions: Default::default(), faction_wnd: Default::default(), faction_open: false, faction_keys: Vec::new(), faction_follow: Default::default(), faction_heard: None, npcw: Default::default(), options: crate::options::GameOptions { compact: std::env::var_os("EQOA_SOFT_KEYBOARD").is_none() as u8, ..Default::default() }, options_wnd: Default::default(), sound_ops: Vec::new(), apply_camera: false, filters_sent: None, shouts_told: false, shouts_dropped: false, guild_told: false, guild_dropped: false, guild_said: None, chat_unsent: 0, reopened: 0, buddies: Default::default(), buddy_wnd: crate::social::BuddyList::new(0), ignore: Default::default(), ignore_wnd: crate::social::IgnoreList::new(0), panel_open: false, pc_windows: Default::default(), hud_cursor: Default::default(), panel_keys: Vec::new(), controls_open: false, guild: Default::default(), guild_cmds: Default::default(), guild_wnd: Default::default(), guild_open: None, guild_keys: Vec::new(), craft: Default::default(), recipe_wnd: Default::default(), exp_wnd: Default::default(), craft_keys: Vec::new(), craft_outs: Vec::new(), mail: Default::default(), support: Default::default(), bank: Default::default(), autorun: false, following: false, follow_id: u32::MAX, cast_window: (0, 0), rooted: false, ride: None, locks: (true, true), aim_hold: false, aim_at: 0, manual_on: false, reticle_alpha: F::new(0.5), reticle_at: None, reticle_shown: None, pad_mode: 0, last_group: false, keyboard: true, touched: false, hud_size: (640, 480), rumbles: Vec::new(), glyphs: Default::default(), bars: Vec::new(), bar_follow: None, wheel: 0.0, key_queue: Default::default(), held: None, quick: Default::default(), quick_held: None, alarm: Default::default(), quick_typed: (0, 0), map: Default::default(), loading: Default::default(), speed, walk_speed: 3.0, drawn: 0, far_last: 0, fish: Default::default(), admin: Default::default(), live: Default::default(), duel: Default::default(), record: Default::default(), group_finder: Default::default(), chess: Default::default(), guild_list: Default::default(), bestiary: Default::default(), raid: Default::default(), meter: Default::default(), merc: Default::default(), dyepick: Default::default(), stat_panel: None, focus: None, freecam_seen: false, freecam_key: None, pointer: None, pointer_view: None, coach_talk: None, self_name_at: None, fp_body_eye: None, fp_body_said: None, acct: Default::default() };
         p.take_abilities();
         p.npcw_world_entry();
         // world entry: LoadModels and StreamFillCache under the loading screen
@@ -4883,6 +5145,8 @@ impl Play {
         self.duel_menu_again();
         // and the combat record's, if its offer did
         self.record_menu_again();
+        self.guild_list_menu_again(); // and the guild list's
+        self.group_finder_menu_again(); // and the group finder's
         self.bestiary_menu_again(); // and the bestiary's
         self.raid_menu_again();
         self.merc_menu_again();
@@ -4971,7 +5235,10 @@ impl Play {
         self.drawn = self.drawn.wrapping_add(1);
         let now = self.session.now();
         // the loading screen's gears, turning by the clock (`SetTime(now)`)
+        crate::freeze::doing("the loading screen");
         self.loading.frame(lib, g.renderer, g.device, g.queue, now as i64);
+        // a form's emotes on any server of ours (`raceemote::set_ours`)
+        crate::raceemote::set_ours(self.session.race_options.is_some());
         self.grant_walker(walker, lib);
         // Freecam (`freecam`): none while dead; a change said
         if crate::freecam::on() && self.is_dead() {
@@ -4981,7 +5248,9 @@ impl Play {
         let mut new_model = None;
         self.actors_scene(walker);
         let packets_at = web_time::Instant::now();
+        crate::freeze::doing("the server's packets read");
         let events = self.session.pump();
+        crate::freeze::doing("what the server has set");
         let packets = packets_at.elapsed().as_secs_f64();
         // the player's Hardcore character fell (`net::hardcore`): its words in
         // the chat and over the death's screen
@@ -5017,6 +5286,14 @@ impl Play {
         if let Some(d) = self.session.decor.take() {
             crate::decorlights::set(d);
         }
+        // the New Year's show, a firework near, a glass of champagne (`newyear`)
+        for p in std::mem::take(&mut self.session.party) {
+            crate::newyear::take(p);
+        }
+        // the craps tables, a roll at one near (`craps`)
+        for c in std::mem::take(&mut self.session.craps) {
+            crate::craps::take(c);
+        }
         // the pets' dyes (`petdye`): the pets whose dyes changed made again in
         // them (`apply`)
         if let Some(d) = self.session.pet_dyes.take() {
@@ -5051,6 +5328,7 @@ impl Play {
         }
         for e in events {
             self.event_no += 1;
+            crate::freeze::doing_one("a message of the server's,", crate::freeze::Of::message(&e));
             match e {
                 // a chat line's links, for the line the next event carries
                 // (`add_chat`; `itemlink`)
@@ -5254,6 +5532,12 @@ impl Play {
                 Event::Opcode { op: net::session::OP_RACE_LABELS_DATA, data } => crate::racelabel::take(&data),
                 // the combat record (`recordplay`)
                 Event::Opcode { op: net::session::OP_COMBAT_RECORD_DATA, data } => self.record_data(&data),
+                // the group finder (`groupfinderplay`)
+                Event::Opcode { op: net::session::OP_GROUP_FINDER_DATA, data } => self.group_finder_data(&data),
+                // a chess table (`chessplay`)
+                Event::Opcode { op: net::session::OP_CHESS_DATA, data } => self.chess_data(&data),
+                // the guild list (`guildfinderplay`)
+                Event::Opcode { op: net::session::OP_GUILD_FINDER_DATA, data } => self.guild_list_data(&data),
                 // the bestiary's pages (`bestiaryplay`)
                 Event::Opcode { op: net::session::OP_BESTIARY_DATA, data } => self.bestiary_data(&data),
                 // the merc's windows (`mercplay`, `mercwnd`)
@@ -5306,11 +5590,7 @@ impl Play {
                 Event::Opcode { op: crate::mailattach::OP_MAIL_ATTACH, data } => self.mail_attach(&data),
                 Event::Opcode { op: crate::mailicon::OP_MAIL_STATUS, data } => self.mail_status(&data),
                 Event::Opcode { op: 0x1402, data } => self.cm_msgs.push(data),
-                Event::Opcode { op: 0x0468, data } => {
-                    if let Some(o) = self.guild.recv_0468(&data) {
-                        self.guild_out(o);
-                    }
-                }
+                Event::Opcode { op: 0x0468, data } => self.guild_word(&data),
                 Event::Opcode { op: 0x0579, data } => {
                     for o in crate::guild::Cmds::recv_0579(&data) {
                         self.guild_out(o);
@@ -5553,6 +5833,8 @@ impl Play {
                     let jumps = self.session.jumps;
                     let vy = &mut self.aloft_vy[slot];
                     let air = &mut self.airs[slot];
+                    let footing = &mut self.footing[slot];
+                    *footing = Default::default();
                     // the live game's look, when the server said it is in force
                     self.entities.live_look = self.session.live_look;
                     crate::s2::set_server_armor(self.session.armor_look);
@@ -5614,6 +5896,7 @@ impl Play {
                             // never on its own actor (`jump::ground`)
                             let own = had.filter(|a| a.id == e.id).map_or(-1, |a| a.actor as i32);
                             let stood = crate::jump::ground(scene, own, skel, aloft, &mut pos, &mut hpr);
+                            *footing = crate::late::Footing::heard(stood, (pos.to_array(), hpr.to_array()));
                             // its jump as drawn: up from the update in the air,
                             // down at one on a floor's gait or stood on one
                             if let Some(c) = e.creature.as_ref() {
@@ -5796,6 +6079,7 @@ impl Play {
                 _ => {}
             }
         }
+        crate::freeze::doing("the game after its messages");
         self.agree_entity_view();
         self.agree_raid_roster();
         // Pet Effects: the server told what the Extended row says (off, what it
@@ -5833,6 +6117,8 @@ impl Play {
         self.agree_quests();
         self.guide_wait(now);
         self.record_menu(); // Character > Combat Record once the server offers it
+        self.group_finder_menu(); // Community > Group Finder, the same
+        self.guild_list_menu(); // Community > Guild > Guild List, the same
         self.bestiary_menu(); // Character > Bestiary once the server offers it
         self.agree_raid();
         self.raid_menu(); // Community > Group > Raid once the server offers it
@@ -5853,6 +6139,7 @@ impl Play {
             }
             self.options_tick();
             self.tell_shouts();
+            self.tell_guild_chat();
         }
         self.end_options_preview();
         // what the Options window asked of the sound device and the camera
@@ -5880,6 +6167,12 @@ impl Play {
                 crate::say(&format!("arena music: {}", arena.as_deref().unwrap_or("off")));
                 s.arena = arena;
             }
+            // midnight's song at the New Year's show (`newyear`)
+            let party = if self.loading() { None } else { crate::newyear::music(self.player.world) };
+            if party != s.party {
+                crate::say(&format!("new year's song: {}", party.as_deref().unwrap_or("off")));
+                s.party = party;
+            }
             // the Music Player's track in the zone music's place, the next
             // one as it ends (`jukebox`)
             let c = crate::settings::client();
@@ -5906,9 +6199,10 @@ impl Play {
         // UpdateGame: back in play, the next waiting dialog (OpenDialog's
         // b 1).
         if self.mode == 0
-            && let Some(d) = self.dialogs.pop_front()
+            && let Some((d, point)) = self.dialogs.pop_front()
         {
             self.open_dialog(&d, true);
+            self.point_up = point;
         } else if self.mode == 0
             && let Some(d) = self.pending_box.take()
         {
@@ -5931,6 +6225,7 @@ impl Play {
         let self_id = self.session.self_id;
         // UpdateGame: the player's own actor where its walk has taken it,
         // before the other creatures walk
+        crate::freeze::doing("the creatures' walk");
         self.place_self_actor(walker, lib);
         // UpdateCreatures / VICreatureEntity::Walk: a creature with its own
         // walk physics (a player, +0x255) is stepped by it (it stops at the
@@ -5998,6 +6293,15 @@ impl Play {
             e.pos = pos.to_array();
             e.hpr = hpr.to_array();
             e.extrapolated = game_ms;
+            // not heard of for a while and come to its floor's edge: it goes no
+            // farther (`late`)
+            let silent = self.server_at[slot].filter(|s| s.id == e.id).map_or(0, |s| game_ms - s.ms);
+            if let Some((place, new)) = self.footing[slot].step(stood, (e.pos, e.hpr), c.state, silent) {
+                (e.pos, e.hpr) = place;
+                if new {
+                    e.ease(now, UPDATE_RATE);
+                }
+            }
         }
         self.entities.extrapolate(self_id, now, UPDATE_RATE);
         self.draw_carried(game_ms);
@@ -6019,9 +6323,11 @@ impl Play {
         // creatures were given at the game's own size, made at the pack's
         // within the frame's allowance, in either view (a crowd's all at
         // once froze a window a second and more: Heirloom 4521/4522)
+        crate::freeze::doing("the texture pack's textures made for creatures");
         for era in [esf::Era::Frontiers, esf::Era::Y2002] {
             lib.with_view(era, || g.renderer.make_deferred(g.device, g.queue, &render::library_textures(lib)));
         }
+        crate::freeze::doing("the creatures");
         // Each creature in three parts (`vi::posemany`): what reads or writes
         // anything shared before its pose and after it, one after another in
         // slot order, as ever; its pose, which is its own skeleton's alone,
@@ -6038,7 +6344,7 @@ impl Play {
             // where a creature was (Heirloom 4556: a treant elder clicked, a
             // diviner of another camp picked)
             if let Some(p) = self.puppets[slot].as_mut() {
-                p.pick_box = None;
+                p.boxed = false;
             }
             // each one as the game draws it: its `GetModel()` as `Changed`
             // last set it (`drawn_model`)
@@ -6139,7 +6445,9 @@ impl Play {
                             w.update_sprite(cs, &p.anims, &mut p.rand);
                         }
                         _ => {
-                            cs.set_locomotion(c.state as i32, &p.anims, &mut p.rand);
+                            // (one held at its floor's edge stands: `late`)
+                            let gait = if self.footing[slot].held() { 0 } else { c.state as i32 };
+                            cs.set_locomotion(gait, &p.anims, &mut p.rand);
                             // a player's jump: the fall in by its top, the
                             // landing once down (`jump::draw_air`)
                             crate::jump::draw_air(&mut self.airs[slot], self.aloft_vy[slot], cs, &p.anims, &mut p.rand);
@@ -6198,6 +6506,7 @@ impl Play {
             posing[slot] = Some(Posing { hidden, prop, scale, off, actor, at, eye, shown, pose, centre });
         }
         // every pose back in its place
+        crate::freeze::doing("the posing threads");
         pose_pool.take_back(|slot, h, sc, centre| {
             if let Some(Puppet { sprite: Some(cs), anims, .. }) = self.puppets[slot].as_mut() {
                 cs.h = h;
@@ -6208,6 +6517,7 @@ impl Play {
             }
         });
         POSE_POOL.set(Some(pose_pool));
+        crate::freeze::doing("the creatures placed");
         for (slot, entity) in self.entities.slots.iter().enumerate() {
             let Some(Posing { hidden, prop, scale, off, actor, at, eye, shown, pose, centre }) = posing[slot].take() else { continue };
             let (Some(e), Some(p)) = (entity.as_ref(), self.puppets[slot].as_mut()) else { continue };
@@ -6218,6 +6528,7 @@ impl Play {
                     // Feet on Slopes (`feet`): the legs fitted to the ground
                     // under each foot, for a body standing near the eye; drawing
                     // only, after the pose and before what reads its nodes
+                    let mut fitted = false;
                     if pose {
                         let standing = e.creature.as_ref().is_some_and(|c| {
                             let walk = self.walks[slot].as_ref().map(|(_, w)| w).filter(|_| c.p255 != 0);
@@ -6231,14 +6542,15 @@ impl Play {
                             && !crate::seabody::swims(cs)
                             && crate::lod::within(&at, &eye, crate::feet::NEAR);
                         p.treads = treads(can, shown, p.wisp, e.creature.as_ref());
-                        p.plant.plant(cs, &m, can, game_ms, &mut crate::feet::world_ground(&mut walker.scene));
+                        fitted = p.plant.plant(cs, &m, can, game_ms, &mut crate::feet::world_ground(&mut walker.scene));
                     }
                     if hidden {
                         crate::trails::stop(&mut self.trails, &mut p.trail);
                     } else {
                         crate::trails::process(&mut self.trails, &mut p.trail, cs, &p.weapons, &m, game_ms);
                     }
-                    if pose {
+                    // (its palette was made with its pose, `posemany`)
+                    if fitted {
                         cs.h.set_blend_matrices();
                     }
                     for (node, gpu) in &p.attached {
@@ -6262,7 +6574,7 @@ impl Play {
                         a.to_array()
                     });
                     p.slot4_at = slot_point(cs, 4, &m);
-                    p.pick_box = node_box(cs, &m);
+                    p.boxed = true;
                     (m.to_cols(), if pose { cs.h.blend.iter().map(|m| m.to_cols()).collect::<Vec<_>>() } else { Vec::new() })
                 }
                 None => {
@@ -6313,9 +6625,12 @@ impl Play {
         self.far_last = far;
         // Extrapolate: each actor where the entity is drawn
         self.place_actors(walker, lib);
+        crate::freeze::doing("the spells' effects");
         self.spells_frame(walker, lib, game_ms, sound);
         self.fishing_frame(walker, lib, game_ms);
+        crate::freeze::doing("what flies");
         self.draw_projectiles(walker, lib, &mut g);
+        crate::freeze::doing("the camera and the menus");
         // the player's own swing, on its walker's pose
         let actor = walker.actor();
         if let (Some(p), Some(cs)) = (self.self_puppet.as_mut(), walker.sprite.as_mut()) {
@@ -6364,22 +6679,24 @@ impl Play {
         self.start_menu_camera(&mut walker.cam, &mut walker.scene);
         // DeathCamera: the eye swung round the body, the fade at 4 s; a step
         // a frame of the game's (it rises and turns by a constant a frame),
-        // the eye it left kept between them
+        // and on the display's frames between them on the way from the step
+        // before to the last (live petition 8364)
+        let part = self.death_part.part(game_ms, game_frame);
         match self.death.as_mut() {
             Some(d) => {
                 if game_frame {
                     let dt = ((game_ms - self.death_ms).clamp(0, 1000)) as f32 * 0.001;
                     let body = walker.cam.walk.phys.smooth_location().to_array();
                     let (eye, dir, fade) = d.step(body, dt);
-                    self.death_eye = Some((eye, dir));
+                    let was = self.death_eye.map_or((eye, dir), |e| e[1]);
+                    self.death_eye = Some([was, (eye, dir)]);
                     if fade {
                         self.fade.set(1.0, 4.0);
                     }
                     self.death_ms = game_ms;
                 }
-                if let Some((eye, dir)) = self.death_eye {
-                    walker.eye.position = eye;
-                    walker.eye.direction = dir;
+                if let Some([was, last]) = self.death_eye {
+                    (walker.eye.position, walker.eye.direction) = crate::death::between(was, last, part);
                 }
             }
             None => {
@@ -6395,11 +6712,16 @@ impl Play {
         if game_frame {
             self.presses.frame_end();
             // the auto slots and auto targeting (`autoplay`)
-            if !self.cutscene.active() { self.auto_frame(walker); }
+            if !self.cutscene.active() {
+                self.auto_frame(walker);
+                self.one_hand_frame(glam::Vec3::from(walker.cam.walk.phys.smooth_location().to_array()));
+            }
         }
         // the GM's move (MoveToGrid) and DrawPosition's lines (`adminplay`)
         self.admin_frame(walker);
+        crate::freeze::doing("the mercenary's portrait");
         self.frame_mercenary_portrait(lib, &mut g, game_ms, game_frame);
+        crate::freeze::doing("the end of play's frame");
         if self.is_dead() && !self.cutscene.finale.active() { self.end_cutscene(); }
         let at = walker.eye_position();
         let look = at + glam::Vec3::from(walker.eye.direction.to_array()) * 10.0;
@@ -6664,6 +6986,8 @@ impl Play {
         let ear = crate::lod::ear(&walker.cam, &walker.eye);
         spells.frame(&mut bodies, &casts, if has_self { SELF } else { -1 }, Some(&mut walker.cam.effect), game_ms, &ear, lib, sound);
         self.rumbles.append(&mut spells.rumbles);
+        // the New Year's dragons' breaths, players of their own (`newyear`)
+        crate::newyear::breathe(lib, self.player.world, &ear, game_ms);
     }
 
     /// The projectiles in flight (`Spells::flying`), each drawn as
@@ -6721,10 +7045,15 @@ impl Play {
     /// them the rings are placed again for the view as they are.
     #[allow(clippy::too_many_arguments)]
     pub fn draw_rings(&mut self, r: &mut Renderer, device: &wgpu::Device, queue: &wgpu::Queue, walker: &Walker, view_proj: glam::Mat4, lib: &Library, step: bool) {
+        let tris = self.ring_tris(walker, view_proj, lib, step);
+        r.set_overlay(device, queue, view_proj, &tris, &render::library_textures(lib));
+    }
+
+    /// `draw_rings`' triangles, the rings stepped: once a frame.
+    pub fn ring_tris(&mut self, walker: &Walker, view_proj: glam::Mat4, lib: &Library, step: bool) -> Vec<render::overlay::Tri> {
         // no scene under the loading screen
         if self.loading.up() {
-            r.set_overlay(device, queue, view_proj, &[], &render::library_textures(lib));
-            return;
+            return Vec::new();
         }
         let me = self.self_id32();
         let target = (self.target != u32::MAX).then_some(self.target);
@@ -6742,8 +7071,7 @@ impl Play {
         let valid = self.target_info.is_some() && !self.entities.slots.iter().flatten().any(|e| Some(e.id) == target && e.p19 == 0);
         let tris = self.rings.frame(lib, walker, aim, me, valid, self.cam_inside, self.mode == 38, view_proj, step);
         // Hide UI (`hideui`): the rings go on easing, none drawn
-        let tris = if crate::hideui::hidden() { Vec::new() } else { tris };
-        r.set_overlay(device, queue, view_proj, &tris, &render::library_textures(lib));
+        if crate::hideui::hidden() { Vec::new() } else { tris }
     }
 
     /// A creature's name's colour: `NameColors[ApplyLook's pick]` (an NPC's
@@ -6770,14 +7098,16 @@ impl Play {
     }
 
     // Keep entity names untouched for targeting, inspection and chat.
-    fn displayed_plate(&self, c: &net::entity::Creature, vision: &crate::accessibility::Vision) -> ([f32; 4], String) {
+    // The third is the name in the player's language, a creature's that has one.
+    fn displayed_plate(&self, c: &net::entity::Creature, vision: &crate::accessibility::Vision) -> ([f32; 4], String, Option<String>) {
         let (ink, cue, tag) = self.name_role(c);
         let color = vision.color(ink).unwrap_or_else(|| self.name_color(c));
-        let mut name = self.plate_name(c);
-        if vision.cue(cue) {
-            name = format!("[{tag}] {name}");
-        }
-        (color, name)
+        let tagged = |name: String| if vision.cue(cue) { format!("[{tag}] {name}") } else { name };
+        let shown = match crate::language::creature(c) {
+            std::borrow::Cow::Owned(name) => Some(tagged(name)),
+            std::borrow::Cow::Borrowed(_) => None,
+        };
+        (color, tagged(self.plate_name(c)), shown)
     }
 
     /// `SetName`'s plates for every creature drawn, at its name node.
@@ -6809,8 +7139,8 @@ impl Play {
             let debuffs = if crate::settings::debuff_icons() == crate::settings::DebuffIcons::Plate { self.session.npc_debuffs_left(e.id, self.session.now()) } else { Vec::new() };
             // an icon over its head, from a server that sends them (a boss's rat)
             let over = self.session.npc_overhead_of(e.id);
-            let (color, name) = self.displayed_plate(c, &vision);
-            out.push(Plate { at, color, name, tag: self.merc_tag(c), mark, debuffs, over });
+            let (color, name, shown) = self.displayed_plate(c, &vision);
+            out.push(Plate { at, color, name, shown, tag: self.merc_tag(c), mark, debuffs, over });
         }
         // Own Name Plate (Heirloom petition 3081): the player's own, drawn as
         // the others' are, while its body is drawn (not from inside it, a
@@ -6831,8 +7161,8 @@ impl Play {
         let me = self.self_id32()?;
         let c = self.entities.slots.iter().flatten().find(|e| e.id == me)?.creature.as_ref()?;
         (!c.name.is_empty()).then(|| {
-            let (color, name) = self.displayed_plate(c, &crate::accessibility::current());
-            Plate { at, color, name, tag: None, mark: None, debuffs: Vec::new(), over: None }
+            let (color, name, shown) = self.displayed_plate(c, &crate::accessibility::current());
+            Plate { at, color, name, shown, tag: None, mark: None, debuffs: Vec::new(), over: None }
         })
     }
 
@@ -6861,7 +7191,94 @@ impl Play {
         }
         let Some((_, assets, _)) = self.hud.as_ref() else { return };
         let quads = debuff_quads(ui, assets, marks, size, crate::settings::buff_timers());
-        ui.quads.splice(0..0, quads);
+        ui.under(quads);
+    }
+
+    /// What floats over the world this frame, for two eyes to see (`vr::standing`):
+    /// the names kept of `plates` and seen by `view` (`labels`), and the quads
+    /// under the HUD in the flat game's order, over heads' icons, Debuff Icons,
+    /// the damage numbers and the rime and cinder marks. Nothing is stepped.
+    pub(crate) fn standing(&self, ui: &mut render::ui::Ui, text: &render::text::Text, plates: &[Plate], view: &PlateView, head: &crate::vr::standing::Head) -> (Vec<(render::text::Stand, render::text::Label)>, Vec<(render::text::Stand, Vec<render::ui::Quad>)>) {
+        let height = text.height();
+        let line = 2.0 * height as f32 * view.scale / render::text::SCREEN_H;
+        let (mut names, mut icons, mut quads) = (Vec::new(), Vec::new(), Vec::new());
+        for (w, p, fade, labels) in standing_plates(plates, view, head.rules(), |s| text.width(s), height) {
+            let stand = head.stand(glam::Vec3::from(p.at));
+            names.extend(labels.into_iter().map(|l| (stand, l)));
+            let Some((_, assets, _)) = self.hud.as_ref() else { continue };
+            let kept = (w, glam::Vec3::ZERO, p, fade);
+            if let Some(m) = head_icon(kept, line, view.scale) {
+                icons.push((stand, from_middle(head_icon_quads(assets, &[m], STAND_FRAME))));
+            }
+            if !p.debuffs.is_empty() {
+                let m = debuff_mark(kept, line, view.scale, height);
+                quads.push((stand, from_middle(debuff_quads(ui, assets, &[m], STAND_FRAME, crate::settings::buff_timers()))));
+            }
+        }
+        icons.append(&mut quads);
+        icons.extend(self.damage.standing(|id| self.drawn_at(id)).map(|(at, q)| (head.stand(at), q)));
+        icons.extend(self.rime_standing(ui).into_iter().map(|(at, q)| (head.stand(at), q)));
+        icons.extend(self.reticle_standing(ui).map(|(at, q)| (head.stand(at), q)));
+        (names, icons)
+    }
+
+    /// The headset's spell ring's pages (`vr::ring`): the ability bars, the
+    /// first two always, so the second is the second whatever is on it; of the
+    /// others, a computer's further rows, the item slots and the weapon sets
+    /// those with something on them.
+    pub(crate) fn ring_pages(&self) -> Vec<crate::vr::ring::Page> {
+        use crate::hudmenu::{ITEMS_BAR, PC_ACTION_BAR, SECOND_ITEMS_BAR, SETS_BAR};
+        const BARS: [&str; 8] = ["Bar 1", "Bar 2", "Bar 3", "Bar 4", "Bar 5", "Bar 6", "Bar 7", "Bar 8"];
+        let page = |bar, first, title| crate::vr::ring::Page { bar, first, title };
+        let bars = self.ability_bars().max(1) as usize;
+        let mut all: Vec<_> = (0..bars.min(4)).map(|b| page(b, 0, BARS[b])).collect();
+        let rows = self.pc_slot_capacity().map_or(0, |n| (n as usize).saturating_sub(20) / 5);
+        all.extend((0..rows.min(4)).map(|k| page(PC_ACTION_BAR + k / 2, k % 2 * 5, BARS[4 + k])));
+        // the first bar's packed 252-255, which a computer's bars have apart
+        // and no key reaches there
+        if self.pc_slot_capacity().is_none() {
+            all.push(page(0, 5, "Bar 1 More"));
+        }
+        all.push(page(ITEMS_BAR, 0, "Items"));
+        if self.second_item_bar_shown() {
+            all.push(page(SECOND_ITEMS_BAR, 0, "Items 2"));
+        }
+        if self.gear.on {
+            all.push(page(SETS_BAR, 0, "Weapons"));
+        }
+        // a macro held for a slot: every bar, to put it on
+        let placing = self.macro_gems.held.is_some();
+        let holds = |p: &crate::vr::ring::Page| (placing && p.bar < 4 && p.first == 0 || placing && p.bar >= PC_ACTION_BAR && p.bar < SECOND_ITEMS_BAR) || (0..crate::vr::ring::SLOTS).any(|n| self.ring_slot(p, n));
+        all.into_iter().enumerate().filter(|(k, p)| *k < bars.min(2) || holds(p)).map(|(_, p)| p).collect()
+    }
+
+    /// Whether slot `n` of the ring's page holds something to use.
+    pub(crate) fn ring_slot(&self, page: &crate::vr::ring::Page, n: usize) -> bool {
+        self.hud_menus.bar_entry(page.bar, page.first + n).is_some_and(|e| e.usable())
+    }
+
+    /// The ring's quads round its middle, in the pixels of what stands in the
+    /// world (`vr::standing`).
+    pub(crate) fn ring_quads(&self, ui: &mut render::ui::Ui, page: &crate::vr::ring::Page, pick: Option<usize>) -> Vec<render::ui::Quad> {
+        let Some((vui, assets, _)) = self.hud.as_ref() else { return Vec::new() };
+        let second = self.second_item_slots().unwrap_or_default();
+        let name = bar_names(&self.abilities, &self.dump.inventory.items, &self.gear, &self.macro_gems, second, vui);
+        let from = ui.quads.len();
+        let (anchor, vertical) = (ui.anchor, ui.vertical);
+        (ui.anchor, ui.vertical) = (render::ui::Anchor::Middle, render::ui::Vertical::Middle);
+        let mid = [render::ui::SCREEN_W as i32 / 2, render::ui::SCREEN_H as i32 / 2];
+        self.hud_menus.draw_ring(vui, &mut assets.raster(ui), mid, page, pick, &name);
+        (ui.anchor, ui.vertical) = (anchor, vertical);
+        let mut quads = from_middle(ui.quads.split_off(from));
+        for q in &mut quads {
+            q.pos = q.pos.map(|p| p.map(|v| v * crate::vr::ring::SCALE));
+            // a fill is drawn whole or not at all (`fill_fan`, tested at a
+            // half): here the world shows through the disc
+            if q.blend == 0 {
+                q.blend = 3;
+            }
+        }
+        quads
     }
 
     /// The icons over creatures' heads for this frame's kept plates
@@ -6871,8 +7288,7 @@ impl Play {
             return;
         }
         let Some((_, assets, _)) = self.hud.as_ref() else { return };
-        let quads = head_icon_quads(assets, marks, size);
-        ui.quads.splice(0..0, quads);
+        ui.under(head_icon_quads(assets, marks, size));
     }
 
     /// Mode 33 (R2 held): the chat box has the keys (`VIWndChat::OnKeyDown`
@@ -6880,6 +7296,15 @@ impl Play {
     /// ends the scroll, L3 toggles autorun (33 is a chat mode), and the
     /// attack and the target's details are let go as in play.
     fn chat_scroll_key(&mut self, key: i32, down: bool) {
+        // one hand: the next press closes it, the release of the first does not
+        let down = if matches!(key, 99 | 143) && Self::history_taps() {
+            if !down {
+                return;
+            }
+            false
+        } else {
+            down
+        };
         // L2 with R2 held (the keyboard's Z with C): the buff window takes the
         // d-pad, or lets it go (`buffwnd`); while it has it, the d-pad is its
         if down && key == 141 && self.toggle_buff_focus() {
@@ -6914,6 +7339,12 @@ impl Play {
             self.chat_history_shortcut(crate::chat::HistoryKey::NextTab, self.hud_size);
             return;
         }
+        // one hand: the back button closes it too (its own key may be on the
+        // hand's other side, or it was opened from the Action Menu)
+        if down && matches!(key, 27 | 132) && Self::history_taps() {
+            self.end_chat_history();
+            return;
+        }
         let took = self.wnd_chat.as_mut().is_some_and(|c| {
             let pane = c.history_mut();
             if down { pane.key_down(key) } else { pane.key_up(key) }
@@ -6929,17 +7360,19 @@ impl Play {
         }
         match key {
             // R2, or the keyboard's C (`OnKeyUp` 67, 99, 143)
-            143 | 67 | 99 => {
-                if let Some(c) = self.wnd_chat.as_mut() {
-                    c.end_history();
-                }
-                self.roll_let_go();
-                self.mode = 0;
-            }
+            143 | 67 | 99 => self.end_chat_history(),
             134 => self.attack_release(),
             133 => self.info_let_go(),
             _ => {}
         }
+    }
+
+    fn end_chat_history(&mut self) {
+        if let Some(c) = self.wnd_chat.as_mut() {
+            c.end_history();
+        }
+        self.roll_let_go();
+        self.mode = 0;
     }
 
     /// `CycleTarget(group)`, the PS2's (the Controller interface's). Not
@@ -6964,25 +7397,27 @@ impl Play {
     /// a narrower one draws it at the game's (Vert+).
     ///
     /// Not the PS2's: a creature on another level than the character's
-    /// `feet` (`off_level`) comes after those on it, so a press does not
-    /// take one through the floor first.
-    pub fn cycle_target(&mut self, group: bool, eye: glam::Vec3, dir: glam::Vec3, feet: f32, game: glam::Mat4, view_proj: glam::Mat4) {
-        self.cycle_target_with(group, CycleFrom::Camera { eye, dir, feet }, game, view_proj);
+    /// `feet` (`off_level`) with the world `between` them comes after those
+    /// on it, so a press does not take one through the floor first.
+    #[allow(clippy::too_many_arguments)]
+    pub fn cycle_target(&mut self, group: bool, eye: glam::Vec3, dir: glam::Vec3, feet: f32, game: glam::Mat4, view_proj: glam::Mat4, between: &mut dyn FnMut(glam::Vec3) -> bool) {
+        self.cycle_target_with(group, CycleFrom::Camera { eye, dir, feet }, game, view_proj, between);
     }
 
     /// The PC interface's Tab and R1 (PR #23): ahead of the character along
     /// the camera's centre ray, so the camera's zoom does not change the
     /// pick. Measured from the drawn character, not the camera: a creature
     /// between the camera and the character, or behind the character, is
-    /// passed over. One on another level (`off_level`) comes after those on
-    /// the character's, and only its height off the centre line counts (y
-    /// squared): a camera tilted down looks through the floor, and must not
-    /// put those under it before those ahead. L1 is `cycle_target`'s.
-    pub fn cycle_target_from_character(&mut self, group: bool, body: &WalkPhysics<Ee>, game: glam::Mat4, view_proj: glam::Mat4) {
-        self.cycle_target_with(group, CycleFrom::Character(body), game, view_proj);
+    /// passed over. One on another level (`off_level`, the world `between`)
+    /// comes after those on the character's, and only its height off the
+    /// centre line counts (y squared): a camera tilted down looks through the
+    /// floor, and must not put those under it before those ahead. L1 is
+    /// `cycle_target`'s.
+    pub fn cycle_target_from_character(&mut self, group: bool, body: &WalkPhysics<Ee>, game: glam::Mat4, view_proj: glam::Mat4, between: &mut dyn FnMut(glam::Vec3) -> bool) {
+        self.cycle_target_with(group, CycleFrom::Character(body), game, view_proj, between);
     }
 
-    fn cycle_target_with(&mut self, group: bool, from: CycleFrom, game: glam::Mat4, view_proj: glam::Mat4) {
+    fn cycle_target_with(&mut self, group: bool, from: CycleFrom, game: glam::Mat4, view_proj: glam::Mat4, between: &mut dyn FnMut(glam::Vec3) -> bool) {
         let me = self.self_id32();
         let mut members: Vec<u32> = self.group.members[..self.group.count()].iter().map(|m| m.id).collect();
         // a raid group's others the client can see (the Raid List). With
@@ -7061,7 +7496,7 @@ impl Play {
                         d2.sqrt() / 50.0 * 0.35
                     } else {
                         d2.sqrt() / 50.0 * 0.35 + x * x
-                    } + off_level(pos.y - feet) * OTHER_LEVEL_SCORE;
+                    } + level_off(pos.y - feet, pos, between) * OTHER_LEVEL_SCORE;
                     cand.push((score + if dead { 2.0 } else { 0.0 }, e.id));
                     continue;
                 }
@@ -7085,7 +7520,7 @@ impl Play {
             if !near && !inside {
                 continue;
             }
-            let off = off_level(offset.y);
+            let off = level_off(offset.y, pos, between);
             let score = if near {
                 0.0
             } else if d2 < 25.0 {
@@ -7110,6 +7545,7 @@ impl Play {
             cand.iter().position(|c| c.1 == self.target)
         };
         self.auto_attack = false;
+        self.target_picked();
         self.target = match (n, k) {
             (0, _) => u32::MAX,
             (_, None) => cand[0].1,
@@ -7127,22 +7563,32 @@ impl Play {
     /// drawn (`walker.view(aspect)`). The PC interface measures from the
     /// character instead (`cycle_target_from_character`); the Controller
     /// interface keeps the PS2's camera.
-    pub fn cycle_target_from(&mut self, group: bool, walker: &Walker, aspect: f32) {
+    pub fn cycle_target_from(&mut self, group: bool, walker: &mut Walker, aspect: f32) {
         let (drawn, view) = walker.view(aspect);
         let (game, _) = walker.game_view(4.0 / 3.0);
+        let eye = walker.eye_position();
+        let dir = glam::Vec3::from(walker.eye.direction.to_array());
+        let me = glam::Vec3::from(walker.cam.walk.phys.smooth_location().to_array());
+        let world = &mut walker.scene;
+        let mut between = |it: glam::Vec3| world_between(world, me, it);
         if crate::settings::pc_mode() {
-            self.cycle_target_from_character(group, &walker.cam.walk.phys, game * view, drawn * view);
+            self.cycle_target_from_character(group, &walker.cam.walk.phys, game * view, drawn * view, &mut between);
         } else {
-            let dir = glam::Vec3::from(walker.eye.direction.to_array());
-            let feet = walker.cam.walk.phys.smooth_location().to_array()[1];
-            self.cycle_target(group, walker.eye_position(), dir, feet, game * view, drawn * view);
+            self.cycle_target(group, eye, dir, me.y, game * view, drawn * view, &mut between);
         }
     }
 
     /// `VIWndGame::OnKeyDown`'s L1 and R1 in play (` and Tab on the
     /// keyboard): the cycle and the hold begun (`m_p03C`, `m_p040`): still
     /// held 300 ms on, the manual camera (`manual_frame`).
-    pub fn target_key(&mut self, group: bool, walker: &Walker, aspect: f32) {
+    pub fn target_key(&mut self, group: bool, walker: &mut Walker, aspect: f32) {
+        // (a one-handed layout holds nothing: no aim)
+        if crate::onehand::on() {
+            if group || !self.target_confirmed() {
+                self.cycle_target_from(group, walker, aspect);
+            }
+            return;
+        }
         self.cycle_target_from(group, walker, aspect);
         self.aim_hold = true;
         self.aim_at = self.session.now();
@@ -7188,6 +7634,13 @@ impl Play {
     /// brightest, a stick taking a finger anywhere in its zone).
     pub fn window_up(&self) -> bool {
         self.mode != 0 && self.mode != 38
+    }
+
+    /// Whether the window up holds Auto Cast and Auto Target: any but a
+    /// training or mastery point's notice. That one the player did not open,
+    /// and it comes in a fight (Live petition 8350).
+    pub(super) fn window_holds(&self) -> bool {
+        self.window_up() && !(self.mode == 9 && self.point_up)
     }
 
     /// What brings back what Hide UI hid (`hideui::frame`): a window up, the
@@ -7375,6 +7828,33 @@ impl Play {
         self.centre_target(choice)
     }
 
+    /// Before `hud`, each frame drawn for `two_eyes`: where the reticle stands
+    /// while the manual camera is all the way in (`reticle_place`). Drawn for
+    /// one eye it stays in the middle of the frame.
+    pub fn reticle_probe(&mut self, walker: &mut Walker, two_eyes: bool) {
+        self.reticle_at = None;
+        if !two_eyes || self.mode != 38 || walker.cam.effect.manual_terp != F::ONE {
+            self.reticle_shown = None;
+            return;
+        }
+        let (eye, dir) = (walker.eye_position(), glam::Vec3::from(walker.eye.direction.to_array()).normalize_or(glam::Vec3::Z));
+        let solid = crate::walker::solid_along(&mut walker.scene, eye, dir, RETICLE_FAR, walker.cam.walk.parm64);
+        let target = self.entities.slots.iter().position(|e| e.as_ref().is_some_and(|e| e.id == self.target));
+        let target = target.and_then(|k| self.slot4_of(k)).or_else(|| self.actor_pos(self.target));
+        self.reticle_at = Some(reticle_place(eye, dir, solid, target.map(glam::Vec3::from)));
+    }
+
+    /// The reticle for two eyes: its place and its quad round it.
+    fn reticle_standing(&self, ui: &render::ui::Ui) -> Option<(glam::Vec3, Vec<render::ui::Quad>)> {
+        let (at, alpha) = self.reticle_at.zip(self.reticle_shown)?;
+        let tex = self.hud.as_ref()?.1.surface(vi::ui::icon_id("AT_Reticle"))?;
+        let (w, h) = ui.texture_size(tex);
+        // as `DrawReticle` lays it, from the middle
+        let (x0, y0) = (-16.0, -16.0);
+        let (x1, y1) = (x0 + w as f32, y0 + h as f32);
+        Some((at, vec![render::ui::Quad { tex, blend: 3, pos: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]], uv: [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]], color: [1.0, 1.0, 1.0, alpha], clip: None }]))
+    }
+
     /// `TargetCentre`'s choice made the target: a change stops the attack,
     /// drops the target's info and asks the server (0x0010, the token 0),
     /// even for none. True when it changed.
@@ -7384,6 +7864,7 @@ impl Play {
         if old == self.target {
             return false;
         }
+        self.target_picked();
         self.auto_attack = false;
         self.target_info = None;
         let mut w = net::stream::Writer::op(0x0010);
@@ -7740,6 +8221,7 @@ impl Play {
             return;
         }
         self.target = id;
+        self.target_picked();
         let mut w = net::stream::Writer::op(0x0010);
         w.u32(0).u32(id);
         self.session.send(&w.data);
@@ -7785,6 +8267,7 @@ impl Play {
     /// target's details asked again, 0x0010 with the token.
     pub fn target_id(&mut self, id: u32) {
         self.target = id;
+        self.target_picked();
         self.auto_attack = false;
         self.target_info = None;
         let mut w = net::stream::Writer::op(0x0010);
@@ -7867,7 +8350,7 @@ impl Play {
             let boxed_how = match puppet {
                 None => "no body".to_string(),
                 Some(p) if !p.shown => "not shown".to_string(),
-                Some(p) => match p.pick_box {
+                Some(p) => match p.pick_box() {
                     None => "no box".to_string(),
                     Some(bx) if !box_fits(bx, foot, head) => {
                         let c = (glam::Vec3::from(bx.0) + glam::Vec3::from(bx.1)) * 0.5 - foot;
@@ -7905,7 +8388,7 @@ impl Play {
             let depth = if (near_window(a) || near_window(b)) && crate::mouse::to_segment(cursor, a, b) <= reach {
                 depth
             } else {
-                let bx = self.puppets.get(slot).and_then(|p| p.as_ref()).filter(|p| p.shown).and_then(|p| p.pick_box).filter(|&bx| box_fits(bx, foot, head));
+                let bx = self.puppets.get(slot).and_then(|p| p.as_ref()).filter(|p| p.shown).and_then(|p| p.pick_box()).filter(|&bx| box_fits(bx, foot, head));
                 let met = bx.zip(ray).and_then(|(bx, (n, f))| ray_meets_box(n, f, bx, PICK_BOX_PAD, PICK_BOX_GROW).map(|at| (bx, at)));
                 let Some((bx, at)) = met else { continue };
                 let middle = (glam::Vec3::from(bx.0) + glam::Vec3::from(bx.1)) * 0.5;
@@ -8088,13 +8571,18 @@ impl Play {
         }
         // the item links' windows (`itemlink`): a click on one is theirs, on
         // its X it closes
-        if matches!(c, Click::Target(..) | Click::Interact(..)) && matches!(self.mode, 0 | 33 | 38) && !self.search.open && !crate::hideui::hidden() && self.links.covers(f) {
+        if matches!(c, Click::Target(..) | Click::Interact(..)) && self.links_up() && self.links.covers(f) {
             // a long description's "Page 1/2" foot turns its pages
             if self.links.page_click(f) {
                 self.cues.push(crate::sound::Cue::Ui(11));
             } else if self.links.point(f) {
                 self.cues.push(crate::sound::Cue::Ui(8));
             }
+            return true;
+        }
+        // a link in the chat box while a creature talks (its choice's rewards
+        // are named there), and a finger's tap on one in play
+        if matches!(c, Click::Target(..)) && self.link_tap((x, y), size, finger) {
             return true;
         }
         // in play; a server's player search over it is a window
@@ -8174,9 +8662,18 @@ impl Play {
                     self.open_options();
                     return true;
                 }
+                Some(crate::hud::Pick::OneHand(p)) => {
+                    self.one_hand_press(p);
+                    return true;
+                }
                 // the minimap: the map opened, as the compass opens it
                 Some(crate::hud::Pick::Minimap) => {
                     self.map.show();
+                    return true;
+                }
+                // the icon at its corner: the group finder
+                Some(crate::hud::Pick::GroupFinder) => {
+                    self.open_group_finder();
                     return true;
                 }
                 // the quest tracker: the quest journal (OpenQuestLog's mode
@@ -8194,6 +8691,9 @@ impl Play {
                 }
                 None => return false,
             };
+            if id == Some(self.target) {
+                self.target_picked();
+            }
             if let Some(id) = id.filter(|&id| id != self.target) {
                 self.target_id(id);
             }
@@ -8218,6 +8718,14 @@ impl Play {
                         self.window_chat("");
                         return true;
                     }
+                    if keys.is_empty()
+                        && !crate::hideui::hidden()
+                        && self.chess_owns()
+                        && self.wnd_chat.as_ref().is_some_and(|w| w.contains(Self::chat_point((x, y), size)))
+                    {
+                        self.chess_chat("");
+                        return true;
+                    }
                     keys
                 }
             }
@@ -8234,7 +8742,7 @@ impl Play {
 
     fn chat_piece(t: usize) -> crate::hudlayout::Piece {
         use crate::hudlayout::Piece;
-        match t { 1 => Piece::Chat1, 2 => Piece::Chat2, 3 => Piece::Chat3, _ => Piece::Chat }
+        match t { 1 => Piece::Chat1, 2 => Piece::Chat2, 3 => Piece::Chat3, 4 => Piece::Chat4, _ => Piece::Chat }
     }
 
     fn chat_pane_point(at: (f64, f64), size: (u32, u32), t: usize) -> [f32; 2] {
@@ -8261,6 +8769,10 @@ impl Play {
             for t in (1..=crate::chat::TABS).rev() {
                 let p = Self::chat_pane_point(at, size, t);
                 let Some(pane) = c.pane_mut(t) else { continue };
+                if pane.close_at(p) {
+                    self.open_lfg(false);
+                    return true;
+                }
                 if pane.control_at(p) {
                     c.set_detached(t, false);
                     c.activity(now);
@@ -8276,6 +8788,10 @@ impl Play {
                     self.open_chat_line();
                     return true;
                 }
+            }
+            if c.close_at(Self::chat_point(at, size)) {
+                self.open_lfg(false);
+                return true;
             }
             if c.control_at(Self::chat_point(at, size)) {
                 c.activity(now);
@@ -8415,13 +8931,19 @@ impl Play {
     pub fn chat_wheel(&mut self, at: (f64, f64), size: (u32, u32), lines: f32) -> bool {
         let f = render::ui::frame_from_window(size, [at.0 as f32, at.1 as f32]);
         // over an item link's window, its description (petition 2961)
-        if matches!(self.mode, 0 | 33 | 38) && !self.search.open && !crate::hideui::hidden() && self.links.covers(f) {
+        if self.links_up() && self.links.covers(f) {
             self.links.wheel(f, lines);
             return true;
         }
         // over a creature's details, its text (`mobwnd`)
         if matches!(self.mode, 0 | 33 | 38) && !self.search.open && !crate::hideui::hidden() && self.mobwnd.wheel(f, lines) {
             return true;
+        }
+        // where a window lies over the box or one of its panes, the wheel is
+        // the window's (Live petition 8201: over the menus it stepped a
+        // detached tab under them)
+        if self.pc_window().is_some_and(|(k, _)| self.pc_windows.covers(k, f)) {
+            return false;
         }
         let held = self.mode == 33;
         let now = self.session.now();
@@ -8457,6 +8979,10 @@ impl Play {
     pub fn mouse_binds_at(&mut self, at: (f64, f64), size: (u32, u32)) -> bool {
         if !matches!(self.mode, 0 | 38) || self.map.open || self.search.open || self.keyboard_typing() {
             return false;
+        }
+        // the one hand is on the mouse: its buttons work wherever it points
+        if crate::onehand::current().layout == crate::onehand::Layout::Mouse {
+            return true;
         }
         let f = render::ui::frame_from_window(size, [at.0 as f32, at.1 as f32]);
         let shown = !crate::hideui::hidden();
@@ -8544,6 +9070,15 @@ impl Play {
         }
         if self.record_owns() {
             return self.record_point(f);
+        }
+        if self.group_finder_owns() {
+            return self.group_finder_point(f);
+        }
+        if self.chess_owns() {
+            return self.chess_point(f);
+        }
+        if self.guild_list_owns() {
+            return self.guild_list_point(f);
         }
         if self.bestiary_owns() {
             return self.bestiary_point(f);
@@ -8655,6 +9190,7 @@ impl Play {
         if id != self.target {
             self.target_id(id);
         }
+        self.target_picked();
         if self.session.ask_mob_details(id) {
             self.mobwnd.open(id, &name);
             self.cues.push(crate::sound::Cue::Ui(13));
@@ -8670,6 +9206,7 @@ impl Play {
         if id != self.target {
             self.target_id(id);
         }
+        self.target_picked();
         if interact {
             let corpse = self.entities.slots.iter().flatten().find(|e| e.id == id).is_some_and(|e| e.p18 & 2 != 0);
             if corpse {
@@ -8701,7 +9238,7 @@ impl Play {
         if c.npc_flags & 0x80 != 0 {
             return;
         }
-        let toggle = self.options.auto_attack != 0;
+        let toggle = self.attack_toggles();
         if (!toggle || !self.auto_attack) && self.attack.may_press(now) {
             self.attack.press(now);
             let mut w = net::stream::Writer::op(0x000F);
@@ -8766,23 +9303,33 @@ impl Play {
             if text.split(' ').next().is_some_and(|w| w.eq_ignore_ascii_case("#bug") || w.eq_ignore_ascii_case("#feature")) {
                 self.send_bug_note();
             }
+            // LFG kept as the channel and closed since: said nowhere
+            if self.channel == crate::chat::LFG_MODE && !crate::settings::lfg_open() && !text.starts_with('#') {
+                self.add_chat_here(LFG_CLOSED_LINE.into(), [1.0; 4]);
+                return;
+            }
             let l = Self::wire_links(&wide, links, 0, 0);
             self.send_channel_line(self.channel, text, &l);
             return;
         }
-        // `/autotarget` (`autocast`), the client's own: longer than the
-        // game's ten characters of a command's word
-        if let Some((word, rest)) = text.split_once(' ').or(Some((text, "")))
-            && word.eq_ignore_ascii_case("/autotarget")
-        {
+        // the client's own that are longer than the game's ten characters of a
+        // command's word: `/autotarget` (`autocast`), and a local look at the
+        // regional weather (`weather_zones`), never sent
+        let (word, rest) = text.split_once(' ').unwrap_or((text, ""));
+        if word.eq_ignore_ascii_case("/autotarget") {
             self.autotarget_command(rest);
+            return;
+        }
+        if word.eq_ignore_ascii_case("/weatherpreview") {
+            self.weather_preview_command(rest);
             return;
         }
         // The command: up to ten characters, to a space, A-Z lowered.
         let mut n = 0;
         let mut cmd = String::new();
         loop {
-            let c = wide[n] as u8;
+            // (a letter past ASCII is in no command's word, and is none of its low byte's)
+            let c = u8::try_from(wide[n]).unwrap_or(b'?');
             cmd.push(if c.is_ascii_uppercase() { c + 32 } else { c } as char);
             n += 1;
             if n >= wide.len() || wide[n] == b' ' as u16 || n >= 10 {
@@ -8791,12 +9338,21 @@ impl Play {
         }
         let rest_at = if wide.get(n) == Some(&(b' ' as u16)) { n + 1 } else { n };
         let rest = String::from_utf16_lossy(&wide[rest_at.min(wide.len())..]);
-        // the live client's `/lfg` on a server that sends its feature word (`liveplay`)
-        if cmd == "/lfg" && crate::live::features().live() && self.lfg_command(&wide[n..]) {
+        // `/lfg` alone: the group finder, on a server that has it
+        if cmd == "/lfg" && rest.trim().is_empty() && self.group_finder_command() {
+            return;
+        }
+        // the live client's `/lfg` on a server that sends its feature word (`liveplay`);
+        // with the group finder `/lfg on`, `off` and `auto` go as typed: the server puts the
+        // player on the finder's list, or takes it off
+        let finders = self.session.group_finder && matches!(rest.trim().to_ascii_lowercase().as_str(), "on" | "off" | "register" | "unregister" | "auto" | "auto on" | "auto off");
+        if cmd == "/lfg" && !finders && crate::live::features().live() && self.lfg_command(&wide[n..]) {
             return;
         }
         if let Some(channel) = Channel::command(&cmd) {
-            if let Some(mode) = channel.mode() {
+            if channel == Channel::Lfg {
+                self.lfg_channel_line(text, &rest, &Self::wire_links(&wide, links, 0, 0));
+            } else if let Some(mode) = channel.mode() {
                 self.session.send_op_byte(0x000E, mode);
                 self.send_channel_line(mode, &rest, &Self::wire_links(&wide, links, rest_at, 0));
                 self.session.send_op_byte(0x000E, self.channel);
@@ -8834,8 +9390,6 @@ impl Play {
                     self.add_chat(mark.to_string(), FREECAM_WORDS);
                 }
             }
-            // a local look at the regional weather (`weather_zones`), never sent
-            "/weatherpreview" => self.weather_preview_command(&rest),
             // the chat tabs' (`chat`, ticket 1951), the client's own
             "/tab" => self.tab_command(&rest),
             "/tabname" => self.tabname_command(&rest),
@@ -8863,7 +9417,9 @@ impl Play {
             "/follow" => self.do_action(0x0B0E_0007, 0),
             // DoText while the GM's channel is on, else nothing (`adminplay`)
             "/create" => self.admin_slash(0xA111_1000, &rest),
-            "/mastery" => self.admin_slash(0xA136_0000, &rest),
+            // a GM's (`DoText`); a player's is go-eqoa-server's list of masteries,
+            // sent as typed (it was taken and nothing was said)
+            "/mastery" if self.admin.part.commands() => self.admin_slash(0xA136_0000, &rest),
             "/tradelvl" => self.admin_slash(0xA137_0000, &rest),
             // SOE's final live client's GM commands (its ChatLine, 0x012C88D0)
             "/servdown" => self.admin_slash(0xA138_0000, &rest),
@@ -8934,6 +9490,13 @@ impl Play {
         crate::bugnote::compose(&lines)
     }
 
+    /// The items' art changed (Item Art, `era::dress`): the player's own body
+    /// made again, as every creature is when next applied (`Puppet::items`)
+    /// and the HUD's icons at the next `attach_ui`.
+    pub fn items_changed(&mut self) {
+        self.self_model = None;
+    }
+
     /// The art swapped (F9, `era`): each creature is made anew in it as it is
     /// next applied (`Puppet::era`), the player's own body with them (its
     /// model told the window again), the hands' projectiles, the spell
@@ -8981,8 +9544,57 @@ impl Play {
             }
             return;
         }
+        // the LFG channel closed (`settings::lfg_open`): not shown, in any tab
+        if !crate::settings::lfg_open() && crate::chat::kind_of(&text, color) == crate::chat::Kind::Lfg {
+            return;
+        }
         eprintln!("chat: {text}");
-        self.add_chat(text, color);
+        self.add_chat_to(text, color, false);
+    }
+
+    /// `/l` (`chat`'s LFG): alone, plain text goes to it; `/l off` closes the channel in this client and
+    /// `/l on` opens it, here and on the server (a PS2's `/l off` is kept
+    /// there); any other text is said in it, the line as typed. What it answers
+    /// goes to the tab looked at: System's own tab would hide it.
+    fn lfg_channel_line(&mut self, text: &str, rest: &str, links: &[net::itemlink::Linked]) {
+        let word = rest.trim();
+        if word.eq_ignore_ascii_case("off") {
+            self.open_lfg(false);
+        } else if word.eq_ignore_ascii_case("on") {
+            self.open_lfg(true);
+            self.send_channel_line(0, text, links);
+        } else if word.is_empty() {
+            self.choose_lfg();
+        } else if !crate::settings::lfg_open() {
+            self.add_chat_here(LFG_CLOSED_LINE.into(), [1.0; 4]);
+        } else {
+            self.send_channel_line(0, text, links);
+        }
+    }
+
+    /// The LFG channel closed, said how to open it again, or opened (the
+    /// server answers that one).
+    fn open_lfg(&mut self, open: bool) {
+        if let Err(e) = crate::settings::set_lfg_open(open) {
+            crate::say(&format!("chat: could not save LFG: {e}"));
+        }
+        if !open {
+            // plain text goes back to say, as on leaving a group it went to
+            if self.channel == crate::chat::LFG_MODE {
+                self.group_changed(0);
+            }
+            self.add_chat_here(LFG_CLOSED_LINE.into(), [1.0; 4]);
+        }
+    }
+
+    /// LFG the channel plain text goes to (`/l` alone, the menus'
+    /// `chat::MSG_LFG`), as Say or Shout is; closed, how to open it instead.
+    fn choose_lfg(&mut self) {
+        if crate::settings::lfg_open() {
+            self.group_changed(crate::chat::LFG_MODE);
+        } else {
+            self.add_chat_here(LFG_CLOSED_LINE.into(), [1.0; 4]);
+        }
     }
 
     /// A line's speaker, a player's name a click opens a tell to
@@ -9005,19 +9617,175 @@ impl Play {
 
     /// `VIWndGame::AddText`: a line for the chat box (queued with its time
     /// until the box, which measures with the font, takes it), and for the
-    /// plain log shown when there is no HUD.
+    /// plain log shown when there is no HUD. The client's own line, put in the
+    /// player's language here (`lang`), the chat box drawing what it holds as
+    /// it is; what the server sent, a player's words among it, and guild chat
+    /// go to `add_chat_to` untouched.
     fn add_chat(&mut self, text: String, color: [f32; 4]) {
-        self.add_chat_to(text, color, false);
+        self.add_own(text, color, false);
     }
 
     /// `add_chat` for the box the player is looking at, whatever tab its kind
     /// goes to (`WndChat::add_line_here`): the chat mode's word, which answers
     /// a key the player pressed there (Heirloom petition 4282).
     fn add_chat_here(&mut self, text: String, color: [f32; 4]) {
-        self.add_chat_to(text, color, true);
+        self.add_own(text, color, true);
+    }
+
+    /// A line of the client's own, in the player's language and with its
+    /// English beside it, which its tab is told by (`WndChat::add_line_as`).
+    fn add_own(&mut self, english: String, color: [f32; 4], here: bool) {
+        match lang::text(&english) {
+            std::borrow::Cow::Owned(text) => self.add_chat_said(text, color, here, Some(english)),
+            std::borrow::Cow::Borrowed(_) => self.add_chat_to(english, color, here),
+        }
     }
 
     fn add_chat_to(&mut self, text: String, color: [f32; 4], here: bool) {
+        self.add_chat_said(text, color, here, None);
+    }
+
+    /// What is known here of a name in a line of the server's: a player's, or a
+    /// thing's (a creature in view, one of the player's own abilities, effects
+    /// and items). A player's goes first, whatever else is called so; and a
+    /// player out of view may be called as a spell is ("Root"), so an ability,
+    /// an effect or an item of one word is no more certain than its entry.
+    fn known_as(&self, name: &str) -> lang::Who {
+        let name = name.trim();
+        let same = |n: &str| n.trim_matches(['\0', ' ']).eq_ignore_ascii_case(name);
+        let creatures = || self.entities.slots.iter().flatten().filter_map(|e| e.creature.as_ref()).filter(|c| same(&c.name));
+        if same(&self.player.name) || (!self.pet_name.is_empty() && same(&self.pet_name)) || creatures().any(|c| c.p256 >= 2) {
+            return lang::Who::Player;
+        }
+        let ours = || self.dump.abilities.iter().any(|a| same(&a.name)) || self.session.buffs.iter().any(|b| same(&b.name)) || self.dump.inventory.items.iter().any(|i| same(&i.item.name));
+        let one_name = name.starts_with(char::is_uppercase) && name.chars().all(char::is_alphabetic);
+        if creatures().next().is_some() || (!one_name && ours()) { lang::Who::Thing } else { lang::Who::Unknown }
+    }
+
+    /// A line of the server's as it is shown in the player's language: what
+    /// it names of its own. The items linked in it, whoever said it; and, no
+    /// player's words, a line that has its entry, whole, or fits one with holes
+    /// for its values ("a gnoll hits you for 5", `lang::said_with`), else the
+    /// creatures in view it names. A player's words are as typed, with what the
+    /// server puts round them ("Bob shouts: hi") in the language
+    /// (`lang::relayed`). The line, its links in their places there, its
+    /// English, where it changed, and where the name of a player who says it
+    /// is, where that moved.
+    fn line_in_language(&self, text: String, color: [f32; 4], links: Vec<net::itemlink::ChatLink>) -> InLanguage {
+        use crate::chat::Kind;
+        let places: Vec<(u16, u16)> = links.iter().map(|l| (l.start, l.len)).collect();
+        let linked = |at: &[(u16, u16)]| links.iter().zip(at).map(|(l, &(start, len))| net::itemlink::ChatLink { start, len, ..*l }).collect::<Vec<_>>();
+        // a say's speaker: a creature's, or a player's
+        let said_by = |t: &str| t.split_once(": ").map(|(who, _)| who.to_string());
+        let creatures = || self.entities.slots.iter().flatten().filter_map(|e| e.creature.as_ref());
+        let is_player = |who: &str| {
+            who == self.player.name || who == self.pet_name || {
+                let in_view = creatures().any(|c| c.p256 < 2 && c.name.trim() == who);
+                !in_view && crate::chat::player_name(who)
+            }
+        };
+        let kind = crate::chat::kind_of(&text, color);
+        let own = match kind {
+            // (a creature's shout: one in view, no player's name there; or a
+            // name with a space in it, which no player has, from any distance)
+            Kind::Shouts => text.split_once(" shouts: ").is_some_and(|(who, _)| (crate::chat::plain_name(who).contains(' ') && !who.contains([':', '*'])) || (creatures().any(|c| c.p256 < 2 && c.name.trim() == who) && self.known_as(who) != lang::Who::Player)),
+            Kind::Tells | Kind::Raid | Kind::Lfg => false,
+            // the channel's colour alone: a notice of the server's ("The group
+            // search found you a group."), never what is said in it
+            Kind::Group | Kind::Guild => !text.contains(": ") && !text.contains(" tells the "),
+            _ if self.speaker_of(&text, color).is_some() => false,
+            Kind::Say => said_by(&text).is_some_and(|who| !is_player(&who)),
+            _ => true,
+        };
+        if own
+            && links.is_empty()
+            && let Some(t) = lang::said(&text)
+        {
+            return (t, links, Some(text), None);
+        }
+        if own && let Some((t, at)) = lang::said_with(&text, &places, &|h| self.known_as(h)) {
+            return (t, linked(&at), Some(text), None);
+        }
+        // (a say has no frame of the server's: "Bob: Ann shouts: hi")
+        if !own
+            && kind != Kind::Say
+            && let Some((t, at)) = lang::relayed(&text, crate::chat::speaker(&text, color).unwrap_or_default(), &places)
+        {
+            // (the player's own name is no link: `speaker_of`)
+            let name = self.speaker_of(&text, color).map(|_| at[0]);
+            return (t, linked(&at[1..]), Some(text), name);
+        }
+        let wide: Vec<u16> = text.encode_utf16().collect();
+        // what goes where: (from, to, the words in its place)
+        let mut edits: Vec<(usize, usize, Vec<u16>)> = Vec::new();
+        for l in &links {
+            let (a, b) = (l.start as usize, l.start as usize + l.len as usize);
+            // (the server's links part: one over another is no link)
+            if edits.iter().all(|e| e.1 <= a || b <= e.0)
+                && let Some(t) = wide.get(a..b).and_then(|w| lang::named(&String::from_utf16_lossy(w))) {
+                edits.push((a, b, t.encode_utf16().collect()));
+            }
+        }
+        if own && !lang::typed(&text) {
+            let mut names: Vec<(Vec<u16>, Vec<u16>)> = Vec::new();
+            for c in creatures().filter(|c| c.p256 < 2 && !creatures().any(|p| p.p256 >= 2 && p.name == c.name)) {
+                let en: Vec<u16> = c.name.trim().encode_utf16().collect();
+                if !en.is_empty()
+                    && !names.iter().any(|n| n.0 == en)
+                    && let std::borrow::Cow::Owned(t) = crate::language::creature(c)
+                {
+                    names.push((en, t.encode_utf16().collect()));
+                }
+            }
+            // of two that start alike, the longer
+            names.sort_by_key(|n| std::cmp::Reverse(n.0.len()));
+            let letter = |i: usize| wide.get(i).and_then(|&c| char::from_u32(c as u32)).is_some_and(char::is_alphanumeric);
+            let upper = |c: u16| char::from_u32(c as u32).map_or(c, |c| c.to_ascii_uppercase() as u16);
+            let mut i = 0;
+            while i < wide.len() {
+                let linked = links.iter().find(|l| (l.start as usize..l.start as usize + l.len as usize).contains(&i));
+                if let Some(l) = linked {
+                    i = l.start as usize + l.len as usize;
+                    continue;
+                }
+                let here = names.iter().filter(|_| i == 0 || !letter(i - 1)).find(|(en, _)| {
+                    let Some(w) = wide.get(i..i + en.len()) else { return false };
+                    // (a line may start with its capital)
+                    w[1..] == en[1..] && (w[0] == en[0] || (i == 0 && w[0] == upper(en[0]))) && !letter(i + en.len())
+                });
+                match here {
+                    Some((en, t)) => {
+                        edits.push((i, i + en.len(), t.clone()));
+                        i += en.len();
+                    }
+                    None => i += 1,
+                }
+            }
+        }
+        if edits.is_empty() {
+            return (text, links, None, None);
+        }
+        edits.sort_by_key(|e| e.0);
+        // where a place of the line's is in what it becomes
+        let moved = |at: usize| edits.iter().filter(|e| e.1 <= at).fold(at as isize, |at, (a, b, t)| at + t.len() as isize - (b - a) as isize) as usize;
+        let links = links
+            .iter()
+            .map(|l| {
+                let (a, b) = (moved(l.start as usize), moved(l.start as usize + l.len as usize));
+                net::itemlink::ChatLink { start: a as u16, len: (b - a) as u16, ..*l }
+            })
+            .collect();
+        let (mut out, mut from) = (Vec::new(), 0);
+        for (a, b, t) in &edits {
+            out.extend_from_slice(&wide[from..*a]);
+            out.extend_from_slice(t);
+            from = *b;
+        }
+        out.extend_from_slice(&wide[from..]);
+        (String::from_utf16_lossy(&out), links, Some(text), None)
+    }
+
+    fn add_chat_said(&mut self, text: String, color: [f32; 4], here: bool, english: Option<String>) {
         if std::env::var_os("EQOA_CHAT_LOG").is_some() {
             eprintln!("chat: {text}");
         }
@@ -9027,6 +9795,10 @@ impl Play {
             Some((n, l)) if n + 1 == self.event_no => l,
             _ => Vec::new(),
         };
+        let (text, links, english, moved) = if english.is_none() && lang::on() { self.line_in_language(text, color, links) } else { (text, links, english, None) };
+        if let Some(en) = english.as_ref().filter(|_| std::env::var_os("EQOA_CHAT_LOG").is_some()) {
+            eprintln!("chat: shown {text:?} for {en:?}");
+        }
         if !links.is_empty() && std::env::var_os("EQOA_CHAT_LOG").is_some() {
             let w: Vec<u16> = text.encode_utf16().collect();
             for l in &links {
@@ -9035,8 +9807,11 @@ impl Play {
                 eprintln!("chat: link {} {:?}", l.id, String::from_utf16_lossy(&w[a..b]));
             }
         }
-        let name = self.speaker_of(&text, color);
-        self.chat_pending.push((text.clone(), color, self.session.now(), links, name, here));
+        // a translation's colon makes no speaker the English had not
+        let name = if moved.is_some() {
+            moved
+        } else if english.as_ref().is_some_and(|e| self.speaker_of(e, color).is_none()) { None } else { self.speaker_of(&text, color) };
+        self.chat_pending.push((text.clone(), color, self.session.now(), links, name, here, english));
         self.chat.push_back((text, color));
         while self.chat.len() > 8 {
             self.chat.pop_front();
@@ -9439,6 +10214,9 @@ impl Play {
         if c.autorun {
             self.toggle_autorun();
         }
+        if c.follow && self.one_hand.go.take().is_some() {
+            return;
+        }
         if c.follow {
             self.following = false;
         }
@@ -9493,6 +10271,9 @@ impl Play {
     /// from what the last frame had heard, so each console frame's steering
     /// sees the member move on as it went.
     pub fn follow_back(&self, back_ms: i64, self_at: [f32; 3]) -> crate::controls::Follow {
+        if let Some(go) = &self.one_hand.go {
+            return self.actor_pos(go.id).map_or(crate::controls::Follow::Lost, |at| crate::controls::Follow::At(at, self_at));
+        }
         let at = self.session.now().wrapping_sub(back_ms.clamp(0, u32::MAX as i64) as u32);
         let member_at = self.entities.slots.iter().flatten().find(|e| e.id == self.follow_id).filter(|e| self.in_scene(e)).map(|e| {
             let mut e = e.clone();
@@ -9516,8 +10297,16 @@ impl Play {
         // or a player, and in the scene (`FindEntity`), with an actor, as the
         // player is; one gone from view or the zone is lost
         let follow = self.follow_found(self.actor_pos(self.follow_id), self.self_at.map(|s| s.0));
+        // Go To Target (`onehandplay`) steers the same way, to its own stop
+        let (follow, near) = match (&self.one_hand.go, self.self_at) {
+            (Some(go), Some(me)) => (self.actor_pos(go.id).map_or(crate::controls::Follow::Lost, |at| crate::controls::Follow::At(at, me.0)), go.near),
+            (Some(_), None) => (crate::controls::Follow::Lost, 3.0),
+            _ => (follow, 3.0),
+        };
         crate::controls::Client {
             follow,
+            near,
+            go: self.one_hand.go.is_some(),
             // UpdateGame: `m_speed`, 1.05 times it while following
             run_speed: if self.following { (F::<Ee>::new(self.speed) * F::new(1.05)).0 } else { self.speed },
             walk_speed: self.walk_speed,
@@ -9542,6 +10331,7 @@ impl Play {
             keys: [0.0; 8],
             // the mouse steering the body: the viewer's (`Mouse::steer`)
             steer: false,
+            view_kept: crate::vr::on(),
             // the view the walk keeps: the viewer's (`Mouse::walk_view`)
             walk_view: None,
             // the two buttons' run turned off the view: the viewer's
@@ -9558,7 +10348,7 @@ impl Play {
             jumps: self.session.jumps,
             stood_sent: self.stood_sent && self.arrival.is_empty(),
             // a frame of the game's: the walker's (`frame_with`)
-            step: true,
+            frames: 1.0,
         }
     }
 
@@ -9625,6 +10415,18 @@ impl Play {
             self.record_key(key, down);
             return true;
         }
+        if self.group_finder_owns() {
+            self.group_finder_key(key, down);
+            return true;
+        }
+        if self.chess_owns() {
+            self.chess_key(key, down);
+            return true;
+        }
+        if self.guild_list_owns() {
+            self.guild_list_key(key, down);
+            return true;
+        }
         if self.bestiary_owns() {
             self.bestiary_key(key, down);
             return true;
@@ -9658,9 +10460,19 @@ impl Play {
             self.chat_scroll_key(key, down);
             return true;
         }
+        // □ with an item link's window up whose description goes on: its next
+        // page, as its foot says, in play as beside a creature's words
+        if key == 133 && down && self.link_page_key() {
+            return true;
+        }
         // play, and the manual camera (the game window's own keys)
         if self.mode == 0 || self.mode == 38 {
             return false;
+        }
+        // △ with an item link's window open beside a creature's words: that
+        // first, as in play
+        if key == 132 && down && self.links_up() && self.close_link_window() {
+            return true;
         }
         let k = match key {
             138 => Some(D::Up),
@@ -9729,6 +10541,12 @@ impl Play {
         }
         self.keyboard = false;
         self.touched = false;
+        if down {
+            self.gem_tooltip_away();
+        }
+        if self.action_menu_key(key, down) {
+            return;
+        }
         self.bar_hold_end(key, down);
         if self.typing.is_some() || self.window_key(key, down) {
             return;
@@ -9779,7 +10597,6 @@ impl Play {
             return;
         }
         match key {
-            144 if crate::settings::pc_mode() => self.open_options(),
             144 => self.open_start_menu(true),
             145 => self.camera_style_key(walker),
             134 => self.attack_press(),
@@ -9883,12 +10700,14 @@ impl Play {
         if state <= 4 {
             let text = self.word_text(595 + state as i32);
             self.add_chat_here(text, [1.0; 4]);
+        } else if state == crate::chat::LFG_MODE {
+            self.add_chat_here("Chat Mode: LFG.".into(), [1.0; 4]);
         }
     }
 
     /// R2 Channel Switch's step (`dir` -1 back, 1 on): the next channel plain
     /// text may go to, in the quick chat's order, Say, Group (in a group of
-    /// two or more), Shout, Guild (in a guild), round; set as the quick
+    /// two or more), Shout, Guild (in a guild), LFG (while open), round; set as the quick
     /// chat's entries set it (0x000E, its "Chat Mode" word in the box).
     fn chat_channel_step(&mut self, dir: i32) {
         let mut ways = vec![0u8];
@@ -9898,6 +10717,9 @@ impl Play {
         ways.push(3);
         if crate::guild::Cmds::can_member(&self.guild) == 0 {
             ways.push(4);
+        }
+        if crate::settings::lfg_open() {
+            ways.push(crate::chat::LFG_MODE);
         }
         let n = ways.len() as i32;
         let i = match ways.iter().position(|&c| c == self.channel) {
@@ -10122,6 +10944,33 @@ impl Play {
         }
     }
 
+    /// A key bound to one of the start menu's windows (`binds::menu_of`,
+    /// petition 7361: "i → inventory"): that window opened straight from
+    /// play, or closed if it is up; from another of them, that one closed
+    /// first. Anything else up (a box, a trade, a corpse) keeps the screen.
+    pub fn menu_key(&mut self, msg: u32) {
+        let up = match msg {
+            0x0200_0000 => self.mode == 13 && self.items.visible,
+            0x0801_0000 => self.mode == 5,
+            0x0B0A_0000 => self.mode == 22,
+            0x0208_0000 => self.mode == 40,
+            0xAA00_0001 => self.mode == 41,
+            0x0302_0000 => self.mode == 12,
+            0x0B0B_0002 => self.mode == 24,
+            _ => false,
+        };
+        if up {
+            self.set_mode_zero();
+            return;
+        }
+        if !matches!(self.mode, 0 | 5 | 12 | 13 | 22 | 24 | 40 | 41) || self.start.is_none() {
+            return;
+        }
+        self.set_mode_zero();
+        self.open_start_menu(false);
+        self.menu_asked = Some(msg);
+    }
+
     /// `CloseStartMenu(mode)`: the play camera put back
     /// (`ApplyDefaultCamera`, `start_menu_camera`), `mode`, and the menu down
     /// (an open not shown yet is not shown: the game's is shown at once).
@@ -10269,6 +11118,17 @@ impl Play {
             // an inventory the menu was closed over never opens with it
             self.items.visible = false;
             s.menu.show_main(vui, r, reset, now, loc);
+        }
+        // a window's key (`menu_key`): as its entry chosen on the menu shown
+        if let Some(msg) = self.menu_asked.take() {
+            if msg == 0x0200_0000 {
+                // ShowItems, as the Inventory entry chosen
+                self.items.open(vui, r);
+                self.waiting = false;
+            } else {
+                s.menu.visible = false;
+                actions.push((msg, 0));
+            }
         }
         let mut cues = Vec::new();
         for (key, down) in std::mem::take(&mut self.start_keys) {
@@ -10892,6 +11752,7 @@ impl Play {
         let now = self.session.now() as i64;
         if std::mem::take(&mut self.who_open) {
             self.who_wnd.open(vui, r);
+            self.mail.close_buddy();
         }
         let mut ups = Vec::new();
         let mut cues = Vec::new();
@@ -10929,7 +11790,8 @@ impl Play {
                     self.who_tell = Some(name);
                 }
                 crate::wholist::WhoUp::Invite(name, id) => self.invite_to_group(id, &name),
-                crate::wholist::WhoUp::Mail(name) => eprintln!("play: mail to {name}: the gram window is not ported"),
+                // Mail: the who list's own compose over it, to the player
+                crate::wholist::WhoUp::Mail(name) => self.buddy_mail(name),
             }
         }
     }
@@ -11009,7 +11871,7 @@ impl Play {
     /// Keyboard Enter, slash, Tell or Reply in the world. Controller and touch
     /// chat continue through the game's edit window.
     pub fn keyboard_chat_key(&mut self, text: &str) {
-        let inline = self.mode == 0 && self.keyboard && self.wnd_chat.is_some() && crate::settings::pc_mode() && crate::settings::client().inline_chat;
+        let inline = self.mode == 0 && self.keyboard && !crate::onehand::screen_keyboard() && self.wnd_chat.is_some() && crate::settings::pc_mode() && crate::settings::client().inline_chat;
         self.chat_key(text, text.is_empty() || text == "/");
         self.edit.inline_chat = inline;
     }
@@ -11021,7 +11883,7 @@ impl Play {
             let word = String::from_utf16_lossy(&draft[..end]);
             return crate::chat::Channel::command(&word).map_or("Command", |c| c.label());
         }
-        match self.channel { 1 => "Tell", 2 => "Group", 3 => "Shout", 4 => "Guild", _ => "Say" }
+        match self.channel { 1 => "Tell", 2 => "Group", 3 => "Shout", 4 => "Guild", crate::chat::LFG_MODE => "LFG", _ => "Say" }
     }
 
     /// A channel shortcut submitted on its own keeps the inline editor open
@@ -11046,7 +11908,10 @@ impl Play {
         if !body.is_empty() {
             return false;
         }
-        if let Some(mode) = channel.mode() {
+        if channel == Channel::Lfg {
+            self.choose_lfg();
+            self.edit.clear();
+        } else if let Some(mode) = channel.mode() {
             self.group_changed(mode);
             self.edit.clear();
         } else if channel == Channel::Tell {
@@ -11118,6 +11983,7 @@ impl Play {
             2 => 107,
             3 => 108,
             4 => 512,
+            crate::chat::LFG_MODE => return crate::ui::wide(&format!("LFG {}", w.get(522, 0))),
             _ => return Vec::new(),
         };
         crate::ui::wide(&format!("{} {}", w.get(word, 0), w.get(522, 0)))
@@ -11132,10 +11998,16 @@ impl Play {
         self.mode == 2 && self.edit.inline_chat
     }
 
-    /// A physical controller opened a chat editor in a browser with a touch keyboard.
-    #[cfg(target_arch = "wasm32")]
+    /// A physical controller opened a chat editor where the device has its own
+    /// keyboard on screen (a touch browser, or Android): the game's letter
+    /// grid for the pad, and no device keyboard until the text is touched.
+    #[cfg(any(target_arch = "wasm32", target_os = "android"))]
     pub fn note_controller_chat(&mut self) -> bool {
-        if self.mode != 2 || self.edit.purpose != 0x0B0F_0000 || !crate::web::has_touch_keyboard() {
+        #[cfg(target_arch = "wasm32")]
+        let touch_keyboard = crate::web::has_touch_keyboard();
+        #[cfg(target_os = "android")]
+        let touch_keyboard = true;
+        if self.mode != 2 || self.edit.purpose != 0x0B0F_0000 || !touch_keyboard {
             return false;
         }
         self.edit.controller_chat = true;
@@ -11143,12 +12015,12 @@ impl Play {
         true
     }
 
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(any(target_arch = "wasm32", target_os = "android"))]
     pub fn controller_chat(&self) -> bool {
         self.mode == 2 && self.edit.controller_chat
     }
 
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(any(target_arch = "wasm32", target_os = "android"))]
     pub fn controller_chat_text_at(&self, at: [f32; 2]) -> bool {
         self.controller_chat()
             && self.pc_windows.input(self.pc_window().map(|(id, _)| id), at).is_some_and(|point| self.edit.text_contains(point))
@@ -11231,8 +12103,9 @@ impl Play {
                 0x0B0F_0000 => {
                     self.chat_line_linked(&text, &links);
                     // /bug opened F3's form (support.rs), /macro the quick
-                    // chat (`macro_command`): each keeps its mode
-                    if matches!(self.mode, 30 | 31) {
+                    // chat (`macro_command`), /lfg the group finder: each keeps
+                    // its mode
+                    if matches!(self.mode, 30 | 31 | groupfinderplay::MODE) {
                         self.edit.title.clear();
                         keep = true;
                     }
@@ -11316,6 +12189,14 @@ impl Play {
         if self.record_action(id) {
             return;
         }
+        // Community > Group Finder (`groupfinderplay`)
+        if self.group_finder_action(id) {
+            return;
+        }
+        // Community > Guild > Guild List (`guildfinderplay`)
+        if self.guild_list_action(id) {
+            return;
+        }
         // Character > Bestiary (`bestiaryplay`)
         if self.bestiary_action(id) {
             return;
@@ -11345,6 +12226,8 @@ impl Play {
                 }
             }
             0x0B03_0001 => self.group_changed(3),
+            // the client's own, beside them: LFG (`chat`)
+            crate::chat::MSG_LFG => self.choose_lfg(),
             // OpenPanel35: the who list asked for, and shown
             0x0B03_0004 => {
                 let req = self.who.open();
@@ -11455,7 +12338,7 @@ impl Play {
                 }
             }
             // m_p2EF24.SetChat: the guild's chat heard or not
-            0x0B05_100C => self.session.send(&crate::guild::Cmds::set_chat(arg != 0)),
+            0x0B05_100C => self.choose_guild_chat(arg != 0),
             // DefaultTextSets: the built-in quick-chat menus, sent
             0x0B08_0000 => {
                 for m in crate::quickchat::default_text_sets(&mut self.quick.sets) {
@@ -11956,6 +12839,7 @@ impl Play {
     pub fn select_target(&mut self, which: i32) {
         let me = self.self_id32();
         let others: Vec<u32> = self.group.members[..self.group.count()].iter().map(|m| m.id).filter(|&id| Some(id) != me).collect();
+        self.target_picked();
         self.target = match which {
             1 => me.unwrap_or(u32::MAX),
             2..=5 => others.get((which - 2) as usize).copied().unwrap_or(u32::MAX),
@@ -11997,8 +12881,10 @@ impl Play {
         }
     }
 
+    /// The second item quickbar (petition 7313): a second column beside the
+    /// items with Stacked Spell Bars, else a page of the carousel after them.
     fn second_item_bar_shown(&self) -> bool {
-        crate::settings::client().second_item_bar && self.stacked_bars()
+        crate::settings::client().second_item_bar
     }
 
     fn second_item_slots(&self) -> Option<[Option<usize>; crate::itemquickbar::SLOTS]> {
@@ -12388,7 +13274,7 @@ impl Play {
     /// `MaybeStopAutoAttack`: the button released, unless the Auto Attack
     /// option is on.
     pub fn attack_release(&mut self) {
-        if self.options.auto_attack == 0 {
+        if !self.attack_toggles() {
             self.auto_attack = false;
         }
     }
@@ -12477,6 +13363,60 @@ impl Play {
         }
     }
 
+    /// Ignore Guild or Restore Guild chosen (`SetChat`; Live petition 7671):
+    /// sent, kept (`settings::guild_chat`; the game keeps none, and the server
+    /// forgets at the next login) and said at once, by the game's own words
+    /// for the server's answer (647, 648), for a server that gives none.
+    fn choose_guild_chat(&mut self, heard: bool) {
+        self.session.send(&crate::guild::Cmds::set_chat(heard));
+        self.guild_told = true;
+        self.guild_said = Some((heard, self.session.now()));
+        self.guild.show_chat = heard;
+        self.show_word(if heard { 647 } else { 648 });
+        if let Err(e) = crate::settings::set_guild_chat(heard) {
+            eprintln!("chat: the guild's chat {}, not kept: {e}", if heard { "heard" } else { "ignored" });
+        }
+    }
+
+    /// Ignore Guild kept: the server told once a login, as `tell_shouts` does,
+    /// once the player is known to be in a guild.
+    fn tell_guild_chat(&mut self) {
+        if self.guild_told || !self.guild.in_guild {
+            return;
+        }
+        self.guild_told = true;
+        if !crate::settings::guild_chat() {
+            eprintln!("chat: the guild's chat ignored (kept): the server told again");
+            self.session.send(&crate::guild::Cmds::set_chat(false));
+        }
+    }
+
+    /// `Recv0468`, and what it says; but the server's answer to a choice this
+    /// client has just said itself (`choose_guild_chat`), and the others' lines
+    /// while Ignore Guild is kept, which a server that does not listen to the
+    /// choice still sends.
+    fn guild_word(&mut self, data: &[u8]) {
+        use crate::guild::Out;
+        let Some(o) = self.guild.recv_0468(data) else { return };
+        match &o {
+            Out::Msg(w @ (647 | 648)) => {
+                let heard = *w == 647;
+                if self.guild_said.take().is_some_and(|(said, at)| said == heard && self.session.now().wrapping_sub(at) < GUILD_ECHO_MS) {
+                    return;
+                }
+            }
+            Out::Chat(t) if !crate::settings::guild_chat() && !crate::guild::own_line(t, &self.player.name) => {
+                if !self.guild_dropped {
+                    eprintln!("chat: the guild's chat ignored (Ignore Guild, kept): the others' lines are not shown");
+                    self.guild_dropped = true;
+                }
+                return;
+            }
+            _ => {}
+        }
+        self.guild_out(o);
+    }
+
     /// `Msg076F`: a buddy request. Busy (any window up) refuses it with
     /// word 649, a full list (32) with reason 8; else `ShowBuddyRequest`
     /// (mode 17).
@@ -12518,7 +13458,7 @@ impl Play {
                 }
                 self.add_chat(t, [1.0; 4]);
             }
-            crate::guild::Out::Chat(t) => self.add_chat(t, crate::guild::CHAT_COLOR),
+            crate::guild::Out::Chat(t) => self.add_chat_to(t, crate::guild::CHAT_COLOR, false),
         }
     }
 
@@ -12548,7 +13488,7 @@ impl Play {
             0x0B05_1009 => Cmds::can_create(g, self.dump.player.p34, self.group.in_group && self.group.count() == 4, self.group.leader),
             0x0B05_1007 | 0x0B05_100B => Cmds::can_lead(g, me),
             0x0B05_100C => {
-                self.session.send(&Cmds::set_chat(id != 0));
+                self.choose_guild_chat(id != 0);
                 return;
             }
             _ => return,
@@ -12768,6 +13708,9 @@ impl Play {
             || (self.fishing_owns() && self.fishing_typing())
             || (self.admin_owns() && self.admin_typing())
             || (self.lfg_owns() && self.lfg_typing())
+            || (self.guild_list_owns() && self.guild_list_typing())
+            || (self.group_finder_owns() && self.group_finder_typing())
+            || (self.chess_owns() && self.chess_typing())
             || (self.merc_win_owns() && self.merc_win_typing())
     }
 
@@ -12799,7 +13742,10 @@ impl Play {
         let (mut buddy_ups, mut ignore_ups, mut option_ups) = (Vec::new(), Vec::new(), Vec::new());
         if std::mem::take(&mut self.panel_open) {
             match self.mode {
-                18 => self.buddy_wnd.open(vui, r),
+                18 => {
+                    self.buddy_wnd.open(vui, r);
+                    self.mail.close_buddy();
+                }
                 26 => self.ignore_wnd.open(vui, r),
                 34 if std::mem::take(&mut self.controls_open) => self.options_wnd.open_controls(vui, r, &self.options),
                 34 => self.options_wnd.open(vui, r, &self.options),
@@ -12842,8 +13788,8 @@ impl Play {
                     self.edit.set_text(&crate::ui::wide(&format!("/t {name} ")));
                 }
                 BuddyUp::Mail(name) => self.buddy_mail(name),
-                BuddyUp::Remove(n) => {
-                    if let Some(req) = self.buddies.remove(n) {
+                BuddyUp::Remove(id) => {
+                    if let Some(req) = self.buddies.remove_id(id) {
                         self.session.send(&req);
                     }
                 }
@@ -13028,6 +13974,21 @@ impl Play {
         }
     }
 
+    /// U (`binds`' "quest_helper"): the Quest Helper shown or hidden, kept, and
+    /// said in the chat with the way back: pressed by mistake it took the
+    /// quests' marks, the tracker and the map's Quests button away with no word
+    /// (Live petitions 7409, 7443, 7445).
+    pub fn toggle_quest_helper(&mut self) {
+        crate::settings::toggle_quest_helper();
+        self.add_chat(if crate::settings::quest_helper() { HELPER_ON } else { HELPER_OFF }.into(), [1.0; 4]);
+    }
+
+    /// The headset's own lines (`viewer::App::vr_frame`): View Lock's and
+    /// Voice Commands', to the player alone.
+    pub fn vr_line(&mut self, text: String) {
+        self.add_chat(text, [1.0; 4]);
+    }
+
     /// The quest marks for the map and the minimap now (`quest_marks_of`).
     fn quest_marks(&self, now: u32) -> Option<&[net::session::QuestMark]> {
         quest_marks_of(&self.session, &self.guide, self.guide_on(now))
@@ -13142,7 +14103,7 @@ impl Play {
                 };
                 let role = crate::minimapcolor::role(&npc, mine);
                 if c.npc_flags & 0x80 != 0 && c.p256 < 2 && !c.name.is_empty() {
-                    names.push((at, c.name.clone(), role.map_or(String::new(), |r| mini_role_line(r, npc.spell_class))));
+                    names.push((at, crate::language::creature(c).into_owned(), role.map_or(String::new(), |r| mini_role_line(r, npc.spell_class))));
                 }
                 let ink = role.map(crate::accessibility::map).unwrap_or_else(|| self.name_role(c).0);
                 let color = vision.color(ink)
@@ -13180,8 +14141,8 @@ impl Play {
         // the art swapped since the layer was made (F9, `era`), or a texture
         // pack turned on or off (`texpack`): the layer and its surfaces made
         // again in the art and the textures now, the HUD's windows kept
-        if self.ui_art.is_some_and(|a| a != (lib.view(), crate::texpack::generation())) {
-            self.ui_art = Some((lib.view(), crate::texpack::generation()));
+        if self.ui_art.is_some_and(|a| a != (lib.view(), crate::texpack::generation(), lib.items_drawn())) {
+            self.ui_art = Some((lib.view(), crate::texpack::generation(), lib.items_drawn()));
             if let Some(hud) = self.hud.as_mut() {
                 let (ui, mut assets) = ui_layer(device, queue, format, lib);
                 assets.glyphs = Some(crate::pointer::GlyphTable::new(&hud.0));
@@ -13195,7 +14156,7 @@ impl Play {
             let (ui, assets) = ui_layer(device, queue, format, lib);
             renderer.ui = Some(ui);
             self.ui_assets = Some(assets);
-            self.ui_art = Some((lib.view(), crate::texpack::generation()));
+            self.ui_art = Some((lib.view(), crate::texpack::generation(), lib.items_drawn()));
         }
         if self.hud.is_none()
             && self.ui_data.is_some()
@@ -13207,7 +14168,7 @@ impl Play {
             let mut assets = assets;
             assets.glyphs = Some(crate::pointer::GlyphTable::new(&vui));
             self.hud = Some((vui, assets, crate::hud::Hud::new()));
-            self.wnd_chat = Some(crate::chat::WndChat::new());
+            self.wnd_chat.get_or_insert_with(crate::chat::WndChat::new);
         }
         // the texture pack's stand-ins read since, in the layer's place of
         // the surfaces' own (`UiAssets::poll`)
@@ -13235,7 +14196,8 @@ impl Play {
 
     /// The HUD on a frame drawn: on one of the game's (`step`, `frames.rs`)
     /// made again and kept, else the kept quads drawn again; and either way
-    /// the damage numbers under it, placed through this frame's view.
+    /// the damage numbers under it, as they are by this frame, placed through
+    /// its view.
     pub fn hud(&mut self, ui: &mut render::ui::Ui, walker: &Walker, time_ms: i64, view_proj: glam::Mat4, size: (u32, u32), step: bool) {
         self.hud_size = size;
         if self.cutscene.active() && !self.loading() {
@@ -13252,11 +14214,37 @@ impl Play {
         } else {
             ui.again();
         }
+        ui.glide(self.hud_part.part(time_ms, step));
         if !self.loading.up() {
-            let under = self.damage.place(view_proj, size, |id| self.drawn_at(id));
-            ui.quads.splice(0..0, under);
+            self.damage.between(time_ms);
+            self.draw_damage_rows(ui);
+            ui.under(self.damage.place(view_proj, size, |id| self.drawn_at(id)));
             self.draw_rime_marks(ui, view_proj, size);
         }
+    }
+
+    /// Combat Text at Split Rows (`damage`): its two rows' numbers, first
+    /// under the HUD as the game's own are, each row where its piece is
+    /// (`draw_hud` notes that, from its column). Every frame drawn: they move
+    /// between the game's.
+    pub(crate) fn draw_damage_rows(&self, ui: &mut render::ui::Ui) {
+        if crate::settings::combat_text() != crate::damage::Layout::Split || self.loading.up() {
+            return;
+        }
+        let (anchor, vertical) = (ui.anchor, ui.vertical);
+        (ui.anchor, ui.vertical) = (Anchor::Middle, Vertical::Middle);
+        let from = ui.quads.len();
+        for (side, piece) in [(0u8, crate::hudlayout::Piece::HitRow), (1, crate::hudlayout::Piece::TakenRow)] {
+            let m = crate::hudlayout::begin(ui, piece);
+            let m = crate::hudlayout::seal(ui, m); // none of them counted in the piece
+            for q in self.damage.row_numbers(side) {
+                ui.push(q);
+            }
+            crate::hudlayout::end(ui, m);
+        }
+        (ui.anchor, ui.vertical) = (anchor, vertical);
+        let rows = ui.quads.split_off(from);
+        ui.under(rows);
     }
 
     pub fn draw_dungeon_announcement(&self, ui: &mut render::ui::Ui, time_ms: i64) {
@@ -13296,14 +14284,43 @@ impl Play {
             .collect()
     }
 
+    /// The names players gave that the screens may show, told to `lang`: one
+    /// that is also a string of the client's ("Bank") is not translated,
+    /// alone or in a line the client writes. (What is only ever somebody's
+    /// own text is drawn under a `lang::keep` besides.)
+    fn tell_names(&self) {
+        if !lang::on() {
+            return;
+        }
+        lang::player(self.dump.player.name.trim_matches(['\0', ' ']));
+        let macros: Vec<String> = self.macro_gems.on.values().map(|g| String::from_utf16_lossy(&g.name)).collect();
+        let tabs = crate::settings::client().chat_tab_names.map(|n| crate::chat::tab_name_text(&n));
+        let target = self.target_name().filter(|_| self.entities.slots.iter().flatten().any(|e| e.id == self.target && a_player(e)));
+        let names = [&self.dump.player.name, &self.pet_name, &self.reply_name, &self.buddies.request_name, &self.guild.name, &self.guild_cmds.name, &self.guild_cmds.guild, &self.target_guild]
+            .into_iter()
+            .chain(target.as_ref())
+            .chain(self.entities.slots.iter().flatten().filter(|e| a_player(e)).filter_map(|e| e.creature.as_ref()).map(|c| &c.name))
+            .chain(self.group.members.iter().map(|m| &m.name))
+            .chain(self.group.raid.iter().map(|m| &m.name))
+            .chain(self.guild.members.values().map(|m| &m.name))
+            .chain(self.buddies.map.values().map(|b| &b.name))
+            .chain(self.ignore.list.iter().map(|i| &i.name))
+            .chain(self.who.list.iter().map(|w| &w.name))
+            .chain(&macros)
+            .chain(&tabs);
+        lang::names(names.map(|n| n.trim_matches(['\0', ' '])));
+    }
+
     /// The HUD's quads for one of the game's frames (`VIWndGame::OnDrawSelf`),
     /// its windows stepped (their pulses, animations and scrolls count
     /// frames).
     fn draw_hud(&mut self, ui: &mut render::ui::Ui, walker: &Walker, time_ms: i64, view_proj: glam::Mat4, size: (u32, u32)) {
         ui.begin(size);
+        self.tell_names();
         if self.pc_window().is_none() { self.pc_windows.clear(); }
         self.bar_follow_tick();
-        // the pieces this frame draws, where (`hudlayout`)
+        // the pieces this frame draws, where (`hudlayout`): this shape of screen's
+        crate::hudlayout::on_screen(crate::hudlayout::Beyond { side: ui.side(), top: ui.top() });
         crate::hudlayout::frame_begin();
         // LoadingProgress in place of the game's frame: no HUD, no windows
         if self.loading.up() {
@@ -13324,11 +14341,16 @@ impl Play {
         // VIWndEdit::OnDrawSelf's `sPadOnly`: a keyboard in use and the
         // options' Soft Keyboard on show the compact face
         let compact = crate::editbox::compact_face(self.keyboard, self.options.compact != 0);
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(any(target_arch = "wasm32", target_os = "android"))]
         let compact = compact && !self.controller_chat();
         // a macro's lines (`quickchat`): the face of whichever was pressed
         // last, so a controller has its keys though `/macro` was typed
         let compact = compact && (self.keyboard || !self.quick.macro_typing());
+        // Android: with the phone's own keyboard up for the chat line, the
+        // game's letter grid is not drawn with it (petition 7091: "both phones
+        // keyboard and game keyboard comes up during chatting")
+        #[cfg(target_os = "android")]
+        let compact = compact || (self.mode == 2 && self.edit.purpose == 0x0B0F_0000 && crate::android::keyboard_height() > 0);
         crate::editbox::set_pad_only(compact);
         let under_liquid = walker.cam.walk.is_under_liquid();
         let (start_stats, start_loc) = self.start_view(walker);
@@ -13366,7 +14388,8 @@ impl Play {
             exp: self.dump.player.exp as i32,
             heading,
             chat_open: self.wnd_chat.as_ref().is_some_and(|c| c.mode != 0),
-            target_name: target.and_then(|e| e.creature.as_ref()).map(|c| c.name.clone()),
+            // (drawn, never compared: `target_name` is the English)
+            target_name: target.and_then(|e| e.creature.as_ref()).map(|c| crate::language::creature(c).into_owned()),
             target_con: self.target_info.and(self.rings.con),
             target_level: self.target_level(crate::settings::target_level()),
             target_hp: target.map_or(0, |e| e.p19 as i32),
@@ -13399,11 +14422,13 @@ impl Play {
             waypoint: self.map.waypoint(self.world_id()).filter(|_| crate::settings::map()),
             group_waypoint: self.map.group_waypoint(self.world_id()).filter(|_| crate::settings::map()),
             minimap: self.minimap_up(),
+            finder: self.group_finder_icon(),
             tracker: self.tracker_quests(),
             meter: self.meter_shown(),
             faction: self.faction_shown(),
             // while the HUD moves too, to be placed with no mail there
             mail: self.mail.status.has_mail() || self.hud_moving(),
+            one_hand: self.one_hand_view(self.steer_locked),
         };
         let now = self.session.now();
         let dt = ((time_ms - self.hud_last).clamp(0, 250)) as f32 / 1000.0;
@@ -13426,22 +14451,17 @@ impl Play {
                 Some(crate::damage::Target { pos: e.actor_pos, slot4: puppets.get(k).and_then(|p| p.as_ref()).and_then(|p| p.slot4_at) })
             });
             let mut r = assets.raster(ui);
-            // Combat Text at Split Rows (`damage`): its two rows first, under
-            // the rest of the HUD as the game's numbers are, each a piece of
-            // its own to move (`/hud`): its column noted, then its numbers
-            // drawn at its place without counting (`hudlayout::seal`)
+            // Combat Text at Split Rows (`damage`): each row a piece of its own
+            // to move (`/hud`), its column noted; its numbers are drawn under
+            // the HUD at every frame (`draw_damage_rows`)
             if crate::settings::combat_text() == crate::damage::Layout::Split && !self.loading.up() {
                 let (anchor, vertical) = (r.ui.anchor, r.ui.vertical);
                 r.ui.anchor = Anchor::Middle;
                 r.ui.vertical = Vertical::Middle;
                 for (side, piece) in [(0u8, crate::hudlayout::Piece::HitRow), (1, crate::hudlayout::Piece::TakenRow)] {
-                    if let Some((column, numbers)) = self.damage.row_quads(side) {
+                    if let Some(column) = self.damage.row_column(side) {
                         let m = crate::hudlayout::begin(r.ui, piece);
                         r.ui.push(column);
-                        let m = crate::hudlayout::seal(r.ui, m);
-                        for q in numbers {
-                            r.ui.push(q);
-                        }
                         crate::hudlayout::end(r.ui, m);
                     }
                 }
@@ -13468,8 +14488,13 @@ impl Play {
                 let id = vi::ui::icon_id("AT_Reticle");
                 if r.has(id) {
                     let (a, next) = reticle_step(self.reticle_alpha, flash);
-                    r.ui.anchor = Anchor::Middle;
-                    r.blit_full(id, 4, [320 - 16, 224 - 16], 3, a.0);
+                    if self.reticle_at.is_some() {
+                        // for two eyes, in the world (`reticle_standing`)
+                        self.reticle_shown = Some(a.0);
+                    } else {
+                        r.ui.anchor = Anchor::Middle;
+                        r.blit_full(id, 4, [320 - 16, 224 - 16], 3, a.0);
+                    }
                     self.reticle_alpha = next;
                 }
             }
@@ -13487,6 +14512,8 @@ impl Play {
                 let moving = self.hud_moving();
                 let health = if moving { None } else { self.target_of_target(target) };
                 if moving || health.is_some() {
+                    let shown = self.target_of_target_entity(target).and_then(|e| e.creature.as_ref()).map(crate::language::creature);
+                    let health = health.map(|(name, hp)| (shown.as_deref().unwrap_or(name), hp));
                     crate::hud::draw_target_of_target(vui, &mut r, health);
                 }
             }
@@ -13584,12 +14611,14 @@ impl Play {
                 for t in 1..=crate::chat::TABS {
                     c.set_detached(t, pc && opts.chat_detached[t - 1]);
                 }
-                for (text, color, at, links, name, here) in self.chat_pending.drain(..) {
+                c.lfg_hint(now, |s| measure(&r, s));
+                for (text, color, at, links, name, here, english) in self.chat_pending.drain(..) {
                     let rr = &r;
+                    let english = english.as_deref().unwrap_or(&text);
                     if here {
-                        c.add_line_here(&text, color, at, |s| measure(rr, s), &links, name);
+                        c.add_line_here_as(&text, english, color, at, |s| measure(rr, s), &links, name);
                     } else {
-                        c.add_line_named(&text, color, at, |s| measure(rr, s), &links, name);
+                        c.add_line_as(&text, english, color, at, |s| measure(rr, s), &links, name);
                     }
                 }
                 let composing = self.mode == 2 && self.edit.purpose == 0x0B0F_0000;
@@ -13638,9 +14667,12 @@ impl Play {
                 self.run_rolls(vui, &mut r);
                 crate::hudlayout::end(r.ui, mark);
             }
-            // the item links' windows (`itemlink`), at the top middle
+            // the item links' windows (`itemlink`), at the top middle; while
+            // a creature talks, over its window (below)
             let side = crate::ui::Layout::side(&r);
-            self.run_links(vui, &mut r, side);
+            if !self.talking() {
+                self.run_links(vui, &mut r, side);
+            }
             // a creature's details (`mobwnd`), over the item links' band
             if self.mobwnd.is_open() && matches!(self.mode, 0 | 33 | 38) && !crate::hideui::hidden() {
                 self.mobwnd.draw(vui, &mut r, side);
@@ -13665,6 +14697,9 @@ impl Play {
             self.run_class_mastery(vui, &mut r);
             self.run_factions(vui, &mut r);
             self.run_record(vui, &mut r);
+            self.run_guild_list(vui, &mut r);
+            self.run_group_finder(vui, &mut r);
+            self.run_chess(vui, &mut r);
             self.run_bestiary(vui, &mut r);
             self.run_merc_windows(vui, &mut r);
             self.run_dyepick(vui, &mut r);
@@ -13739,6 +14774,11 @@ impl Play {
             if let Some(layer) = window_layer {
                 self.pc_windows.show(&mut r, layer, self.pc_window());
             }
+            if self.talking() {
+                r.ui.anchor = Anchor::Middle;
+                r.ui.vertical = Vertical::Middle;
+                self.run_links(vui, &mut r, side);
+            }
             r.ui.anchor = Anchor::Right;
             r.ui.vertical = Vertical::Top;
             // DrawStatus: under water, the breath gauge
@@ -13800,23 +14840,7 @@ impl Play {
                 self.macro_gems.character(self.player.server_id, &self.dump.player.name);
                 self.hud_menus.place_macros(&self.macro_gems.on);
                 let held_text = self.macro_held_text();
-                let abilities = &self.abilities;
-                let inventory = &self.dump.inventory.items;
-                let gear = &self.gear;
-                let macro_gems = &self.macro_gems;
-                let name = |msg: u32, id: i64| -> Vec<u16> {
-                    match msg {
-                        0x08060000 => abilities.get(&id).map(|a| crate::ui::wide(&a.name)).unwrap_or_default(),
-                        0x02030000 => inventory.get(id as usize).map(|it| crate::ui::wide(&it.item.name)).unwrap_or_default(),
-                        crate::itemquickbar::USE => second_item_slots.get(id as usize).copied().flatten()
-                            .and_then(|i| inventory.get(i))
-                            .map(|it| crate::ui::wide(&it.item.name))
-                            .unwrap_or_default(),
-                        crate::gear::MSG => crate::ui::wide(&gear.name(id, &vui.words, vui.language)),
-                        crate::macrogems::MSG => macro_gems.get(id).map(|g| g.name.clone()).unwrap_or_default(),
-                        _ => Vec::new(),
-                    }
-                };
+                let name = bar_names(&self.abilities, &self.dump.inventory.items, &self.gear, &self.macro_gems, second_item_slots, vui);
                 // Stacked Spell Bars (ticket 1913): every bar shown in rows
                 // above the chat box, stacked or in two columns (Spell Bar
                 // Layout, 2026-11-18), no name bar; a piece of their own to
@@ -13929,12 +14953,16 @@ impl Play {
             }
             // Move HUD (`hudlayout`): the pieces outlined and named, the bar
             // at the top with Lock and Reset, over everything but the fade
+            if self.hud_moving() {
+                self.draw_gem_tooltip_sample(vui, &mut r, size);
+            }
             crate::hudlayout::frame_end();
             if self.hud_moving() {
                 crate::hudlayout::draw_moving(&mut r);
             } else {
                 crate::hudlayout::set_buttons(Vec::new());
             }
+            self.draw_gem_tooltip(vui, &mut r, size);
             self.draw_cursor_gem(vui, &mut r, size);
             self.hud_cursor.draw(&mut r);
             // `EQOA_GLYPHS=1`: the button glyphs drawn, whenever they change
@@ -14028,7 +15056,31 @@ impl Play {
     }
 
     /// An entity's actor position, while it has an actor (`in_scene`).
-    fn actor_pos(&self, id: u32) -> Option<[f32; 3]> {
+    /// The creature in the middle of `sight`, what a hand in the headset points
+    /// at (`vr::pointer::Ray::sight`): as a click finds it, but not told as
+    /// one in a bug report, which keeps the last click's.
+    pub(crate) fn creature_pointed_at(&self, sight: glam::Mat4) -> Option<u32> {
+        let size = crate::vr::panel::SIZE;
+        let told = LAST_PICK.with_borrow_mut(std::mem::take);
+        let id = self.creature_at_for((size.0 as f64 / 2.0, size.1 as f64 / 2.0), size, sight, true);
+        LAST_PICK.with_borrow_mut(|s| *s = told);
+        id
+    }
+
+    /// Nothing up that takes the pad: the world, or the manual camera.
+    pub(crate) fn in_the_world(&mut self) -> bool {
+        matches!(self.mode, 0 | 38) && !self.map.open && !self.search.open && !self.cutscene.active() && !self.keyboard_typing()
+    }
+
+    /// How big the body drawn for an entity is, corner to corner of its box; 0
+    /// with none.
+    pub(crate) fn body_size(&self, id: u32) -> f32 {
+        let slot = self.entities.slots.iter().position(|e| e.as_ref().is_some_and(|e| e.id == id));
+        let b = slot.and_then(|s| self.puppets.get(s)).and_then(|p| p.as_ref()).and_then(|p| p.pick_box());
+        b.map_or(0.0, |(lo, hi)| (glam::Vec3::from(hi) - glam::Vec3::from(lo)).length())
+    }
+
+    pub(crate) fn actor_pos(&self, id: u32) -> Option<[f32; 3]> {
         self.entities.slots.iter().flatten().find(|e| e.id == id).filter(|e| self.in_scene(e)).map(|e| e.actor_pos)
     }
 
@@ -14290,6 +15342,9 @@ impl Play {
             40 => "Class Mastery",
             41 => "Factions",
             recordplay::MODE => "Character Record",
+            guildfinderplay::MODE => crate::guildfinder::TITLE,
+            groupfinderplay::MODE => crate::groupfinder::TITLE,
+            chessplay::MODE => "Chess",
             bestiaryplay::MODE => "Bestiary",
             crate::memoryboard::MODE => "Board of Memories",
             // The model preview uses the disc's frame coordinates.
@@ -14308,7 +15363,7 @@ impl Play {
     pub fn hud_press(&mut self, at: [f32; 2], size: (u32, u32)) -> bool {
         use crate::hudlayout::{Beyond, Button, Press};
         let f = render::ui::frame_from_window(size, at);
-        if matches!(self.mode, 0 | 33 | 38) && !self.search.open && !crate::hideui::hidden() && self.links.press(f) { return true; }
+        if self.links_up() && self.links.press(f) { return true; }
         if self.bar_press(at, size) { return true; }
         let key = self.pc_window().map(|(id, _)| id);
         if self.pc_windows.press(key, f) { return true; }
@@ -14542,12 +15597,12 @@ impl Play {
         }
     }
 
-    /// `/tabname n name` (ticket 1951): chat tab n (1 to 3) named, eight
+    /// `/tabname n name` (ticket 1951): chat tab n (1 to 4) named, eight
     /// characters at most, kept at once; no name, its first kind's again.
     fn tabname_command(&mut self, arg: &str) {
         let (n, name) = arg.trim().split_once(' ').unwrap_or((arg.trim(), ""));
         let line = match n.parse::<usize>().ok().filter(|n| (1..=crate::chat::TABS).contains(n)) {
-            None => "To name a chat tab: /tabname 1 Loot (tabs 1 to 3, eight characters at most).".to_string(),
+            None => "To name a chat tab: /tabname 1 Loot (tabs 1 to 4, eight characters at most).".to_string(),
             Some(n) => {
                 let kept = crate::settings::set_chat_tab_name(n, name);
                 let shown = crate::chat::tab_name_text(&crate::chat::tab_name(name));
@@ -14589,6 +15644,11 @@ impl Play {
         self.regional.sample(self.world_id(), x, z, self.regional_ms())
     }
 
+    /// The squares it rains on round (x, z), for the waterspouts (`tempest`).
+    pub fn rain_squares(&self, x: f32, z: f32) -> Vec<crate::weather_zones::Square> {
+        self.regional.squares(self.world_id(), x, z, crate::tempest::SPOUT_REACH, self.regional_ms())
+    }
+
     /// `/weatherpreview rain|snow|sand|whiteout|clear [light|moderate|heavy]`
     /// and `/weatherpreview off`: the client's own look at a weather, which
     /// stands in for the server's until off or another world. A rain or snow
@@ -14606,7 +15666,7 @@ impl Play {
                 self.add_chat(line, [1.0; 4]);
             }
             Some(None) => self.end_weather_preview("The weather preview is off."),
-            None => self.add_chat("Usage: /weatherpreview rain|snow|sand|whiteout|clear [light|moderate|heavy], or off (on this client only).".to_string(), [1.0; 4]),
+            None => self.add_chat("Usage: /weatherpreview rain, snow, sand, whiteout or clear, then light, moderate or heavy; or off (on this client only).".to_string(), [1.0; 4]),
         }
     }
 
@@ -14793,7 +15853,19 @@ impl Play {
     pub fn let_go_sounds(&mut self, s: &mut crate::sound::Sound) {
         for p in &mut self.puppets {
             let_go(s, p);
-            *p = None;
+        }
+    }
+
+    /// What it holds most of, taken out as the session ends: the creatures'
+    /// bodies and the player's own, the spells' effects, the HUD's art and the
+    /// map's, to be let go off the window's thread (`letgo`).
+    pub fn heavy(&mut self) -> Heavy {
+        Heavy {
+            _bodies: std::mem::take(&mut self.puppets),
+            _own: self.self_puppet.take(),
+            _spells: self.spells.take(),
+            _hud: self.hud.take(),
+            _map: self.map.heavy(),
         }
     }
 
@@ -14873,7 +15945,8 @@ impl Play {
             let d = [e.actor_pos[0] - me[0], e.actor_pos[1] - me[1], e.actor_pos[2] - me[2]];
             (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
         });
-        Some(crate::focus::Shown { name: f.name.clone(), con: f.con, hp: e.p19, power: self.focus_power(f.id), distance })
+        let name = e.creature.as_ref().map_or_else(|| f.name.clone(), |c| if c.name == f.name { crate::language::creature(c).into_owned() } else { f.name.clone() });
+        Some(crate::focus::Shown { name, con: f.con, hp: e.p19, power: self.focus_power(f.id), distance })
     }
 
     /// The focus's power of 255, where the server tells it: one of the
@@ -15041,8 +16114,8 @@ impl Play {
                     let title = if self.target_info.is_some() { self.target_title.as_str() } else { "" };
                     let class = if title.is_empty() { word(if k < 15 { 165 + k as i32 } else { 165 }) } else { title.to_string() };
                     match mode {
-                        1 => format!("{}\n{class} (Defensive)\n{level}", c.name),
-                        2 => format!("{}\n{class} (Offensive)\n{level}", c.name),
+                        1 => format!("{}\n{}\n{level}", c.name, lang::fill("{} (Defensive)", &[&class])),
+                        2 => format!("{}\n{}\n{level}", c.name, lang::fill("{} (Offensive)", &[&class])),
                         _ => format!("{}\n{class}\n{level}", c.name),
                     }
                 }
@@ -15050,7 +16123,7 @@ impl Play {
             }),
             // a monster the server said has nothing to say (`mob_info`): its
             // name and level as the server holds them, as a pet's are drawn
-            _ => self.mob_info.as_ref().filter(|m| m.0 == e.id).map(|(_, lv, name, _)| format!("{name}\n{} {lv}", word(503))),
+            _ => self.mob_info.as_ref().filter(|m| m.0 == e.id).map(|(_, lv, name, _)| format!("{}\n{} {lv}", lang::named(name).as_ref().unwrap_or(name), word(503))),
         };
         text.map(|t| if c.p256 == 2 { t } else { t + &under })
     }
@@ -15104,11 +16177,14 @@ impl Play {
         // the art the looks and the pets' looks draw, read once
         // (`decorlights::poll_assets`)
         crate::decorlights::poll_assets();
-        if !crate::decorlights::any() {
-            return Vec::new();
+        let mut out = Vec::new();
+        if crate::decorlights::any() {
+            let holders = self.decor_holders();
+            out = crate::decorlights::batches(&holders, self.player.world, eye, ms);
         }
-        let holders = self.decor_holders();
-        crate::decorlights::batches(&holders, self.player.world, eye, ms)
+        // the New Year's ball, its fireworks and its confetti (`newyear`)
+        out.extend(crate::newyear::batches(self.player.world, eye));
+        out
     }
 
     /// The decorations' model bulbs this frame (`decorlights::globes`), drawn
@@ -15132,11 +16208,14 @@ impl Play {
 
     /// The decorations' presents this frame (`decorlights::presents`), unlit.
     pub fn decor_presents(&self, eye: [f32; 3]) -> Vec<render::billboard::Strips> {
-        if !crate::decorlights::any() {
+        if !crate::decorlights::any() && !crate::craps::any() {
             return Vec::new();
         }
         let holders = self.decor_holders();
-        crate::decorlights::presents(&holders, self.player.world, eye)
+        let mut out = crate::decorlights::presents(&holders, self.player.world, eye);
+        // the craps tables' print, dice, chips and puck (`craps`)
+        out.extend(crate::craps::draw(&holders, self.player.world, eye));
+        out
     }
 
     /// The Strings of Lights worn this frame (`toys::placed`): each drawn
@@ -15180,10 +16259,10 @@ impl Play {
     /// The Strings of Lights' glass this frame (`toys::glass`), unlit.
     pub fn worn_light_glass(&self, walker: &Walker, matrix: [[f32; 4]; 4], ms: i64) -> Vec<render::billboard::Strips> {
         let d = self.worn_lights(walker, matrix);
-        if d.strings.is_empty() {
-            return Vec::new();
-        }
-        crate::toys::glass(&d, ms)
+        let mut out = if d.strings.is_empty() { Vec::new() } else { crate::toys::glass(&d, ms) };
+        // the New Year's ball's crystals and its signs, their own light (`newyear`)
+        out.extend(crate::newyear::panels(self.player.world, walker.eye_position().to_array()));
+        out
     }
 
     /// The creatures drawn a string may hang on (`decorlights::Holder`).
@@ -15819,8 +16898,7 @@ mod commands {
         q.loading.wait = None;
         q.guide_wait(0);
         assert_eq!(npcs(q.quest_marks(GUIDE_WAIT_MS)), Some(Vec::new()), "off: the button, no marks");
-        // the Quest Helper off: no guide, no marks, no Quests button, a
-        // server's offer or not
+        // the Quest Helper off: no guide, no marks, a server's offer or not
         crate::settings::set_client(crate::settings::ClientOptions { quest_helper: false, ..Default::default() });
         let mut h = play();
         h.guide.estimate.marks = vec![mark("Commander Nothard (guide)")];
@@ -15840,6 +16918,24 @@ mod commands {
         r.loading.wait = None;
         r.guide_wait(0);
         assert!(r.guide_on(GUIDE_WAIT_MS));
+    }
+
+    /// The Quest Helper's key says in the chat what it did and the way back
+    /// (Live petitions 7409, 7443, 7445), and it is kept.
+    #[test]
+    fn the_quest_helpers_key_says_so() {
+        crate::settings::testing::reset(false);
+        let mut p = play();
+        let last = |p: &Play| p.chat_pending.last().unwrap().0.clone();
+        assert!(crate::settings::quest_helper(), "on from the start");
+        p.toggle_quest_helper();
+        assert!(!crate::settings::quest_helper());
+        assert_eq!(last(&p), super::HELPER_OFF);
+        p.toggle_quest_helper();
+        assert!(crate::settings::quest_helper());
+        assert_eq!(last(&p), super::HELPER_ON);
+        assert!(super::HELPER_OFF.len() <= 217 && super::HELPER_ON.len() <= 217);
+        crate::settings::testing::reset(false);
     }
 
     /// What the Quest Helper asks of a server that offered quest marks and
@@ -16588,9 +17684,9 @@ mod commands {
         p.entities.slots[1] = Some(creature(0x0010_1076, 0, [0.0, 0.0, -10.0], "Ice Statue"));
         let proj = glam::camera::rh::proj::directx::perspective(45f32.to_radians(), 4.0 / 3.0, 0.3, 6000.0);
         let vp = proj * glam::camera::rh::view::look_to_mat4(glam::Vec3::ZERO, glam::Vec3::NEG_Z, glam::Vec3::Y);
-        p.cycle_target(false, glam::Vec3::ZERO, glam::Vec3::NEG_Z, 0.0, vp, vp);
+        p.cycle_target(false, glam::Vec3::ZERO, glam::Vec3::NEG_Z, 0.0, vp, vp, &mut |_| true);
         assert_eq!(p.target, 0x0010_1076, "R1: the statue");
-        p.cycle_target(false, glam::Vec3::ZERO, glam::Vec3::NEG_Z, 0.0, vp, vp);
+        p.cycle_target(false, glam::Vec3::ZERO, glam::Vec3::NEG_Z, 0.0, vp, vp, &mut |_| true);
         assert_eq!(p.target, 0x0010_1076, "R1 again: still the only one with an actor");
         // a click a unit up its upright
         let c = vp * glam::Vec4::new(0.0, 1.0, -10.0, 1.0);
@@ -17090,7 +18186,7 @@ mod commands {
         let cycle = |p: &mut Play, group: bool| -> Vec<u32> {
             (0..6)
                 .map(|_| {
-                    p.cycle_target(group, glam::Vec3::ZERO, glam::Vec3::NEG_Z, 0.0, m, m);
+                    p.cycle_target(group, glam::Vec3::ZERO, glam::Vec3::NEG_Z, 0.0, m, m, &mut |_| true);
                     p.target
                 })
                 .collect()
@@ -17180,7 +18276,7 @@ mod commands {
             p.target = u32::MAX;
             (0..4)
                 .map(|_| {
-                    p.cycle_target(false, glam::Vec3::ZERO, glam::Vec3::NEG_Z, 0.0, game, drawn);
+                    p.cycle_target(false, glam::Vec3::ZERO, glam::Vec3::NEG_Z, 0.0, game, drawn, &mut |_| true);
                     p.target
                 })
                 .collect()
@@ -17235,12 +18331,12 @@ mod commands {
             p.select_target(1);
             assert_eq!(p.target, 0x100, "start on self");
             for id in expected {
-                p.cycle_target_from_character(false, &cam.walk.phys, game, drawn);
+                p.cycle_target_from_character(false, &cam.walk.phys, game, drawn, &mut |_| true);
                 assert_eq!(p.target, id, "heading {heading}, camera orbit {orbit}, distance {zoom}");
             }
             if orbit == 0.0 {
                 p.entities.slots[1] = None;
-                p.cycle_target_from_character(false, &cam.walk.phys, game, drawn);
+                p.cycle_target_from_character(false, &cam.walk.phys, game, drawn, &mut |_| true);
                 assert_eq!(p.target, u32::MAX, "no eligible target ahead of the player");
             }
         }
@@ -17306,6 +18402,85 @@ mod commands {
         crate::settings::set_client(crate::settings::ClientOptions { pc_mode: false, ..crate::settings::client() });
     }
 
+    /// Start (144, whichever button the Start menu's row is on) opens the
+    /// Start menu from play in the PC interface, as in the Controller one and
+    /// as Escape does, and never Options (a player's report, 2026-12-27).
+    #[test]
+    fn start_opens_the_start_menu_in_both_interfaces() {
+        let Some(iso) = std::env::var_os("EQOA_ISO").map(std::path::PathBuf::from) else {
+            eprintln!("SKIP: set EQOA_ISO for the Start button's test");
+            return;
+        };
+        let image = crate::modules::load_now(crate::modules::Module::Client, &iso).expect("the disc's client");
+        let img = crate::client_image::ClientImage::from_bytes(image.as_ref().clone()).expect("its menus");
+        let mut lib = Library::new();
+        let tunaria = lib.add("TUNARIA.ESF", crate::stream::open_file(&iso, "TUNARIA.ESF").unwrap());
+        let scene = vi::world::World::load(&lib, tunaria).unwrap();
+        let mut walker = Walker::arrive(scene, crate::walker::Spawn { pos: [25275.0, 200.0, 15766.0], heading: 0.0, placing: crate::walker::Placing::AsGiven });
+        let kept = crate::settings::client();
+        for pc_mode in [false, true] {
+            crate::settings::set_client(crate::settings::ClientOptions { pc_mode, ..kept.clone() });
+            let mut p = play();
+            p.client_data(&img);
+            // the HUD up, so that Options could open
+            p.hud = Some((crate::ui::Vui::new(Default::default(), Default::default(), Vec::new()), crate::ui::UiAssets::default(), crate::hud::Hud::new()));
+            p.set_key(144, true, &mut walker, 16.0 / 9.0);
+            assert_eq!((p.mode, p.start_open), (13, Some(true)), "PC {pc_mode}: the Start menu");
+            p.set_key(144, false, &mut walker, 16.0 / 9.0);
+            // the control: Options opens from play, on its own mode
+            p.close_start_menu(0);
+            p.open_options();
+            assert_eq!(p.mode, 34, "PC {pc_mode}: Options, by its own way in");
+            // the whole way from the controller's own button, as the viewer's
+            // `poll_pad` takes it: the player's bindings, the d-pad's one
+            // axis, the game's pad, `PadKeys`, `SetKey`, the HUD's next frame
+            use crate::input::bit;
+            let index = |b: u16| crate::binds::bit_index(b).unwrap();
+            let (mut moved, stock) = (crate::binds::Binds::default(), crate::binds::Binds::default());
+            // Start menu put on L3 (Start takes L3's autorun), Settings on R3
+            moved.bind_button(index(bit::START), index(bit::L3));
+            let settings = crate::binds::row_named("settings").unwrap();
+            moved.bind_row_button(settings, index(bit::R3));
+            let (vui, mut r) = (crate::pointer::testing::vui(), crate::pointer::testing::NullRaster);
+            let loc = crate::startmenu::Location { world: 0, pos: [0.0; 3], cols: 1, rows: 1, cell: 1.0, origin: [0.0; 3], bounds: None };
+            for (binds, button, opens) in [(&stock, bit::START, true), (&moved, bit::L3, true), (&moved, bit::START, false), (&moved, bit::R3, false)] {
+                p.close_start_menu(0);
+                let (mut edge, mut axis, mut console) = (crate::binds::PadEdge::default(), crate::input::OneAxis::default(), crate::input::Console::new());
+                let mut rows = Vec::new();
+                let mut frame = |p: &mut Play, walker: &mut Walker, raw: u16| {
+                    let f = edge.frame(raw, false, false, binds);
+                    rows.extend(f.rows);
+                    let menus = matches!(p.mode, 0 | 38) && !p.map.open;
+                    let report = crate::input::Report { buttons: axis.frame(f.fields, menus), ..Default::default() };
+                    for (k, down) in console.poll(report, true, false, false) {
+                        p.set_key(k, down, walker, 16.0 / 9.0);
+                    }
+                    let out = p.run_start_menu(&vui, &mut r, &loc);
+                    p.start_actions(out);
+                };
+                // the pad made ready first
+                for _ in 0..10 {
+                    frame(&mut p, &mut walker, 0);
+                }
+                let up = |p: &Play| (p.mode, p.start.as_ref().unwrap().menu.visible);
+                let press = |p: &mut Play, walker: &mut Walker, frame: &mut dyn FnMut(&mut Play, &mut Walker, u16)| {
+                    for raw in [button, button, button, 0, 0] {
+                        frame(p, walker, raw);
+                    }
+                };
+                press(&mut p, &mut walker, &mut frame);
+                assert_eq!(up(&p), if opens { (13, true) } else { (0, false) }, "PC {pc_mode}, button {button:#x}: pressed and let go");
+                if opens {
+                    press(&mut p, &mut walker, &mut frame);
+                    assert_eq!(up(&p), (0, false), "PC {pc_mode}, button {button:#x}: again, it closes");
+                }
+                let want: &[(usize, bool)] = if button == bit::R3 { &[(settings, true), (settings, false)] } else { &[] };
+                assert_eq!(rows, want, "R3 is Settings' key (F10), pressed and let go");
+            }
+        }
+        crate::settings::set_client(kept);
+    }
+
     #[test]
     fn a_pitched_target_ray_passes_through_the_character() {
         use glam::Vec3;
@@ -17326,11 +18501,11 @@ mod commands {
         p.entities.slots[1] = Some(cycle_creature(player_ray, (origin + forward * 20.0).to_array(), true));
         // Below and just behind the character on a slope, yet in front of the camera.
         p.entities.slots[2] = Some(cycle_creature(0x303, (origin + Vec3::new(0.0, -2.0, -0.3)).to_array(), true));
-        p.cycle_target_from_character(false, &body, vp, vp);
+        p.cycle_target_from_character(false, &body, vp, vp, &mut |_| true);
         assert_eq!(p.target, player_ray);
-        p.cycle_target_from_character(false, &body, vp, vp);
+        p.cycle_target_from_character(false, &body, vp, vp, &mut |_| true);
         assert_eq!(p.target, camera_ray, "the off-axis target is still in the cycle");
-        p.cycle_target_from_character(false, &body, vp, vp);
+        p.cycle_target_from_character(false, &body, vp, vp, &mut |_| true);
         assert_eq!(p.target, player_ray, "the target downhill behind the player stays out of the cycle");
     }
 
@@ -17373,9 +18548,9 @@ mod commands {
                     .iter()
                     .map(|_| {
                         if pc {
-                            p.cycle_target_from_character(false, &body, vp, vp);
+                            p.cycle_target_from_character(false, &body, vp, vp, &mut |_| true);
                         } else {
-                            p.cycle_target(false, eye, forward, origin.y, vp, vp);
+                            p.cycle_target(false, eye, forward, origin.y, vp, vp, &mut |_| true);
                         }
                         p.target
                     })
@@ -17390,6 +18565,36 @@ mod commands {
             }
         }
         assert_eq!([0.0, 3.0, -4.5, 6.0, -40.0].map(off_level), [0.0, 0.0, 0.5, 1.0, 1.0]);
+    }
+
+    /// Petition 7269: one up a hill, nothing of the world between, is not on
+    /// another floor: the nearest is taken first. The control: the same
+    /// creature with the world between comes after the farther one.
+    #[test]
+    fn tab_and_r1_take_the_nearest_up_a_hill() {
+        use glam::Vec3;
+        let origin = Vec3::new(10.0, 20.0, 30.0);
+        let body = WalkPhysics { position: v3(origin.to_array()), ..Default::default() };
+        let (uphill, level) = (0x401, 0x402);
+        let all = [(uphill, [0.0, 8.0, 16.0]), (level, [0.0, 0.0, 30.0])];
+        let forward = Vec3::Z;
+        let eye = origin + Vec3::Y * 1.5 - forward * 12.0;
+        let view = glam::camera::rh::view::look_to_mat4(eye, forward, Vec3::Y);
+        let vp = crate::walker::projection_to(4.0 / 3.0, 6000.0) * view;
+        for pc in [true, false] {
+            for (hidden, first) in [(false, uphill), (true, level)] {
+                let mut p = play();
+                for (slot, (id, at)) in all.into_iter().enumerate() {
+                    p.entities.slots[slot] = Some(cycle_creature(id, (origin + Vec3::from(at)).to_array(), true));
+                }
+                if pc {
+                    p.cycle_target_from_character(false, &body, vp, vp, &mut |_| hidden);
+                } else {
+                    p.cycle_target(false, eye, forward, origin.y, vp, vp, &mut |_| hidden);
+                }
+                assert_eq!(p.target, first, "PC {pc}, hidden {hidden}");
+            }
+        }
     }
 
     /// The raid list's: the wholeness of the roster, what a click may target, L1's
@@ -17422,7 +18627,7 @@ mod commands {
             let m = crate::walker::projection_to(4.0 / 3.0, 6000.0) * view;
             (0..7)
                 .map(|_| {
-                    p.cycle_target(group, glam::Vec3::ZERO, glam::Vec3::NEG_Z, 0.0, m, m);
+                    p.cycle_target(group, glam::Vec3::ZERO, glam::Vec3::NEG_Z, 0.0, m, m, &mut |_| true);
                     p.target
                 })
                 .collect()
@@ -17479,7 +18684,7 @@ mod commands {
         let m = crate::walker::projection_to(4.0 / 3.0, 6000.0) * view;
         let reached: Vec<u32> = (0..4)
             .map(|_| {
-                p.cycle_target(true, glam::Vec3::ZERO, glam::Vec3::NEG_Z, 0.0, m, m);
+                p.cycle_target(true, glam::Vec3::ZERO, glam::Vec3::NEG_Z, 0.0, m, m, &mut |_| true);
                 p.target
             })
             .collect();
@@ -17525,7 +18730,7 @@ mod commands {
         let cycle = |p: &mut Play, group: bool| -> Vec<u32> {
             (0..10)
                 .map(|_| {
-                    p.cycle_target(group, glam::Vec3::ZERO, glam::Vec3::NEG_Z, 0.0, m, m);
+                    p.cycle_target(group, glam::Vec3::ZERO, glam::Vec3::NEG_Z, 0.0, m, m, &mut |_| true);
                     p.target
                 })
                 .collect()
@@ -17570,7 +18775,7 @@ mod commands {
             } else {
                 for _ in 0..2 {
                     let m = glam::Mat4::IDENTITY;
-                    p.cycle_target(true, glam::Vec3::ZERO, glam::Vec3::NEG_Z, 0.0, m, m);
+                    p.cycle_target(true, glam::Vec3::ZERO, glam::Vec3::NEG_Z, 0.0, m, m, &mut |_| true);
                 }
             }
             assert_eq!(p.target, 0x200);
@@ -17975,6 +19180,64 @@ mod commands {
         assert_eq!(p.target, u32::MAX);
     }
 
+    /// For two eyes the reticle lies on the game's look, however that is
+    /// pitched and the head turned, tilted or moved, as far off as what it
+    /// points at: by where each eye sees its middle, and by its shift between
+    /// them. The controls: on the panel's middle it would be 2 metres off and
+    /// not on the look; a target the look passes by, or one behind, is not
+    /// what it points at.
+    #[test]
+    fn for_two_eyes_the_reticle_is_on_the_look_at_its_things_depth() {
+        use crate::vr::{Rig, eyes::Eye, standing::{Head, Standing}};
+        use glam::{Quat, Vec3};
+        let at = Vec3::new(25_302.0, 74.0, 15_556.0);
+        let dir = Vec3::new(0.3, 0.35, -1.0).normalize();
+        let aside = dir.cross(Vec3::Y).normalize();
+        let game = (crate::walker::projection(1.0), glam::camera::rh::view::look_to_mat4(at, dir, Vec3::Y));
+        let quad = render::ui::Quad { tex: 0, blend: 3, pos: [[-16.0, -16.0], [16.0, -16.0], [16.0, 16.0], [-16.0, 16.0]], uv: [[0.0; 2]; 4], color: [1.0; 4], clip: None };
+        for (turn, moved) in [(Quat::IDENTITY, Vec3::ZERO), (Quat::from_rotation_y(0.4) * Quat::from_rotation_x(0.2) * Quat::from_rotation_z(0.3), Vec3::new(0.2, -0.1, 0.1))] {
+            let eyes = [-0.032f32, 0.032].map(|x| Eye { tan: [-1.2, 1.2, 1.2, -1.2], offset: moved + turn * Vec3::new(x, 0.0, 0.0), turn });
+            let rig = Rig::new(eyes, game, at);
+            let head = Head::of(&rig);
+            // the point both eyes' lines of sight to its middle meet at
+            let seen = |place: Vec3| {
+                let s = Standing { quads: vec![(head.stand(place), vec![quad])], rings: vec![] };
+                let lines = [0, 1].map(|k| {
+                    let c = rig.camera(k);
+                    let frame = render::View { eye: at, ..render::View::daylight(glam::Mat4::IDENTITY) };
+                    let p = s.seen(&c.view_of(&frame).world_to_clip(), (1200, 900))[0].pos;
+                    let ndc = |i: usize| [p[i][0] / 320.0 - 1.0, 1.0 - p[i][1] / 224.0];
+                    // the diagonals' crossing
+                    let (a, b, c2, d) = (ndc(0), ndc(2), ndc(1), ndc(3));
+                    let (u, v) = ([b[0] - a[0], b[1] - a[1]], [d[0] - c2[0], d[1] - c2[1]]);
+                    let t = ((c2[0] - a[0]) * v[1] - (c2[1] - a[1]) * v[0]) / (u[0] * v[1] - u[1] * v[0]);
+                    let inv = (c.lens.as_dmat4() * glam::DMat4::from_mat3(glam::DMat3::from_mat4(c.view.as_dmat4()))).inverse();
+                    let way = inv.project_point3(glam::DVec3::new((a[0] + u[0] * t) as f64, (a[1] + u[1] * t) as f64, 0.5)).normalize();
+                    (rig.base.inverse().transform_point3(eyes[k].offset.as_dvec3()) - at.as_dvec3(), way)
+                });
+                let [(p, u), (q, v)] = lines;
+                let (w, b) = (p - q, u.dot(v));
+                let s = (b * v.dot(w) - u.dot(w)) / (1.0 - b * b);
+                (p + u * s).as_vec3()
+            };
+            for (solid, target, want) in [
+                (Some(9.0), None, 9.0),
+                (Some(20.0), Some(dir * 5.0 + aside * 0.6), 5.0),
+                (Some(4.0), Some(dir * 5.0), 4.0),
+                (Some(20.0), Some(dir * 5.0 + aside * 2.0), 20.0),
+                (Some(20.0), Some(dir * -5.0), 20.0),
+            ] {
+                let place = reticle_place(at, dir, solid, target.map(|t| at + t));
+                let found = seen(place);
+                assert!((found.length() / want - 1.0).abs() < 0.03, "{want}: {found}");
+                assert!(found.normalize().dot(dir) > 0.99999, "on the look: {found}");
+            }
+            assert!(((reticle_place(at, dir, None, None) - at).length() - RETICLE_FAR).abs() < 0.01, "nothing there");
+            let panel = seen(at + rig.base.inverse().transform_vector3(crate::vr::panel::middle().as_dvec3()).as_vec3());
+            assert!((panel.length() - 2.0).abs() < 0.05 && panel.normalize().dot(dir) < 0.97, "the control: {panel}");
+        }
+    }
+
     /// `DrawReticle`'s alpha, a frame of the game's: full on a new target,
     /// then 0.05 less a frame (the EE's arithmetic), never under half; ten
     /// frames from full to half, at 30 and at 165 frames a second drawn (it
@@ -18044,7 +19307,7 @@ mod commands {
         p.msg_0036(&msg(0, 4), &mut cam, &mut room);
         assert_eq!((p.dump.player.p40, sevens(&p), p.mode), (4, 0, 12));
         let want = vi::ui::expand(&vi::ui::wide("(word 625)"), 218, true, &vi::ui::ExpandContext::default());
-        assert_eq!(p.dialogs.back(), Some(&want), "queued");
+        assert_eq!(p.dialogs.back(), Some(&(want, true)), "queued, a point's notice still");
         // cut short: nothing read
         p.msg_0036(&[1], &mut cam, &mut room);
         assert_eq!(p.dump.player.p40, 4);
@@ -18421,6 +19684,9 @@ mod commands {
         assert_eq!(op(sends(&mut p, sets, 4), 0x22), Some(vec![0x22, 0x00, 4]), "bare hands taken up");
 
         let second = crate::hudmenu::SECOND_ITEMS_BAR;
+        // without Stacked Spell Bars the second item bar is in the carousel (petition 7313)
+        crate::settings::set_client(crate::settings::ClientOptions { stacked_bars: false, second_item_bar: true, ..crate::settings::client() });
+        assert!(p.hud_bars().second_item_bar && p.second_item_slots().is_some());
         crate::settings::set_client(crate::settings::ClientOptions { stacked_bars: true, second_item_bar: true, ..crate::settings::client() });
         let original_potion = p.dump.inventory.items[0].clone();
         let mut p = fresh();
@@ -18674,6 +19940,95 @@ mod commands {
         crate::settings::testing::reset(false);
     }
 
+    /// Ignore Guild (Live petition 7671): sent, said at once and kept; the
+    /// server's own answer to it says it no second time; the others' lines are
+    /// dropped, linked ones too, and the player's own shown; the next login
+    /// tells the server once, when it is known to be in a guild. Restored, all
+    /// as before.
+    #[test]
+    fn ignore_guild_is_kept_and_told_at_each_login() {
+        struct Rec(std::rc::Rc<std::cell::RefCell<Vec<Vec<u8>>>>);
+        impl net::session::Datagrams for Rec {
+            fn send_to(&mut self, d: &[u8], _: [u8; 4], _: u16) {
+                self.0.borrow_mut().push(d.to_vec());
+            }
+            fn recv_from(&mut self) -> Option<(Vec<u8>, [u8; 4], u16)> {
+                None
+            }
+        }
+        type Sent = std::rc::Rc<std::cell::RefCell<Vec<Vec<u8>>>>;
+        crate::settings::testing::reset(false);
+        let login = |sent: &Sent| {
+            let mut s = Session::connect_with(Box::new(Rec(sent.clone())), ([127, 0, 0, 1], 5000), ([127, 0, 0, 1], 10070), "test", [0; 32]).unwrap();
+            s.self_id = Some(0x100);
+            let mut p = Play::new(s, Player { name: "Gnolie".into(), ..Default::default() }, Box::default());
+            p.session.flush();
+            sent.borrow_mut().clear();
+            p
+        };
+        let told = |p: &mut Play, sent: &Sent| -> Vec<Vec<u8>> {
+            p.session.flush();
+            let out = guaranteed(&sent.borrow()).into_iter().filter(|m| m.starts_with(&[0x78, 0x05, 13])).collect();
+            sent.borrow_mut().clear();
+            out
+        };
+        let line = |t: &str| {
+            let mut w = net::stream::Writer::default();
+            w.u8(5).u32(7).wide(t);
+            w.data
+        };
+        let sent: Sent = Default::default();
+        let words = |p: &Play, w: i32| p.words.as_ref().map_or_else(|| format!("(word {w})"), |x| x.get(w, 0).to_string());
+        // the control: heard, a login tells nothing and a line is shown
+        let mut p = login(&sent);
+        p.guild.in_guild = true;
+        p.tell_guild_chat();
+        assert!(told(&mut p, &sent).is_empty(), "the control: nothing told");
+        p.guild_word(&line("Powerbrick: hi all"));
+        assert_eq!(last_line(&p), "Powerbrick: hi all");
+        // Ignore Guild
+        p.do_action(0x0B05_100C, 0);
+        assert_eq!(told(&mut p, &sent), [vec![0x78, 0x05, 13, 0]], "the game's 0x0578 [13, 0]");
+        assert_eq!(last_line(&p), words(&p, 648), "said at once");
+        assert!(!crate::settings::guild_chat() && !p.guild.show_chat, "kept");
+        let lines = p.chat.len();
+        p.guild_word(&[14]);
+        assert_eq!(p.chat.len(), lines, "the server's answer says it no second time");
+        p.guild_word(&[14]);
+        assert_eq!(p.chat.len(), lines + 1, "one it was not asked for is shown");
+        p.guild_word(&line("Powerbrick: still there?"));
+        assert_eq!(p.chat.len(), lines + 1, "another's line is dropped");
+        p.guild_word(&line("Gnolie: brb"));
+        assert_eq!(last_line(&p), "Gnolie: brb", "the player's own is not");
+        p.guild_word(&[7]);
+        assert_eq!(last_line(&p), words(&p, 579), "nor what the guild itself says");
+        // the next login: told once, and not before the guild is known
+        let mut p = login(&sent);
+        p.tell_guild_chat();
+        assert!(told(&mut p, &sent).is_empty(), "in no guild yet");
+        p.guild.in_guild = true;
+        p.tell_guild_chat();
+        p.tell_guild_chat();
+        assert_eq!(told(&mut p, &sent), [vec![0x78, 0x05, 13, 0]], "told again, once");
+        p.guild_word(&line("Powerbrick: hello?"));
+        assert_eq!(last_line(&p), "", "dropped, should the server not listen");
+        // Restore Guild, by the start menu's own entry
+        p.guild_action(0x0B05_100C, 1);
+        assert_eq!(told(&mut p, &sent), [vec![0x78, 0x05, 13, 1]]);
+        assert_eq!(last_line(&p), words(&p, 647));
+        assert!(crate::settings::guild_chat() && p.guild.show_chat);
+        // the answer to an older choice is no echo of this one
+        p.guild_word(&[14]);
+        assert_eq!(last_line(&p), words(&p, 648));
+        p.guild_word(&line("Powerbrick: wb"));
+        assert_eq!(last_line(&p), "Powerbrick: wb");
+        let mut p = login(&sent);
+        p.guild.in_guild = true;
+        p.tell_guild_chat();
+        assert!(told(&mut p, &sent).is_empty(), "restored: the next login tells nothing");
+        crate::settings::testing::reset(false);
+    }
+
     #[test]
     fn the_stat_cap_comes_from_0x001c() {
         let mut p = play();
@@ -18867,7 +20222,7 @@ mod commands {
             for (p256, p299, name, tagged, role) in roles {
                 let c = net::entity::Creature { p256, p299, name: name.into(), ..Default::default() };
                 let plain = p.plate_name(&c);
-                let (color, text) = p.displayed_plate(&c, &v);
+                let (color, text, _) = p.displayed_plate(&c, &v);
                 assert_eq!(text, if key == role { plain.as_str() } else { tagged });
                 assert_eq!(color, p.displayed_plate(&c, &all).0);
                 assert_eq!(c.name, name);
@@ -19739,7 +21094,7 @@ mod commands {
         p.cm_msgs.push(msg(4));
         p.run_class_mastery(&vui, &mut r);
         assert_eq!((sevens(&p), p.mode), (1, 12));
-        assert_eq!(p.dialogs.back(), Some(&said("You have earned 3 mastery points.")));
+        assert_eq!(p.dialogs.back(), Some(&(said("You have earned 3 mastery points."), true)));
         // fewer (a point spent): nothing
         p.cues.clear();
         p.cm_msgs.push(msg(2));
@@ -19904,6 +21259,60 @@ mod commands {
         crate::settings::testing::reset(false);
     }
 
+    /// The LFG channel closed drops its lines and no shout, and says how to
+    /// open it to who types in it; open, its lines are shown.
+    #[test]
+    fn lfg_closed_drops_its_lines() {
+        crate::settings::testing::reset(false);
+        let mut p = play();
+        let blue = crate::chat::LFG_COLOR;
+        p.server_line("Ann tells LFG: one".into(), blue);
+        assert_eq!(last_line(&p), "Ann tells LFG: one");
+        p.lfg_channel_line("/l off", "off", &[]);
+        assert!(!crate::settings::lfg_open());
+        assert!(p.chat_pending.last().unwrap().5, "answered in the tab looked at");
+        let n = p.chat.len();
+        p.server_line("Ann tells LFG: two".into(), blue);
+        assert_eq!(p.chat.len(), n, "closed: dropped");
+        p.server_line("Ann shouts: three".into(), [63.0 / 255.0, 1.0, 63.0 / 255.0, 1.0]);
+        assert_eq!(last_line(&p), "Ann shouts: three");
+        p.lfg_channel_line("/l hi", "hi", &[]);
+        assert_eq!(last_line(&p), "LFG is closed. Type /l on to open it.");
+        p.lfg_channel_line("/l on", "on", &[]);
+        p.server_line("Ann tells LFG: four".into(), blue);
+        assert_eq!(last_line(&p), "Ann tells LFG: four");
+        crate::settings::testing::reset(false);
+    }
+
+    /// LFG the channel plain text goes to (Jibrish, 2026-12-26): by the menus'
+    /// message, a quick chat's command 34 and `/l` alone; closed it is not to be
+    /// had, and closing it while kept goes back to say. The control: Shout by
+    /// its own.
+    #[test]
+    fn lfg_as_the_default_channel() {
+        crate::settings::testing::reset(false);
+        let mut p = play();
+        let wide = crate::ui::wide("|34");
+        assert_eq!(crate::quickchat::command(&wide), Some((crate::chat::MSG_LFG, 0)));
+        p.do_action(crate::chat::MSG_LFG, 0);
+        assert_eq!((p.channel, last_line(&p), p.inline_label()), (5, "Chat Mode: LFG.", "LFG"));
+        p.start_actions(vec![(0x0B03_0001, 0)]);
+        assert_eq!(p.channel, 3, "the control: Shout, off the start menu");
+        p.start_actions(vec![(crate::chat::MSG_LFG, 0)]);
+        assert_eq!(p.channel, 5, "Community > Chat Modes > LFG");
+        p.group_changed(3);
+        assert!(p.inline_shortcut("/L"));
+        assert_eq!(p.channel, 5, "the PC chat box's /l, Enter");
+        p.group_changed(0);
+        p.lfg_channel_line("/l", "", &[]);
+        assert_eq!(p.channel, 5, "/l alone");
+        p.lfg_channel_line("/l off", "off", &[]);
+        assert_eq!(p.channel, 0, "closed: back to say");
+        p.do_action(crate::chat::MSG_LFG, 0);
+        assert_eq!((p.channel, last_line(&p)), (0, LFG_CLOSED_LINE));
+        crate::settings::testing::reset(false);
+    }
+
     /// R2 held with □ (2026-12-09): the next chat tab, round to Main again,
     /// in either interface; □ without R2 is play's and shows no tab.
     #[test]
@@ -19942,7 +21351,7 @@ mod commands {
     /// R2 Channel Switch (the server owner, 2026-11-18): off, as by default,
     /// R2 held with left and right changes no channel (the controls: R2 alone
     /// opens and closes the history as ever); on, right steps Say, Shout,
-    /// Guild (in a guild), Say, left back, each said in the box (words 595+),
+    /// Guild (in a guild), LFG (while open), Say, left back, each said in the box,
     /// and R2 let go is the game's; a loot roll's strip up keeps right.
     #[test]
     fn r2_with_left_and_right_steps_the_channel_when_on() {
@@ -19976,9 +21385,15 @@ mod commands {
         tap(&mut p, 137);
         assert_eq!((p.channel, last_line(&p)), (4, "(word 599)"), "right: Guild");
         tap(&mut p, 137);
+        assert_eq!((p.channel, last_line(&p)), (5, "Chat Mode: LFG."), "right: LFG");
+        tap(&mut p, 137);
         assert_eq!((p.channel, last_line(&p)), (0, "(word 595)"), "right: round to Say");
         tap(&mut p, 136);
-        assert_eq!(p.channel, 4, "left: back to Guild");
+        assert_eq!(p.channel, 5, "left: back to LFG");
+        crate::settings::set_lfg_open(false).unwrap();
+        p.group_changed(0);
+        tap(&mut p, 136);
+        assert_eq!(p.channel, 4, "LFG closed: left of Say is Guild");
         assert_eq!(p.mode, 33, "the history still held");
         r2(&mut p, false);
         assert_eq!(p.mode, 0, "R2 let go as ever");
@@ -19992,6 +21407,197 @@ mod commands {
     /// player is looking at (`add_chat_here`, `WndChat::add_line_here`), not
     /// to its kind's tab. The control: the game's other lines go by their
     /// kinds as ever.
+    /// The client's own lines are put in the player's language; the same words
+    /// from the server, where a player may have said them, and in guild chat
+    /// are not.
+    #[test]
+    fn only_the_clients_own_chat_lines_are_translated() {
+        if !offline_hud_test::has_disc() {
+            return;
+        }
+        let _l = lang::testing("xx", "u\tAuto-cast is on.\tLanzar solo: si.\nu\t{} wears nothing.\t{} no lleva nada.\n");
+        let mut p = offline_hud_test::fixture_play();
+        let last = |p: &Play| p.chat_pending.last().unwrap().0.clone();
+        p.add_chat("Auto-cast is on.".into(), [1.0; 4]);
+        assert_eq!(last(&p), "Lanzar solo: si.");
+        p.add_chat_here("Ann wears nothing.".into(), [1.0; 4]);
+        assert_eq!(last(&p), "Ann no lleva nada.");
+        p.server_line("Auto-cast is on.".into(), [1.0; 4]);
+        assert_eq!(last(&p), "Auto-cast is on.");
+        p.server_line("Ann wears nothing.".into(), [1.0; 4]);
+        assert_eq!(last(&p), "Ann wears nothing.");
+    }
+
+    /// What the server names in its lines is shown in the language: the
+    /// creatures in view, an item linked by anyone (its link still on it), a
+    /// creature's say whole. The controls: a player's words and name, a name
+    /// in another word, a creature that is not in view, and the English kept
+    /// for the line's tab.
+    #[test]
+    fn a_servers_line_names_things_in_the_language() {
+        if !offline_hud_test::has_disc() {
+            return;
+        }
+        use net::itemlink::ChatLink;
+        let g = |en: &str, to: &str| format!("g\t{:016x}\t{to}\n", lang::hash(en));
+        let _l = lang::testing("xx", &(g("a gnoll", "un gnoll") + &g("a gnoll guard", "un guardia") + &g("Rest now.", "Descansa.") + &g("Tavin", "Tavino") + &g("Rusty Sword", "Espada")));
+        let mut p = offline_hud_test::fixture_play();
+        let see = |p: &mut Play, slot: usize, name: &str, p256: u8| {
+            let e = p.entities.slots[1].as_ref().unwrap().clone();
+            let mut e = net::entity::Entity { id: 0x900 + slot as u32, ..e };
+            let c = e.creature.as_mut().unwrap();
+            (c.name, c.p256) = (name.into(), p256);
+            p.entities.slots[slot] = Some(e);
+        };
+        see(&mut p, 2, "a gnoll", 0);
+        see(&mut p, 3, "a gnoll guard", 1);
+        see(&mut p, 4, "Tavin", 1);
+        see(&mut p, 5, "Bob", 2);
+        let white = [1.0; 4];
+        let said = |text: &str, links: Vec<ChatLink>| {
+            let (t, l, en, _) = p.line_in_language(text.into(), white, links);
+            assert_eq!(en.is_some(), t != text);
+            assert!(en.is_none_or(|e| e == text));
+            (t, l)
+        };
+        let line = |text: &str| said(text, Vec::new()).0;
+        assert_eq!(line("a gnoll hits you for 5."), "un gnoll hits you for 5.");
+        assert_eq!(line("A gnoll guard's Kick hits you for 5 (a gnoll)."), "un guardia's Kick hits you for 5 (un gnoll).");
+        assert_eq!(line("Tavin: Rest now."), "Tavino: Descansa.");
+        assert_eq!(line("Bob: Rest now."), "Bob: Rest now.", "a player's words");
+        assert_eq!(line("Bob: a gnoll hits hard, loot it"), "Bob: a gnoll hits hard, loot it");
+        assert_eq!(line("Bob tells the group: a gnoll here"), "Bob tells the group: a gnoll here");
+        assert_eq!(line("a gnollish hits you"), "a gnollish hits you", "in another word");
+        assert_eq!(line("a kobold hits you"), "a kobold hits you", "not in view");
+        let (t, l) = said("Bob: a gnoll has a Rusty Sword and Rusty Sword", vec![ChatLink { start: 19, len: 11, id: 7 }, ChatLink { start: 35, len: 11, id: 8 }]);
+        assert_eq!(t, "Bob: a gnoll has a Espada and Espada");
+        assert_eq!(l, [ChatLink { start: 19, len: 6, id: 7 }, ChatLink { start: 30, len: 6, id: 8 }]);
+        // a player called as a creature is, in view
+        see(&mut p, 6, "Tavin", 2);
+        assert_eq!(p.line_in_language("Tavin hits you for 5.".into(), white, Vec::new()).0, "Tavin hits you for 5.");
+        assert_eq!(p.target_name(), p.entities.slots.iter().flatten().find(|e| e.id == p.target).and_then(|e| e.creature.as_ref()).map(|c| c.name.clone()));
+        p.target = 0x902;
+        assert_eq!(p.target_name().as_deref(), Some("a gnoll"), "what is compared and sent stays English");
+        let c = p.entities.slots[2].as_ref().unwrap().creature.as_ref().unwrap();
+        assert_eq!((&*crate::language::creature(c), c.name.as_str()), ("un gnoll", "a gnoll"));
+    }
+
+    /// A server's line with values in it, by its entry with holes: a creature
+    /// and a linked item in the language, the link where the item is now, the
+    /// tab the English's, its English kept. The controls: a player's name that
+    /// is an entry too, a player's words, the channels' colours, no language.
+    #[test]
+    fn a_servers_line_with_values_is_in_the_language() {
+        if !offline_hud_test::has_disc() {
+            return;
+        }
+        use crate::chat::{Kind, kind_of};
+        use net::itemlink::ChatLink;
+        let g = |en: &str, to: &str| format!("g\t{:016x}\t{to}\n", lang::hash(en));
+        let pack = g("a gnoll", "un gnoll")
+            + &g("Tavin", "Tavino")
+            + &g("Rusty Sword", "Espada vieja")
+            + "s\t{} hits you for {} damage.\t{} te golpea: {}.\ns\t{} has looted {}.\t{} ha cogido {}.\ns\t{} joined the group.\t{} entra en el grupo.\ns\t{} shouts: {}\tGrita {}: {}\ns\t{} tells the group: {}\t{} al grupo: {}\ns\t{} shouts: Last call in {} minutes!\t{} grita: quedan {} minutos\n";
+        let mut p = offline_hud_test::fixture_play();
+        let see = |p: &mut Play, slot: usize, name: &str, p256: u8| {
+            let mut e = net::entity::Entity { id: 0x900 + slot as u32, ..p.entities.slots[1].as_ref().unwrap().clone() };
+            let c = e.creature.as_mut().unwrap();
+            (c.name, c.p256) = (name.into(), p256);
+            p.entities.slots[slot] = Some(e);
+        };
+        see(&mut p, 2, "a gnoll", 0);
+        let white = [1.0; 4];
+        let sword = |start: u16| vec![ChatLink { start, len: 11, id: 7 }];
+        let en = "A gnoll hits you for 5 damage.";
+        assert_eq!(p.line_in_language(en.into(), white, sword(3)), (en.into(), sword(3), None, None), "English: nothing");
+        let _l = lang::testing("xx", &pack);
+        assert_eq!(p.line_in_language(en.into(), white, Vec::new()), ("Un gnoll te golpea: 5.".into(), Vec::new(), Some(en.into()), None));
+        assert_eq!(kind_of(en, white), Kind::Combat);
+        let (t, l, ..) = p.line_in_language("Tavin has looted Rusty Sword.".into(), white, sword(17));
+        assert_eq!((t.as_str(), l), ("Tavin ha cogido Espada vieja.", vec![ChatLink { start: 16, len: 12, id: 7 }]), "nobody here knows a Tavin");
+        see(&mut p, 3, "Tavin", 1);
+        assert_eq!(p.line_in_language("Tavin has looted Rusty Sword.".into(), white, sword(17)).0, "Tavino ha cogido Espada vieja.", "a creature in view");
+        see(&mut p, 4, "Tavin", 2);
+        assert_eq!(p.line_in_language("Tavin has looted Rusty Sword.".into(), white, sword(17)).0, "Tavin ha cogido Espada vieja.", "a player in view");
+        assert_eq!(p.line_in_language("Bob: a gnoll hits you for 5 damage.".into(), white, Vec::new()).2, None, "a player's say");
+        // handed on: the words as typed, the name still to be clicked
+        let shout = [63.0 / 255.0, 1.0, 63.0 / 255.0, 1.0];
+        assert_eq!(p.line_in_language("Bob shouts: a gnoll".into(), shout, Vec::new()), ("Grita Bob: a gnoll".into(), Vec::new(), Some("Bob shouts: a gnoll".into()), Some((6, 3))));
+        assert_eq!(p.line_in_language("Bob shouts: Last call in 5 minutes!".into(), shout, Vec::new()).0, "Grita Bob: Last call in 5 minutes!");
+        assert_eq!(p.line_in_language("Old Santa shouts: Last call in 5 minutes!".into(), shout, Vec::new()).0, "Old Santa grita: quedan 5 minutos", "no player has a space in the name");
+        for by in ["[L] Bob", "[GM] [OG] Bob", "v.Bob", "[HC]v.Bob"] {
+            let (t, _, _, name) = p.line_in_language(format!("{by} shouts: Last call in 5 minutes!"), shout, Vec::new());
+            assert_eq!(t, format!("Grita {by}: Last call in 5 minutes!"), "a player's");
+            assert!(name.is_some());
+        }
+        // a player called as one of the player's own spells
+        p.dump.abilities.push(net::dump::Ability { name: "Root".into(), ..Default::default() });
+        p.dump.abilities.push(net::dump::Ability { name: "Boil Blood".into(), ..Default::default() });
+        assert_eq!((p.known_as("Root"), p.known_as("Boil Blood")), (lang::Who::Unknown, lang::Who::Thing));
+        assert_eq!(p.line_in_language("Root shouts: Last call in 5 minutes!".into(), shout, Vec::new()).0, "Grita Root: Last call in 5 minutes!");
+        assert_eq!(p.line_in_language("Bob shouts: he tells the group: go".into(), shout, Vec::new()).0, "Grita Bob: he tells the group: go");
+        assert_eq!(p.line_in_language("Bob: Ann shouts: hi".into(), white, Vec::new()).2, None, "a say has no frame");
+        // the player's own away message, a creature's name in it
+        assert_eq!(p.line_in_language("Your away message: a gnoll".into(), white, Vec::new()).2, None);
+        p.chat_pending.clear();
+        p.server_line("Bob shouts: a gnoll".into(), shout);
+        assert_eq!(p.chat_pending.last().unwrap().4, Some((6, 3)));
+        let blue = [128.0 / 255.0, 128.0 / 255.0, 1.0, 1.0];
+        assert_eq!(p.line_in_language("Bob: Ann joined the group.".into(), blue, Vec::new()).2, None);
+        assert_eq!(p.line_in_language("Ann joined the group.".into(), blue, Vec::new()).0, "Ann entra en el grupo.");
+        // a box's text is looked up as it is drawn, its "%%" one
+        drop(_l);
+        let _l = lang::testing("xx", "s\tYou gain {}% more, {}.\tGanas un {}% m\u{e1}s, {}.\n");
+        p.mode = 1;
+        p.dialog_box(1, &crate::ui::wide("You gain 5%% more, Bob."), &[crate::ui::wide("Take 10%%")]);
+        let b = p.pending_box.take().unwrap();
+        let boxed = |t: &[u16]| lang::server(&String::from_utf16_lossy(t)).into_owned();
+        assert_eq!((boxed(&b.text).as_str(), boxed(&b.options[0]).as_str()), ("Ganas un 5% m\u{e1}s, Bob.", "Take 10%"));
+        p.mode = 0;
+        drop(_l);
+        let _l = lang::testing("xx", &pack);
+        // the chat's own: shown translated, told by its English
+        p.chat_pending.clear();
+        p.server_line(en.into(), white);
+        let shown = p.chat_pending.last().unwrap();
+        assert_eq!((shown.0.as_str(), shown.6.as_deref()), ("Un gnoll te golpea: 5.", Some(en)));
+    }
+
+    /// One of the client's own lines goes to the tab its English goes to, and
+    /// is shown in the player's language there. The controls: its translation
+    /// alone, as a server's line, reads as another kind; the player's words
+    /// from the server are not translated; a translation's colon names nobody.
+    #[test]
+    fn a_translated_line_keeps_its_englishs_tab() {
+        if !offline_hud_test::has_disc() {
+            return;
+        }
+        use crate::chat::{Kind, kind_of};
+        let _l = lang::testing("xx", "u\tYou need more experience.\tTe falta: practica\nu\tYou are out of range.\tEstas lejos\n");
+        let mut p = offline_hud_test::fixture_play();
+        p.chat_pending.clear();
+        p.add_chat("You need more experience.".into(), [1.0; 4]);
+        p.add_chat("You are out of range.".into(), [1.0; 4]);
+        p.server_line("You are out of range.".into(), [1.0; 4]);
+        p.server_line("Estas lejos".into(), [1.0; 4]);
+        let mut c = crate::chat::WndChat::new();
+        let mut routes = [0u8; crate::chat::KINDS];
+        routes[Kind::Combat.index()] = 1;
+        routes[Kind::Experience.index()] = 2;
+        c.set_tabs(routes, crate::settings::client().chat_tab_names);
+        let mut shown = Vec::new();
+        for (text, color, at, links, name, _, english) in p.chat_pending.drain(..) {
+            assert_eq!(name, None, "{text}");
+            c.add_line_as(&text, english.as_deref().unwrap_or(&text), color, at, |s| s.len() as i32, &links, name);
+            shown.push(text);
+        }
+        assert_eq!(shown, ["Te falta: practica", "Estas lejos", "You are out of range.", "Estas lejos"]);
+        assert_eq!(kind_of("Te falta: practica", [1.0; 4]), Kind::Say, "the control: by its own words, a say");
+        assert_eq!(c.testing_lines(0), ["Estas lejos"], "the server's alone: no kind is told by it");
+        assert_eq!(c.testing_lines(1), ["Estas lejos", "You are out of range."]);
+        assert_eq!(c.testing_lines(2), ["Te falta: practica"]);
+    }
+
     #[test]
     fn the_r2_channel_word_is_for_the_box_looked_at() {
         crate::settings::testing::reset(false);
@@ -20001,7 +21607,7 @@ mod commands {
         assert_eq!(p.mode, 33, "R2 held");
         p.window_key(137, true);
         p.window_key(137, false);
-        let (text, .., here) = p.chat_pending.last().unwrap();
+        let (text, .., here, _) = p.chat_pending.last().unwrap();
         assert_eq!((text.as_str(), *here), ("(word 598)", true), "Shout, for the box looked at");
         p.add_chat("Bob: hi".into(), [1.0; 4]);
         assert!(!p.chat_pending.last().unwrap().5, "the control: a line by its kind");
@@ -20347,7 +21953,7 @@ mod commands {
         assert_eq!(p.chat.len(), before, "asked: nothing said until the answer");
         p.event_no += 1;
         p.inspect_gear(0x500, Some(("Bob".into(), vec![(2, 11, "Iron Helm".into()), (14, 12, "Rusty Sword".into())])));
-        let n = p.chat_pending.len();
+        let n = p.chat.len();
         let lines: Vec<_> = p.chat_pending[n - 3..].iter().map(|l| (l.0.clone(), l.3.clone())).collect();
         assert_eq!(lines[0], ("Bob's gear (click an item to see it):".to_string(), vec![]));
         assert_eq!(lines[1], ("  Iron Helm".to_string(), vec![net::itemlink::ChatLink { start: 2, len: 9, id: 11 }]));
@@ -20721,7 +22327,7 @@ pub fn hardcore_fall_lines(f: &net::hardcore::FallNotice) -> Vec<String> {
     match (f.killer.is_empty(), f.place.is_empty()) {
         (false, false) => out.push(format!("Slain by {} in {}.", f.killer, f.place)),
         (false, true) => out.push(format!("Slain by {}.", f.killer)),
-        (true, false) => out.push(format!("In {}.", f.place)),
+        (true, false) => out.push(lang::fill("In {}.", &[&f.place])),
         (true, true) => {}
     }
     out.push("This Hardcore character's journey is over.".to_string());
@@ -20759,6 +22365,165 @@ mod stacked_pad_tests {
         assert!(super::stacked_for(true, false), "a pad or a key since: stacked");
         assert!(!super::stacked_for(true, true), "a finger: the carousel");
         assert!(!super::stacked_for(false, false), "the control: the row off");
+    }
+}
+
+#[cfg(test)]
+mod tempest_tests {
+    use super::*;
+    use crate::tempest::tests::{Options, known, world};
+    use crate::weather::Weather;
+    use render::tempest::{LIQUID, Storm};
+
+    fn storm(wx: &Weather) -> Storm {
+        wx.tempest.storm(&render::View::daylight(glam::Mat4::IDENTITY)).unwrap_or_default()
+    }
+
+    /// `/weatherpreview` started, changed and ended, over a server's light
+    /// rain and over its blown sand: each kind alone while it is up, and once
+    /// it is off the server's own storm as it was before, with nothing of a
+    /// preview's left. The control: each preview is seen.
+    #[test]
+    fn a_weather_preview_leaves_nothing_stuck() {
+        let _o = Options::set(1, 100);
+        for sandy in [false, true] {
+            let mut land = world(Some(40.0));
+            let mut wx = Weather::new(&mut Library::new(), 0);
+            // no sky off a disc: the atmosphere's weather runs without it
+            wx.atm.initialised = true;
+            let mut p = super::commands::play();
+            p.regional.set_world(p.world_id());
+            if sandy {
+                let phase = |at_ms| net::weather::Phase { at_ms, kind: net::weather::SAND, strength: 255 };
+                let timeline = net::weather::Timeline { squares: !0, revision: 1, seed: 7, wind: [3.0, 0.0], phases: vec![phase(-1000), phase(i32::MAX)] };
+                p.regional.take(vec![net::weather::Zone { world: p.world_id() as u8, col: 12, row: 7, timelines: vec![timeline] }], 0);
+            } else {
+                p.retail_weather = 1;
+                p.weather.push(Atmos::Weather(1, true));
+            }
+            let at = Vect3::of(25_000.0, 58.0, 15_000.0);
+            let eye = vi::camera::Eye { position: Vect3::of(25_000.0, 60.0, 15_000.0), direction: Vect3::of(0.0, 0.0, 1.0) };
+            let mut now = 0;
+            let mut run = |p: &mut Play, wx: &mut Weather, secs: i64| {
+                for _ in 0..secs * 10 {
+                    now += 100;
+                    wx.take(&mut p.weather, &land, &eye, false);
+                    wx.set_regional(Some(p.weather_sample(at.x.0, at.z.0)), now);
+                    wx.frame(&mut land, None, &eye, &at, now, 12.0);
+                }
+                let s = storm(wx);
+                [s.rain, s.snow, s.sand, s.whiteout, s.wet, s.pools, s.snow_lying, s.sand_lying, s.mist, s.clouds, s.rainbow]
+            };
+            let close = |a: &[f32], b: &[f32]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.01);
+            let before = run(&mut p, &mut wx, 150);
+            assert!(close(&before[..4], &if sandy { [0.0, 0.0, 1.0, 0.0] } else { [0.15, 0.0, 0.0, 0.0] }), "the server's: {before:?}");
+            for (arg, falls) in [("snow", [0.0, 1.0, 0.0, 0.0]), ("rain", [1.0, 0.0, 0.0, 0.0]), ("sand", [0.0, 0.0, 1.0, 0.0]), ("whiteout", [0.0, 0.0, 0.0, 1.0]), ("snow light", [0.0, 0.15, 0.0, 0.0])] {
+                p.weather_preview_command(arg);
+                let s = run(&mut p, &mut wx, 150);
+                // a sand preview leaves the game's own rain, the server's byte
+                let falls = if arg == "sand" && !sandy { [0.15, 0.0, 1.0, 0.0] } else { falls };
+                assert!(close(&s[..4], &falls), "{arg}: {s:?}");
+            }
+            p.weather_preview_command("off");
+            assert!(p.regional.preview.is_none());
+            let after = run(&mut p, &mut wx, 150);
+            assert!(close(&after, &before), "the server's again: {before:?} {after:?}");
+            // and off a moment after it began, the change still under way
+            p.weather_preview_command("snow");
+            run(&mut p, &mut wx, 1);
+            p.weather_preview_command("off");
+            let after = run(&mut p, &mut wx, 150);
+            assert!(close(&after, &before), "off at once: {before:?} {after:?}");
+        }
+    }
+
+    /// `/weatherpreview` as it is typed: longer than the ten characters a
+    /// command's word has here, it was cut to them, met no command of the
+    /// client's and went to the server, which answered "Unrecognized command",
+    /// from the day it came. The control: the ten characters are none.
+    #[test]
+    fn a_weather_preview_is_typed() {
+        let mut p = super::commands::play();
+        // in the world: before it no line goes (`chat_line_linked`)
+        assert!(p.session.self_id.is_some());
+        let said = |p: &Play, words: &str| p.chat.iter().any(|(l, _)| l.contains(words));
+        p.chat_line("/weatherpreview sand light");
+        let up = p.regional.preview.expect("a preview is up");
+        assert_eq!((up.kind, up.strength), (net::weather::SAND, 0.15));
+        p.chat_line("/WeatherPreview");
+        assert!(said(&p, "Usage: /weatherpreview") && p.regional.preview.is_some(), "no word: how it goes, and nothing changes");
+        p.chat_line("/weatherpreview off");
+        assert!(p.regional.preview.is_none());
+        p.chat_line("/weatherpr sand");
+        assert!(p.regional.preview.is_none());
+    }
+
+    /// Every loading screen holds the storm: the login's, a port's in the
+    /// same world, a respawn's and another world's, by `Play::loading` as the
+    /// window's frame hands it over; then the map is the ground's and the
+    /// puddles are there. Needs the disc.
+    #[test]
+    fn the_storm_waits_for_every_loading_screen() {
+        let _o = Options::set(1, 100);
+        let (x, z) = (25275.0f32, 15766.0f32);
+        let there = || crate::walker::tests::tunaria_round(x, z);
+        let Some(scene) = there() else { return };
+        // the window's frame hands it over, before the weather's own
+        let source = include_str!("viewer.rs");
+        let handed = source.find("wx.tempest.loading = play.as_ref().is_some_and(|p| p.loading());").expect("handed over");
+        assert!(source[handed..].find("wx.frame(").is_some_and(|n| n < 200), "just before the frame");
+        assert_eq!(source.matches("wx.frame(").count(), 1, "the window's one frame");
+        let mut walker = Walker::arrive(scene, Spawn::ground(x, z, 0.0));
+        let mut wx = Weather::new(&mut Library::new(), 0);
+        let mut p = super::commands::play();
+        p.player.world = 0;
+        let mut now = 0;
+        let mut frames = |p: &mut Play, walker: &mut Walker, wx: &mut Weather, n: usize| {
+            for _ in 0..n {
+                now += 33;
+                let pending = p.world_pending();
+                wx.take(&mut p.weather, &walker.scene, &walker.eye, pending);
+                wx.set_regional(Some(crate::weather_zones::Sample { rain: 1.0, wind: [4.0, 1.0], ..Default::default() }), now);
+                wx.tempest.loading = p.loading();
+                let at = walker.cam.walk.phys.position;
+                wx.frame(&mut walker.scene, None, &walker.eye, &at, now, 12.0);
+            }
+            (known(&wx.tempest), storm(wx).pools)
+        };
+        let ago = |p: &Play| p.session.now() as i64 - crate::loading::FAR_HOLD_MS;
+        for what in ["the login", "a port", "a respawn", "the server's move", "another world"] {
+            let pos = [x, 60.0, z];
+            match what {
+                "a port" => {
+                    p.teleport(&mut walker, 0, pos, [0.0; 3], ago(&p));
+                }
+                "a respawn" => {
+                    p.teleport_as(&mut walker, 0, pos, [0.0; 3], ago(&p), Placing::Respawn);
+                }
+                "the server's move" => p.msg_00b2(&mut walker, 0, pos, [0.0; 3], 7, ago(&p)),
+                "another world" => {
+                    p.teleport(&mut walker, 2, pos, [0.0; 3], ago(&p));
+                    assert!(p.world_pending());
+                    assert_eq!(frames(&mut p, &mut walker, &mut wx, 5), (0, 0.0), "while its file is read");
+                    let (_, spawn) = p.take_world_change().unwrap();
+                    // Tunaria stands in for it
+                    walker = Walker::arrive(there().unwrap(), spawn);
+                    p.world_entered(&mut walker);
+                }
+                _ => {}
+            }
+            assert!(p.loading(), "{what}: the screen is up");
+            assert_eq!(frames(&mut p, &mut walker, &mut wx, 30), (0, 0.0), "{what}: nothing under it");
+            p.loading_step(&mut walker, true);
+            assert!(!p.loading());
+            let (cells, pools) = frames(&mut p, &mut walker, &mut wx, 1);
+            assert_eq!(cells, 300, "{what}: the first cells");
+            assert!((pools - 0.8).abs() < 0.01, "{what}: the puddles there at once: {pools}");
+            frames(&mut p, &mut walker, &mut wx, 200);
+            let map = wx.tempest.shelter.take_new(true).unwrap();
+            let ground = map.iter().filter(|&&h| h > 0.0 && (h < 300.0 || h > LIQUID)).count();
+            assert_eq!(ground, map.len(), "{what}: every cell something of the world's");
+        }
     }
 }
 

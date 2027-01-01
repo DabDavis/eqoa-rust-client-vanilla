@@ -136,7 +136,7 @@ pub struct Location {
 }
 
 /// `sClassIcons`: a class's icon in the stats column.
-const CLASS_ICONS: [(i32, i32); 15] = [(0, 23), (1, 19), (2, 18), (3, 21), (4, 16), (5, 11), (6, 20), (7, 13), (8, 22), (9, 12), (10, 15), (11, 17), (12, 14), (13, 24), (14, 251)];
+pub(crate) const CLASS_ICONS: [(i32, i32); 15] = [(0, 23), (1, 19), (2, 18), (3, 21), (4, 16), (5, 11), (6, 20), (7, 13), (8, 22), (9, 12), (10, 15), (11, 17), (12, 14), (13, 24), (14, 251)];
 
 /// `VIWndMainMenu`.
 pub struct MainMenu {
@@ -343,6 +343,31 @@ impl MainMenu {
         if let Some(s) = self.sub.as_mut() {
             s.refit(menus);
         }
+    }
+
+    /// The entry selected in each open menu, this one's first, for `refit_to`.
+    pub fn held(&self, menus: &Menus) -> Vec<Option<EntryKey>> {
+        let mut out = vec![menus.list.get(self.menu).and_then(|m| m.entries.get(self.sel as usize)).map(entry_key)];
+        if let Some(s) = self.sub.as_ref() {
+            out.extend(s.held(menus));
+        }
+        out
+    }
+
+    /// `refit` after entries came or went above a selection: each open menu's
+    /// selection stays on the entry it was on (`held`, taken before), so a
+    /// press never uses the one that took its bar.
+    pub fn refit_to(&mut self, menus: &Menus, held: &[Option<EntryKey>]) {
+        let mut m = Some(&mut *self);
+        for h in held {
+            let Some(x) = m else { break };
+            let entries = menus.list.get(x.menu).map_or(&[][..], |l| &l.entries[..]);
+            if let Some(k) = h.and_then(|h| entries.iter().position(|e| entry_key(e) == h)) {
+                x.sel = k as i32;
+            }
+            m = x.sub.as_deref_mut();
+        }
+        self.refit(menus);
     }
 
     /// `Scroll`: the selection moved by `d`, wrapping, seven bars shown.
@@ -656,6 +681,9 @@ const DIM_LIT: [f32; 4] = [75.0 / 255.0, 95.0 / 255.0, 108.0 / 255.0, 1.0];
 /// sends gets that room and no more, where drawn whole it could run off the
 /// bar and out of the picture.
 pub fn fit_label(vui: &Vui, r: &dyn Raster, text: &[u16], tail: &[u16], w: i32) -> Vec<u16> {
+    let t = lang::tr(text);
+    let text = t.as_deref().unwrap_or(text);
+    let _keep = lang::keep();
     let whole = [text, tail].concat();
     if vui.string_width(r, &whole) <= w {
         return whole;
@@ -966,10 +994,17 @@ const RAID_MSGS: u32 = 0x7E48_0000;
 const GROUP_LEAVE: i32 = 87;
 
 /// Whether `e` is an entry the client puts in one of the game's menus itself
-/// (Community > Group > Raid, `set_raid`; Dismiss Mercenary, `set_merc`): a rebuild of that menu
+/// (Community > Group > Loot Rules and Raid, `set_raid`; Dismiss Mercenary, `set_merc`): a rebuild of that menu
 /// (`liveplay::group_menu`) keeps it where it is.
 pub fn own_entry(e: &crate::client_image::MenuEntry) -> bool {
-    (e.msg == 0 && e.id == RAID_ENTRY) || e.msg == crate::play::MSG_DISMISS_MERC
+    (e.msg == 0 && matches!(e.id, RAID_ENTRY | RAID_LOOT_ENTRY)) || e.msg == crate::play::MSG_DISMISS_MERC
+}
+
+/// What tells one entry of a menu from another: its word, message, id and sub-menu.
+pub type EntryKey = (i32, u32, i32, Option<usize>);
+
+fn entry_key(e: &crate::client_image::MenuEntry) -> EntryKey {
+    (e.word, e.msg, e.id, e.sub)
 }
 
 /// The Recipe Book's title (`VIMenuDef` 0x00CCED90's word: "Recipe Book").
@@ -998,6 +1033,22 @@ fn recipe_book_tailoring(menus: &mut Menus) {
     }
 }
 
+/// Community > Chat Modes (word 530) with LFG last (`chat::MSG_LFG`), the
+/// client's own entry, its words set at run time: the game has none. A menu
+/// both Community menus open is given it once.
+fn chat_modes_lfg(menus: &mut Menus) {
+    use crate::client_image::{Label, MenuEntry};
+    let msg = crate::chat::MSG_LFG;
+    menus.labels.insert((msg, 0), Label { text: vi::ui::wide("LFG"), ..Default::default() });
+    let modes: Vec<usize> = menus.list.iter().flat_map(|m| &m.entries).filter(|e| e.word == 530).filter_map(|e| e.sub).collect();
+    for k in modes {
+        let entries = &mut menus.list[k].entries;
+        if entries.iter().all(|e| e.msg != msg) {
+            entries.push(MenuEntry { msg, id: 0, ..Default::default() });
+        }
+    }
+}
+
 impl StartData {
     pub fn from_image(img: &crate::client_image::ClientImage) -> Self {
         let mut menus = Menus::default();
@@ -1017,6 +1068,7 @@ impl StartData {
         let buddy_menu = menus.def(img, 0x00CD03B0);
         let ignore_menu = menus.def(img, 0x00CD0340);
         recipe_book_tailoring(&mut menus);
+        chat_modes_lfg(&mut menus);
         StartData { menus, tables, tables_test, bounds, world_words, item_counts, attack_words, slot_words, buddy_menu, ignore_menu, menu, duel_menu: None, raid_menu: None, raid_groups_menu: None }
     }
 
@@ -1072,6 +1124,43 @@ impl StartData {
         }
     }
 
+    /// Community > Guild > Find a Guild (`guildfinder`), the client's own entry,
+    /// put last in every Guild menu (title word 512) or taken out. Its words are
+    /// set at run time (`Menus::labels`): the game has none. The client shows it
+    /// while the server offers the list (`guildfinderplay`).
+    pub fn set_guild_list(&mut self, on: bool) {
+        use crate::client_image::{Label, MenuEntry};
+        let msg = crate::guildfinder::MSG_GUILD_LIST;
+        self.menus.labels.insert((msg, 0), Label { text: vi::ui::wide(crate::guildfinder::TITLE), ..Default::default() });
+        for m in self.menus.list.iter_mut().filter(|m| m.x04 == 512) {
+            let at = m.entries.iter().position(|e| e.msg == msg);
+            match (on, at) {
+                (true, None) => m.entries.push(MenuEntry { msg, id: 0, ..Default::default() }),
+                (false, Some(k)) => {
+                    m.entries.remove(k);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Community > Group Finder (`groupfinder`), the client's own entry, put under
+    /// Group in every Community menu (title word 420) or taken out. Its words are set
+    /// at run time (`Menus::labels`): the game has none. The client shows it while the
+    /// server offers the finder (`groupfinderplay`).
+    pub fn set_group_finder(&mut self, on: bool) {
+        use crate::client_image::{Label, MenuEntry};
+        let msg = crate::groupfinder::MSG_GROUP_FINDER;
+        self.menus.labels.insert((msg, 0), Label { text: vi::ui::wide(crate::groupfinder::TITLE), ..Default::default() });
+        for m in self.menus.list.iter_mut().filter(|m| m.x04 == 420) {
+            m.entries.retain(|e| e.msg != msg);
+            if on {
+                let at = m.entries.iter().position(|e| e.word == 107).map_or(m.entries.len(), |k| k + 1);
+                m.entries.insert(at, MenuEntry { msg, id: 0, ..Default::default() });
+            }
+        }
+    }
+
     /// Character > Bestiary (`bestiary`), the client's own entry, put last in every
     /// Character menu (title word 415), after Combat Record when it is there, or taken
     /// out. Its words are set at run time (`Menus::labels`): the game has none. The
@@ -1102,7 +1191,10 @@ impl StartData {
     /// (`MainMenu` draws seven): put last, it was the ninth of the disc's Group and
     /// the twelfth of the live client's, below them, and the live client's rebuild
     /// (`liveplay::group_menu`, which keeps it now: `own_entry`) cut it out
-    /// (petition 1460).
+    /// (petition 1460). One who may set the loot rules (`rows` has Loot Rules) has
+    /// them in the Group menu itself too, just over Raid (the server owner,
+    /// 2026-12-28: "Add the loot controls for this from the raid menu, to the
+    /// group window as well"): the same menu, Raid then a bar further down.
     pub fn set_raid(&mut self, rows: Option<(&[LabelRow], &[LabelRow])>) {
         self.set_raid_groups(rows.map(|(main, loot)| (main, loot, &[][..])));
     }
@@ -1120,7 +1212,7 @@ impl StartData {
         let groups = |menus: &Menus| (0..menus.list.len()).filter(|&k| menus.list[k].x04 == 107).collect::<Vec<_>>();
         let Some((main, loot_rows, group_rows)) = rows else {
             for g in groups(&self.menus) {
-                self.menus.list[g].entries.retain(|e| e.sub != Some(raid));
+                self.menus.list[g].entries.retain(|e| e.sub != Some(raid) && e.sub != Some(loot));
             }
             return;
         };
@@ -1147,9 +1239,13 @@ impl StartData {
         self.menus.labels.extend(labels);
         for g in groups(&self.menus) {
             let entries = &mut self.menus.list[g].entries;
+            entries.retain(|e| e.sub != Some(loot));
             if !entries.iter().any(|e| e.sub == Some(raid)) {
                 let at = entries.iter().position(|e| e.word == GROUP_LEAVE).map_or(entries.len().min(6), |k| k + 1);
                 entries.insert(at, MenuEntry { sub: Some(raid), msg: 0, id: RAID_ENTRY, ..Default::default() });
+            }
+            if let Some(at) = entries.iter().position(|e| e.sub == Some(raid)).filter(|_| main.iter().any(|r| r.msg == 0)) {
+                entries.insert(at, MenuEntry { sub: Some(loot), msg: 0, id: RAID_LOOT_ENTRY, ..Default::default() });
             }
         }
     }
@@ -1482,6 +1578,26 @@ pub(crate) mod tests {
         m.x48.then_some(m.menu)
     }
 
+    /// Entry `k` of the innermost open menu selected.
+    pub(crate) fn select_entry(d: &mut StartData, k: i32) {
+        let mut m = &mut d.menu.main;
+        while m.sub.as_ref().is_some_and(|s| s.visible && s.focused()) {
+            m = m.sub.as_mut().unwrap();
+        }
+        (m.sel, m.top) = (k, (k - 6).max(0));
+    }
+
+    /// Select pressed on the open menus: the menu then up.
+    pub(crate) fn press_select(d: &mut StartData) -> Option<usize> {
+        let (vui, loc) = (numbered_vui(), nowhere());
+        d.menu.key(&vui, &Texts::default(), &d.menus, 13, true, 0, &loc, &mut Vec::new());
+        let mut m = &d.menu.main;
+        while let Some(s) = m.sub.as_ref().filter(|s| s.visible && s.focused()) {
+            m = s;
+        }
+        m.x48.then_some(m.menu)
+    }
+
     /// The Raid menu (`set_raid`), once made.
     pub(crate) fn raid_menu_of(d: &StartData) -> Option<usize> {
         d.raid_menu.map(|(raid, _)| raid)
@@ -1653,6 +1769,67 @@ pub(crate) mod tests {
         }
     }
 
+    /// Community > Group Finder: under Group in every Community menu, once however
+    /// often it is set, and gone when taken out.
+    #[test]
+    fn the_group_finder_entry_goes_under_group() {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../run/client.bin");
+        let Some(img) = std::fs::read(&path).ok().and_then(crate::client_image::ClientImage::from_bytes) else {
+            eprintln!("SKIP: no run/client.bin");
+            return;
+        };
+        let mut d = StartData::from_image(&img);
+        let community = |d: &StartData| -> Vec<Vec<(i32, u32)>> {
+            d.menus.list.iter().filter(|m| m.x04 == 420).map(|m| m.entries.iter().map(|e| (e.word, e.msg)).collect()).collect()
+        };
+        let disc = community(&d);
+        assert!(!disc.is_empty() && disc.iter().all(|m| m.iter().any(|e| e.0 == 107)), "the control: the disc's: {disc:?}");
+        d.set_group_finder(true);
+        d.set_group_finder(true);
+        for (m, before) in community(&d).iter().zip(&disc) {
+            let at = m.iter().position(|e| e.1 == crate::groupfinder::MSG_GROUP_FINDER).expect("put in");
+            assert_eq!((m.len(), m[at - 1].0), (before.len() + 1, 107));
+        }
+        d.set_group_finder(false);
+        assert_eq!(community(&d), disc, "taken out");
+    }
+
+    /// Community > Guild gains Find a Guild at its end while `set_guild_list` is
+    /// on, reached from the root's Community; taken out again. Needs
+    /// `run/client.bin` (SKIPs without).
+    #[test]
+    fn the_guild_list_entry_goes_in_guild() {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../run/client.bin");
+        let Some(img) = std::fs::read(&path).ok().and_then(crate::client_image::ClientImage::from_bytes) else {
+            eprintln!("SKIP: no run/client.bin");
+            return;
+        };
+        let mut d = StartData::from_image(&img);
+        let guild = |d: &StartData| -> Vec<Vec<(i32, u32)>> {
+            d.menus.list.iter().filter(|m| m.x04 == 512).map(|m| m.entries.iter().map(|e| (e.word, e.msg)).collect()).collect()
+        };
+        let disc = guild(&d);
+        assert!(!disc.is_empty() && disc.iter().all(|m| !m.is_empty()), "the control: the disc's Guild menu: {disc:?}");
+        d.set_guild_list(true);
+        d.set_guild_list(true);
+        let msg = crate::guildfinder::MSG_GUILD_LIST;
+        for (m, before) in guild(&d).iter().zip(&disc) {
+            assert_eq!(m.len(), before.len() + 1, "once");
+            assert_eq!(m[..before.len()], before[..]);
+            assert_eq!(*m.last().unwrap(), (-1, msg), "last");
+        }
+        assert_eq!(d.menus.labels.get(&(msg, 0)).map(|l| String::from_utf16_lossy(&l.text)), Some("Find a Guild".into()));
+        for (bank, x) in [(false, 0), (false, 2), (true, 0), (true, 2)] {
+            d.pick(bank, x);
+            let root = &d.menus.list[d.menu.main.menu];
+            let community = root.entries.iter().find(|e| e.word == 420).and_then(|e| e.sub).expect("Community in the root");
+            let guild = d.menus.list[community].entries.iter().find(|e| e.sub.is_some_and(|s| d.menus.list[s].x04 == 512)).and_then(|e| e.sub).expect("Guild in Community");
+            assert_eq!(d.menus.list[guild].entries.last().map(|e| e.msg), Some(msg), "reached from table {bank} {x}");
+        }
+        d.set_guild_list(false);
+        assert_eq!(guild(&d), disc, "taken out");
+    }
+
     /// Character > Combat Record: put last in the Character menu on every table
     /// (on the disc Summary and Tradeskills, Class Mastery and Factions with the
     /// expansion's, the control), with
@@ -1723,7 +1900,8 @@ pub(crate) mod tests {
 
     /// Community > Group > Raid: put after Leave in the Group menu (title word
     /// 107) on every table, the seventh bar (`liveplay`'s
-    /// `group_shows_raid_on_its_seventh_bar` draws it), once however often it
+    /// `group_shows_raid_on_its_seventh_bar` draws it), a leader's Loot Rules
+    /// just over it (the same menu as Raid's own), once however often it
     /// is set, its entries and Loot Rules as given with their words set at run
     /// time, changed in place, and taken out again (the control: the disc's
     /// Group menu). Needs `run/client.bin` (SKIPs without).
@@ -1747,9 +1925,10 @@ pub(crate) mod tests {
         d.set_raid(Some((&main, &loot)));
         d.set_raid(Some((&main, &loot)));
         let g = group(&d);
-        assert_eq!(g[0].len(), disc[0].len() + 1, "once");
-        assert_eq!(g[0][6], (-1, 0, RAID_ENTRY), "after Leave, a sub-menu");
-        assert_eq!([&g[0][..6], &g[0][7..]].concat(), disc[0], "the disc's round it in their order");
+        assert_eq!(g[0].len(), disc[0].len() + 2, "once");
+        assert_eq!(g[0][6], (-1, 0, RAID_LOOT_ENTRY), "after Leave, the leader's Loot Rules");
+        assert_eq!(g[0][7], (-1, 0, RAID_ENTRY), "then Raid, a sub-menu");
+        assert_eq!([&g[0][..6], &g[0][8..]].concat(), disc[0], "the disc's round them in their order");
         let text = |d: &StartData, k: (u32, i32)| d.menus.labels.get(&k).map(|l| (String::from_utf16_lossy(&l.text), String::from_utf16_lossy(&l.tail), l.dim));
         assert_eq!(text(&d, (0, RAID_ENTRY)), Some(("Raid".into(), String::new(), false)));
         let (raid, lr) = d.raid_menu.unwrap();
@@ -1761,12 +1940,16 @@ pub(crate) mod tests {
             let root = &d.menus.list[d.menu.main.menu];
             let community = root.entries.iter().find(|e| e.word == 420).and_then(|e| e.sub).expect("Community in the root");
             let grp = d.menus.list[community].entries.iter().find(|e| e.word == 107).and_then(|e| e.sub).expect("Group in Community");
-            assert_eq!(d.menus.list[grp].entries.get(6).map(|e| e.sub), Some(Some(raid)), "reached from table {bank} {x}");
+            assert_eq!(d.menus.list[grp].entries.get(6).map(|e| e.sub), Some(Some(lr)), "the same rules, reached from table {bank} {x}");
+            assert_eq!(d.menus.list[grp].entries.get(7).map(|e| e.sub), Some(Some(raid)), "reached from table {bank} {x}");
         }
         // a member's rows: the menu's changed in place, the old labels gone
         d.set_raid(Some((&[row(0x7E48_0200, "Leave Raid")], &[])));
         assert_eq!(d.menus.list[raid].entries.len(), 1);
         assert_eq!(text(&d, (0x7E48_0101, 0)), None, "the leader's rows' words gone");
+        assert_eq!(group(&d)[0].len(), disc[0].len() + 1, "and its Loot Rules");
+        assert_eq!(group(&d)[0][6], (-1, 0, RAID_ENTRY), "Raid the seventh bar again");
+        d.set_raid(Some((&main, &loot)));
         d.set_raid(None);
         assert_eq!(group(&d), disc, "taken out");
     }

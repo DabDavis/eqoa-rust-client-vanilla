@@ -51,6 +51,8 @@ pub fn channel(kind: crate::chat::Kind) -> Ink {
         Kind::Guild => Ink::Guild, Kind::Shouts => Ink::Shout, Kind::Combat => Ink::Combat,
         Kind::Loot => Ink::Loot, Kind::Rolls => Ink::Roll, Kind::Experience => Ink::Xp,
         Kind::System => Ink::System, Kind::Raid => Ink::Raid,
+        // heard as a shout is, and set with it
+        Kind::Lfg => Ink::Shout,
     }
 }
 
@@ -199,7 +201,7 @@ impl Vision {
     }
 
     pub fn target(&self, index: Option<u8>, name: &str) -> Option<String> {
-        self.con_label(index).map(|label| format!("[{label}] {name}"))
+        self.con_label(index).map(|label| format!("[{}] {name}", lang::text(label)))
     }
 
     pub fn combat(&self, amount: i32, incoming: bool) -> Option<[f32; 4]> {

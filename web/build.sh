@@ -32,7 +32,9 @@ if [ -n "$OPT" ]; then
     "$OPT" -O2 --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals \
         --enable-reference-types --enable-multivalue --enable-simd "$STAGE/eqoa_bg.wasm" -o "$STAGE/eqoa_bg.wasm"
 fi
-cp web/main.js web/notices.js web/unpack.js web/worlds.js web/sound.js web/tick.js web/fxview.js web/discstore.js web/spellfx.js web/gpuguard.js "$STAGE/"
+cp web/main.js web/notices.js web/unpack.js web/worlds.js web/sound.js web/tick.js web/fxview.js web/discstore.js web/spellfx.js web/gpuguard.js web/langpick.js "$STAGE/"
+# the page's texts in other languages (index.html, eqoaLang), each fetched only by a page in it
+cp web/page-*.json "$STAGE/"
 # the pages' icon: the program's own drawn disc (crates/eqoa/src/icon_art.rs)
 cp web/disc.svg "$STAGE/"
 # the page as an installed app (main.js "installing"): its manifest, whose start_url and
@@ -53,13 +55,16 @@ BUILD="$( { (cd "$STAGE" && sha256sum -- *); sha256sum < web/index.html; sha256s
 printf '{"build":"%s","commit":"%s"}\n' "$BUILD" "$COMMIT" > "$STAGE/build.json"
 mkdir -p web/dist/v
 mv "$STAGE" "web/dist/v/$BUILD"
-sed -e "s|src=\"\./main\.js\"|src=\"./v/$BUILD/main.js\"|" -e "s|src=\"\./notices\.js\"|src=\"./v/$BUILD/notices.js\"|" -e "s|href=\"\./disc\.svg\"|href=\"./v/$BUILD/disc.svg\"|" \
+# (its languages: those with a file)
+LANGS="$(cd web && ls page-*.json | sed -e 's/^page-//' -e 's/\.json$//' | tr '\n' ' ' | sed 's/ $//')"
+sed -e "s|const HERE = '[^']*'|const HERE = '$LANGS'|" -e "s|src=\"\./main\.js\"|src=\"./v/$BUILD/main.js\"|" -e "s|src=\"\./notices\.js\"|src=\"./v/$BUILD/notices.js\"|" -e "s|href=\"\./disc\.svg\"|href=\"./v/$BUILD/disc.svg\"|" \
     -e "s|href=\"\./manifest\.json\"|href=\"./v/$BUILD/manifest.json\"|" -e "s|href=\"\./apple-touch-icon\.png\"|href=\"./v/$BUILD/apple-touch-icon.png\"|" web/index.html > web/dist/index.html
 # the GM panel's spell-visual preview (fxview.js, crates/eqoa/src/fxview.rs),
 # a page of its own beside the game's, on the same build
 sed -e "s|src=\"\./fxview\.js\"|src=\"./v/$BUILD/fxview.js\"|" -e "s|href=\"\./disc\.svg\"|href=\"./v/$BUILD/disc.svg\"|" web/fxview.html > web/dist/fxview.html
 # the community page that matches spells to their visuals, on the same build
 sed -e "s|src=\"\./spellfx\.js\"|src=\"./v/$BUILD/spellfx.js\"|" -e "s|href=\"\./disc\.svg\"|href=\"./v/$BUILD/disc.svg\"|" web/spellfx.html > web/dist/spellfx.html
+grep -q "const HERE = '$LANGS'" web/dist/index.html || { echo "web/index.html: its languages are not in const HERE" >&2; exit 1; }
 # a page that names no build would load files that are not there
 grep -q "src=\"./v/$BUILD/main.js\"" web/dist/index.html && grep -q "src=\"./v/$BUILD/notices.js\"" web/dist/index.html \
     || { echo "web/index.html: its scripts are not ./main.js and ./notices.js" >&2; exit 1; }

@@ -22,6 +22,13 @@
 //! 3x too; it is never put on by itself. (World Distance came after the
 //! values were reviewed; his "Yes, those values": Retail, Retail, 1.5x, 3x.)
 //!
+//! Original, last on the page (jibrish, 2026-12-29: 'add a new one "Original",
+//! keep low'), is the PS2 game's look: every addition off as in Low, but what
+//! the game itself drew kept as it drew it, its plants, ambient effects, rain
+//! and snow, and round shadows. It alone also turns off Advanced Weather and
+//! Footprints and puts Particle Style and Ground Fog Style on PS2 (`apply`).
+//! It is never put on by itself.
+//!
 //! A preset sets these rows only. What the screen or the player's taste
 //! decides is left as it is: Display, Frame Rate Limit, VSync, Brightness,
 //! Field of View, Fog, Particle Style and Ground Fog Style (a look, PS2 or
@@ -49,6 +56,7 @@ pub enum Preset {
     Medium,
     High,
     Ultra,
+    Original,
 }
 
 /// The rows a preset sets, as it sets them, in the Graphics pages' order.
@@ -193,8 +201,19 @@ const ULTRA: Look = Look {
     ..HIGH
 };
 
+/// The original game's look: Low's rows are the PS2's but for these four, which
+/// the game draws. Feet on Slopes stays off: the game stands a body on the one
+/// floor point under it.
+const ORIGINAL: Look = Look {
+    environment: crate::settings::SHARE_FULL,
+    weather: crate::settings::SHARE_FULL,
+    flora: crate::settings::SHARE_FULL,
+    shadows: true,
+    ..LOW
+};
+
 impl Preset {
-    pub const ALL: [Preset; 4] = [Preset::Low, Preset::Medium, Preset::High, Preset::Ultra];
+    pub const ALL: [Preset; 5] = [Preset::Low, Preset::Medium, Preset::High, Preset::Ultra, Preset::Original];
 
     /// Its name on its row and in the Graphics menu.
     pub fn name(self) -> &'static str {
@@ -203,6 +222,7 @@ impl Preset {
             Preset::Medium => "Medium",
             Preset::High => "High",
             Preset::Ultra => "Ultra",
+            Preset::Original => "Original",
         }
     }
 
@@ -213,6 +233,7 @@ impl Preset {
             Preset::Medium => "medium",
             Preset::High => "high",
             Preset::Ultra => "ultra",
+            Preset::Original => "original",
         }
     }
 
@@ -227,6 +248,7 @@ impl Preset {
             Preset::Medium => "Shadows, terrain and rain",
             Preset::High => "HDR, water and material detail",
             Preset::Ultra => "Grass and ray tracing too",
+            Preset::Original => "As it looked on the PS2",
         }
     }
 
@@ -236,12 +258,18 @@ impl Preset {
             Preset::Medium => MEDIUM,
             Preset::High => HIGH,
             Preset::Ultra => ULTRA,
+            Preset::Original => ORIGINAL,
         }
     }
 
     /// `c` with this preset's rows; every other row as `c` has it.
     pub fn apply(self, c: ClientOptions) -> ClientOptions {
         let l = self.look();
+        // the additions no other preset touches, off too in the game's own look
+        let c = match self {
+            Preset::Original => ClientOptions { advanced_weather: 0, footprints: false, ps2_fog: true, ps2_particles: true, ..c },
+            _ => c,
+        };
         ClientOptions {
             texture_filtering: l.texture_filtering,
             edge_smoothing: l.edge_smoothing,
@@ -465,7 +493,7 @@ mod tests {
     #[test]
     fn the_reviewed_values() {
         let d = ClientOptions::default();
-        let [low, medium, high, ultra] = Preset::ALL.map(|p| p.apply(d));
+        let [low, medium, high, ultra, _] = Preset::ALL.map(|p| p.apply(d));
         let row = |f: fn(&ClientOptions) -> String| [f(&low), f(&medium), f(&high), f(&ultra)];
         let s = |v: &[&str; 4]| v.map(str::to_string);
         assert_eq!(row(|c| c.texture_filtering.to_string()), s(&["1", "4", "8", "16"]), "Texture Filtering");
@@ -499,8 +527,32 @@ mod tests {
         assert_eq!(row(|c| c.feet_on_slopes.to_string()), s(&["false", "true", "true", "true"]), "Feet on Slopes");
     }
 
+    /// Original is the PS2 game's look, from whatever was on: its grass and
+    /// other plants, ambient effects, rain, snow and round shadows as the PS2
+    /// draws them, every addition off. Low stays everything off.
+    #[test]
+    fn original_is_the_ps2_games_look() {
+        let added = ClientOptions { advanced_weather: 2, footprints: true, ps2_fog: false, ps2_particles: false, ..Preset::Ultra.apply(ClientOptions::default()) };
+        assert_eq!(Preset::of(&added), Some(Preset::Ultra), "the control: those four are no other preset's rows");
+        // the defaults are the game's but for how many are drawn and the feet
+        let game = ClientOptions {
+            spell_effects: SPELL_FX_GAME,
+            entity_slots: ENTITY_SLOTS_GAME,
+            entity_view: ENTITY_VIEW_GAME,
+            feet_on_slopes: false,
+            ..ClientOptions::default()
+        };
+        assert_eq!(Preset::Original.apply(added), game);
+        assert_eq!((game.flora, game.environment, game.weather, game.shadows), (SHARE_FULL, SHARE_FULL, SHARE_FULL, true));
+        assert_eq!((game.foliage_density, game.foliage_distance), (1, vi::flora::DISTANCE_RETAIL));
+        assert_eq!(Preset::of(&ClientOptions { advanced_weather: 1, ..game }), None);
+        let low = ClientOptions { flora: 0, environment: 0, weather: 0, shadows: false, ..game };
+        assert_eq!((Preset::Low.apply(game), Preset::of(&low)), (low, Some(Preset::Low)), "Low: everything off");
+    }
+
     /// Each preset is itself and no other, and only its rows change: the
-    /// screen's and the taste's rows (Display's, Fog, the PS2 blends, the
+    /// screen's and the taste's rows (Display's, Fog, the PS2 blends but in
+    /// Original, the
     /// art, the text), the interface, the HUD's sizes and the sound stay as
     /// they were.
     #[test]
@@ -529,7 +581,7 @@ mod tests {
             assert_eq!((c.pc_mode, c.hud_scale, c.master_volume, c.fov, c.brightness, c.fog, c.vsync), (true, 85, 50, 70, 7, 3, false), "{p:?} touches no other row");
             assert_eq!(
                 (c.frame_rate, c.ps2_fog, c.ps2_particles, c.art, c.text, c.texture_packs, c.dark_places, c.personal_light),
-                (Some(FrameRate::Thirty), false, false, esf::Era::Y2002, render::ui::TextFilter::Smooth, true, 1, false),
+                (Some(FrameRate::Thirty), p == Preset::Original, p == Preset::Original, esf::Era::Y2002, render::ui::TextFilter::Smooth, true, 1, false),
                 "{p:?} touches no other row"
             );
             // a row of the preset's moved by hand is Custom (the control)
@@ -549,6 +601,7 @@ mod tests {
             (Preset::Medium, [true,  true,  false, false]),
             (Preset::High,   [true,  true,  true,  false]),
             (Preset::Ultra,  [true,  true,  true,  true]),
+            (Preset::Original, [false, false, false, false]),
         ] {
             let c = p.apply(d);
             assert_eq!([c.terrain_blending, c.wet_surfaces, c.material_detail, c.procedural_grass], expected, "{p:?}");

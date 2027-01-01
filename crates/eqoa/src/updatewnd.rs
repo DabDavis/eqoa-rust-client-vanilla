@@ -90,15 +90,34 @@ pub fn ui_text(s: &str) -> Vec<u16> {
     wide(&o)
 }
 
+/// A note's text, or a section's heading, in the player's language where it
+/// has an entry (`language::notes` says by what key), as the UI's.
+fn note(s: &str) -> Vec<u16> {
+    if !lang::on() {
+        return ui_text(s);
+    }
+    let t = crate::language::paragraph(s).or_else(|| s.split_once(" \u{b7} ").and_then(|(date, title)| Some(format!("{date} \u{b7} {}", crate::language::paragraph(title)?))));
+    ui_text(t.as_deref().unwrap_or(s))
+}
+
 /// `text` broken into lines no wider than `width` (at a space, else at a
 /// character), measured as the window measures (`TextWidth`, the inline
 /// glyphs counted).
 fn wrap(w: &Window, vui: &Vui, r: &dyn Raster, text: &[u16], width: i32) -> Vec<Vec<u16>> {
+    let t = lang::tr(text);
+    let text = t.as_deref().unwrap_or(text);
+    let _keep = lang::keep();
     let mut out = Vec::new();
     let mut cur: Vec<u16> = Vec::new();
-    for word in text.split(|&c| c == b' ' as u16).filter(|w| !w.is_empty()) {
+    // a word, and in a language without spaces the pieces it may be broken in
+    let words = text.split(|&c| c == b' ' as u16).filter(|w| !w.is_empty()).flat_map(|w| {
+        let pieces: Vec<Vec<u16>> = if lang::on() { crate::language::pieces(&String::from_utf16_lossy(w)).iter().map(|p| wide(p)).collect() } else { vec![w.to_vec()] };
+        pieces.into_iter().enumerate().map(|(k, p)| (k == 0, p))
+    });
+    for (spaced, word) in words {
+        let word = &word[..];
         let mut next = cur.clone();
-        if !next.is_empty() {
+        if !next.is_empty() && spaced {
             next.push(b' ' as u16);
         }
         next.extend_from_slice(word);
@@ -197,11 +216,11 @@ impl NotesWnd {
                     if k > 0 {
                         lines.push(Line { text: Vec::new(), title: false, x: 0 });
                     }
-                    for t in wrap(w, vui, r, &ui_text(title), width) {
+                    for t in wrap(w, vui, r, &note(title), width) {
                         lines.push(Line { text: t, title: true, x: 0 });
                     }
                     for b in bullets {
-                        for (n, t) in wrap(w, vui, r, &ui_text(b), width - indent).into_iter().enumerate() {
+                        for (n, t) in wrap(w, vui, r, &note(b), width - indent).into_iter().enumerate() {
                             if n == 0 {
                                 let mut first = dash.clone();
                                 first.extend(t);
@@ -312,7 +331,7 @@ impl NotesWnd {
         if let Some(lines) = &self.lines {
             for (row, line) in lines.iter().skip(first).take(LIST_ROWS as usize).enumerate() {
                 let c = if line.title { blue } else { black };
-                self.window.text_box(vui, r, &line.text, LIST_X + 4 + line.x, LIST_ROW + row as i32, LIST_W - 12 - line.x, 1, c, 0);
+                lang::plain(|| self.window.text_box(vui, r, &line.text, LIST_X + 4 + line.x, LIST_ROW + row as i32, LIST_W - 12 - line.x, 1, c, 0));
             }
         }
         let h = vui.font_height(r) - 4;
@@ -322,7 +341,7 @@ impl NotesWnd {
         self.list = [tl[0] + LIST_X - 4, ly - 3, tl[0] + LIST_X + LIST_W + 4, ly + LIST_ROWS * h + 1];
         // the line under it, centred
         for (k, line) in ask.iter().enumerate() {
-            self.window.text_box(vui, r, line, 20, ASK_ROW + k as i32, w - 40, 1, black, 8);
+            lang::plain(|| self.window.text_box(vui, r, line, 20, ASK_ROW + k as i32, w - 40, 1, black, 8));
         }
         // the choices, framed (`DrawFrame`'s rectangle theirs to press)
         let yes = if self.install { "Install now" } else { "Restart now" };

@@ -160,7 +160,7 @@ impl SkyGlow {
                 [l.band.max(0.0) * k * l.clear.clamp(0.0, 1.0), c.amount * k, c.from, c.to.max(c.from + 1e-3)]
             },
         };
-        queue.write_buffer(&self.buf, 0, bytemuck::bytes_of(&u));
+        crate::pieces::write(queue, &self.buf, 0, bytemuck::bytes_of(&u));
     }
 
     /// Both passes, over what the dome drew.

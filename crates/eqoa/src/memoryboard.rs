@@ -116,17 +116,17 @@ impl Board {
     /// (a column may be cut), who it is here and its main or alts, and how many
     /// claim it (empty when no one else does).
     fn details(&self, e: &Entry) -> [String; 3] {
-        let mut who = format!("{} of {}", e.name, e.server);
+        let mut who = lang::fill("{} of {}", &[&e.name, &e.server]);
         if !e.guild.is_empty() {
-            who += &format!(", guild {}", e.guild);
+            who += &lang::text(&format!(", guild {}", e.guild));
         }
-        let mut more = format!("Here: {}.", if e.here.is_empty() { "hidden" } else { &e.here });
+        let mut more = lang::text(&format!("Here: {}.", if e.here.is_empty() { "hidden" } else { &e.here })).into_owned();
         if let Some(main) = self.list.iter().find(|m| e.main != 0 && m.id == e.main) {
-            more += &format!(" An alt of {}.", main.name);
+            more += &lang::text(&format!(" An alt of {}.", main.name));
         }
         let alts: Vec<&str> = self.list.iter().filter(|a| a.main == e.id).map(|a| a.name.as_str()).collect();
         if !alts.is_empty() {
-            more += &format!(" Alts: {}.", alts.join(", "));
+            more += &lang::text(&format!(" Alts: {}.", alts.join(", ")));
         }
         let wary = if e.claims > 1 { format!("{} accounts claim this character, so be wary.", e.claims) } else { String::new() };
         [who, more, wary]
@@ -390,7 +390,7 @@ impl BoardWnd {
             }
             81 | 113 | key::SQUARE => {
                 cues.push(11);
-                let mut choices: Vec<(String, Choice)> = (0..3).map(|c| (format!("{}: {}", Column::ALL[c].title(), if self.look[c].is_empty() { "any" } else { &self.look[c] }), Choice::Look(c))).collect();
+                let mut choices: Vec<(String, Choice)> = (0..3).map(|c| (format!("{}: {}", lang::text(Column::ALL[c].title()), if self.look[c].is_empty() { lang::text("any") } else { self.look[c].as_str().into() }), Choice::Look(c))).collect();
                 choices.push(("Show everyone".to_string(), Choice::Everyone));
                 choices.push(("Read the board again".to_string(), Choice::Refresh));
                 self.choose(vui, r, "Look for", choices);
@@ -408,8 +408,8 @@ impl BoardWnd {
 
     /// The line under the rows: how many there are, and what is looked for.
     fn looking(&self, n: usize, all: usize) -> String {
-        let look: Vec<String> = self.look.iter().zip(Column::ALL).filter(|(s, _)| !s.is_empty()).map(|(s, c)| format!("{} {s}", c.title().to_lowercase())).collect();
-        if look.is_empty() { format!("{all} characters") } else { format!("{n} of {all}: {}", look.join(", ")) }
+        let look: Vec<String> = self.look.iter().zip(Column::ALL).filter(|(s, _)| !s.is_empty()).map(|(s, c)| format!("{} {s}", lang::text(c.title()).to_lowercase())).collect();
+        if look.is_empty() { if lang::on() { lang::fill("Characters: {}", &[&all.to_string()]) } else { format!("{all} characters") } } else { format!("{}: {}", lang::fill("{} of {}", &[&n.to_string(), &all.to_string()]), look.join(", ")) }
     }
 
     /// The window: the headings (the one sorted by in the selection's colour),
@@ -445,10 +445,12 @@ impl BoardWnd {
             let e = &board.list[self.view[i as usize]];
             let c = UI_COLORS[(i == self.sel) as usize];
             let name = if e.claims > 1 { format!("{} ({})", e.name, e.claims) } else { e.name.clone() };
-            self.window.text_box(vui, r, &wide(&name), x[0], row, x[1] - x[0] - 5, 1, if e.claims > 1 { WARY } else { c }, 2);
+            lang::plain(|| self.window.text_box(vui, r, &wide(&name), x[0], row, x[1] - x[0] - 5, 1, if e.claims > 1 { WARY } else { c }, 2));
             for (k, col) in Column::ALL.into_iter().enumerate().skip(1) {
                 let s = if col == Column::Here && e.here.is_empty() { "hidden" } else { col.of(e) };
                 let c = if col == Column::Here && e.here.is_empty() { UI_COLORS[2] } else { c };
+                // a guild, a server: names, but for the client's "hidden"
+                let _keep = (s != "hidden").then(lang::keep);
                 self.window.text_box(vui, r, &wide(s), x[k], row, x[k + 1] - x[k] - 5, 1, c, 2);
             }
             self.hits.push(rows_rect(&self.window, vui, r, x[0], row, x[4] - x[0], 1), i);

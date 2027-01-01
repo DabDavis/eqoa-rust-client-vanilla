@@ -147,6 +147,10 @@ pub struct Sound {
     /// the arena's music (`arenamusic`): its BGM path while the player stands
     /// past its intro in an arena whose track is in, set by `play` each frame
     pub arena: Option<String>,
+    /// the New Year's song (`newyear::music`): its BGM path while it plays,
+    /// set by `play` each frame; no battle music, so Battle Music None leaves
+    /// it on, and it out-ranks a fight's
+    pub party: Option<String>,
     /// the Music Player's track (`jukebox`): its BGM path while the player is
     /// on, set by `play` each frame; it out-ranks the arena's and the fight's
     pub jukebox: Option<String>,
@@ -368,6 +372,7 @@ impl Sound {
             battle_option: 9,
             preview: None,
             arena: None,
+            party: None,
             jukebox: None,
             arena_heard: false,
             weather: F::ZERO,
@@ -515,6 +520,9 @@ impl Sound {
         } else if let Some(path) = self.jukebox.as_ref() {
             // the Music Player's track, whatever Battle Music says (it is
             // the player's own choice); the next fight past it picks its own
+            self.battle.0 = 0;
+            self.dev.play_bgm(0, path);
+        } else if let Some(path) = self.party.as_ref().filter(|_| fighting.is_some()) {
             self.battle.0 = 0;
             self.dev.play_bgm(0, path);
         } else if let Some(path) = self.arena.as_ref().filter(|_| fighting.is_some() && self.battle_option != 0) {
@@ -1244,6 +1252,56 @@ mod tests {
         // the arena left, in a fight: the battle music as before
         s.battle_option = 3;
         s.arena = None;
+        run(&mut s, Some(true), 150);
+        assert_eq!(s.dev.bgm_playing(), "bgm\\battle03.bgm", "the battle music comes back");
+    }
+
+    /// The New Year's song (`EQOA_PARTY_TRACK`: its file) through the driver:
+    /// it plays in a fight and with Battle Music None, under Music Volume, and
+    /// gives the slot back. `EQOA_PARTY_PCM` keeps what was heard.
+    #[test]
+    fn the_new_years_song_plays_whatever_battle_music_says() {
+        let (Some(track), Some(path)) = (std::env::var_os("EQOA_PARTY_TRACK"), std::env::var_os("EQOA_ISO").map(std::path::PathBuf::from)) else {
+            eprintln!("SKIP: no EQOA_PARTY_TRACK and EQOA_ISO");
+            return;
+        };
+        let song = crate::arenamusic::load_for_test(crate::newyear::SONG, std::fs::read(track).unwrap()).expect("the known track loads");
+        let mut s = Sound::offline(&path).unwrap();
+        let run = |s: &mut Sound, fighting: Option<bool>, frames: usize| {
+            let mut pcm = Vec::new();
+            for _ in 0..frames {
+                s.battle_music(fighting);
+                s.frame_alone();
+                pcm.extend(s.audio.render(1600));
+            }
+            pcm
+        };
+        let loud = |pcm: &[i16]| pcm.iter().filter(|&&v| v.unsigned_abs() > 64).count();
+        s.battle_option = 3;
+        run(&mut s, Some(true), 60);
+        assert_eq!(s.dev.bgm_playing(), "bgm\\battle03.bgm");
+        // hushed for midnight, then the song at once
+        s.party = Some(crate::arenamusic::HUSH.into());
+        run(&mut s, Some(true), 60);
+        assert_eq!(s.dev.bgm_playing(), "", "the hush is silence");
+        s.battle_option = 0;
+        s.party = Some(song.clone());
+        run(&mut s, Some(false), 1);
+        assert_eq!(s.dev.bgm_playing(), song, "no fade to wait for");
+        let pcm = run(&mut s, Some(false), 300);
+        assert_eq!(s.dev.bgm_playing(), song);
+        assert!(loud(&pcm[pcm.len() / 2..]) > pcm.len() / 8);
+        if let Some(p) = std::env::var_os("EQOA_PARTY_PCM") {
+            std::fs::write(p, pcm.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>()).unwrap();
+        }
+        s.battle_option = 3;
+        run(&mut s, Some(true), 30);
+        assert_eq!(s.dev.bgm_playing(), song, "a fight keeps the song");
+        s.dev.set_sound_class_volume(1, 0.0);
+        let muted = run(&mut s, Some(false), 60);
+        assert_eq!(loud(&muted[muted.len() / 2..]), 0, "Music Volume 0 silences it");
+        s.dev.set_sound_class_volume(1, 1.0);
+        s.party = None;
         run(&mut s, Some(true), 150);
         assert_eq!(s.dev.bgm_playing(), "bgm\\battle03.bgm", "the battle music comes back");
     }

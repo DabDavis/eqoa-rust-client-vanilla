@@ -109,10 +109,69 @@ pub fn hat_ways(x: f32, y: f32) -> u16 {
     [(y < -0.5, bit::UP), (y > 0.5, bit::DOWN), (x < -0.5, bit::LEFT), (x > 0.5, bit::RIGHT)].iter().filter(|p| p.0).fold(0, |a, p| a | p.1)
 }
 
+/// The d-pad one axis at a time, for the HUD's quick menus in play (petition
+/// 7247: an Xbox pad's d-pad pressed off-centre gives a way across too, so
+/// the stacked bars walked as they switched). A way pressed while one across
+/// it is held, or with one at once (up and down's wins then), is not pressed
+/// until it is let go.
+#[derive(Debug, Default)]
+pub struct OneAxis {
+    /// the d-pad's ways as they were last frame
+    down: u16,
+    /// those of them held back
+    held_back: u16,
+}
+
+impl OneAxis {
+    /// One frame's buttons (the game's fields), `menus` while the d-pad goes
+    /// to the HUD's quick menus. A way held back stays so until it is let go.
+    pub fn frame(&mut self, buttons: u16, menus: bool) -> u16 {
+        const VERTICAL: u16 = bit::UP | bit::DOWN;
+        const HORIZONTAL: u16 = bit::LEFT | bit::RIGHT;
+        let ways = buttons & bit::DPAD;
+        let fresh = ways & !self.down;
+        self.down = ways;
+        self.held_back &= ways;
+        if menus {
+            let held = ways & !fresh & !self.held_back;
+            if fresh & HORIZONTAL != 0 && (held | fresh) & VERTICAL != 0 {
+                self.held_back |= fresh & HORIZONTAL;
+            } else if fresh & VERTICAL != 0 && held & HORIZONTAL != 0 {
+                self.held_back |= fresh & VERTICAL;
+            }
+        }
+        buttons & !self.held_back
+    }
+}
+
 /// A stick axis as a DualShock 2's byte: 0 left or up, 255 right or down,
 /// scaled by 1.33 and clamped (see the module's notes).
 pub fn stick_byte(v: f32) -> u8 {
     ((v * 1.33).clamp(-1.0, 1.0) * 127.5 + 127.5).round() as u8
+}
+
+/// Where `ScaleStick` lets a push to the side count on a DualShock 2, of the
+/// stick's travel (its bytes 88 and 167, 40 of 127.5 either way), and where the
+/// 1.33 brings that to.
+const SIDE_EDGE: f32 = 40.0 / 127.5;
+const SIDE_EDGE_SCALED: f32 = SIDE_EDGE / 1.33;
+
+/// The left stick's push to the side, its way straight ahead as wide as a
+/// DualShock 2's. The 1.33 (which a modern stick's diagonal needs) also brings
+/// the game's own dead zone in from 0.31 of the travel to 0.24, so a thumb
+/// pushing up ran straight only within 13 degrees of it where the PS2's pad
+/// allowed 18, and a thumb that leaned a little more bent the run to that side,
+/// the camera coming round after it and bending it further. Up to the PS2's
+/// edge the push reads as the game's rest; from there it catches up with the
+/// stick's own, the same at three quarters of the travel, where the 1.33 ends.
+pub fn sideways(v: f32) -> f32 {
+    const END: f32 = 1.0 / 1.33;
+    let a = v.abs();
+    if a >= END {
+        return v;
+    }
+    let to = if a <= SIDE_EDGE { a * (SIDE_EDGE_SCALED / SIDE_EDGE) } else { SIDE_EDGE_SCALED + (a - SIDE_EDGE) * (END - SIDE_EDGE_SCALED) / (END - SIDE_EDGE) };
+    to.copysign(v)
 }
 
 /// The host's dead zone on a gamepad's stick, radial, on the stick's own
@@ -202,13 +261,35 @@ impl RunHold {
 /// middle.
 const SETTLED: f32 = 0.25;
 
-/// [`STICK_DEAD_ZONE`], or the player's.
+/// Extended > Gameplay > Movement & Travel's Stick Dead Zone choices after
+/// Default, in percent of a stick's travel.
+pub const DEAD_ZONES: [u8; 12] = [5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60];
+
+/// The next choice `d` along from `now` (0 is Default), round.
+pub fn step_dead_zone(now: u8, d: i32) -> u8 {
+    let at = DEAD_ZONES.iter().position(|&p| p == now).map_or(0, |i| i + 1) as i32;
+    let n = DEAD_ZONES.len() as i32 + 1;
+    match (at + d.signum()).rem_euclid(n) {
+        0 => 0,
+        i => DEAD_ZONES[i as usize - 1],
+    }
+}
+
+/// The player's dead zone: `?deadzone=<0..0.9>` in a page, `EQOA_DEADZONE`
+/// natively, else the Stick Dead Zone row's, else [`STICK_DEAD_ZONE`].
 pub fn dead_zone() -> f32 {
-    #[cfg(target_arch = "wasm32")]
-    let v = crate::web::page_value("deadzone");
-    #[cfg(not(target_arch = "wasm32"))]
-    let v = std::env::var("EQOA_DEADZONE").ok();
-    v.and_then(|v| v.parse::<f32>().ok()).filter(|v| (0.0..=0.9).contains(v)).unwrap_or(STICK_DEAD_ZONE)
+    static ASKED: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
+    let asked = *ASKED.get_or_init(|| {
+        #[cfg(target_arch = "wasm32")]
+        let v = crate::web::page_value("deadzone");
+        #[cfg(not(target_arch = "wasm32"))]
+        let v = std::env::var("EQOA_DEADZONE").ok();
+        v.and_then(|v| v.parse::<f32>().ok()).filter(|v| (0.0..=0.9).contains(v))
+    });
+    asked.unwrap_or_else(|| match crate::settings::client().stick_dead_zone {
+        0 => STICK_DEAD_ZONE,
+        p => p as f32 / 100.0,
+    })
 }
 
 /// The buttons a controller pressed since a window last read it
@@ -293,7 +374,8 @@ impl Report {
         d[2] = !(self.buttons as u8);
         d[3] = !((self.buttons >> 8) as u8);
         for i in 0..4 {
-            d[4 + i] = stick_byte(self.sticks[i]);
+            // (the left stick's push to the side: `sideways`)
+            d[4 + i] = stick_byte(if i == 2 { sideways(self.sticks[i]) } else { self.sticks[i] });
         }
         d
     }
@@ -539,8 +621,10 @@ impl Script {
 }
 
 /// The scripts that press the game's keys in a run of the client's own.
-const SCRIPTS: [&str; 19] = [
+const SCRIPTS: [&str; 21] = [
     "EQOA_PAD",
+    "EQOA_VR_HANDS",
+    "EQOA_VOICE",
     "EQOA_KEYS",
     "EQOA_PLAY_KEYS",
     "EQOA_MOUSE",
@@ -667,7 +751,7 @@ pub fn trace() -> bool {
 
 /// A connected controller as a window reads it: its name among the client's
 /// windows (`multibox`: natively a Linux device node, `xinput<i>` for one of
-/// Windows' Xbox controllers, `hid-<ids>-<hash>` for one of its PlayStation
+/// Windows' Xbox controllers, `hid-<ids>-<hash>` for one of its or a Mac's PlayStation
 /// controllers (`hidpad::name`), else `pad<k>` by gilrs's slot; in a page
 /// `pad<k>` by the Gamepad API's index), what it holds, whether it rumbles,
 /// and what it calls itself.
@@ -686,6 +770,8 @@ pub struct Controller {
     source: Source,
     /// its place in the controllers' order: the first controller first
     order: (u8, u64),
+    /// Windows gives this window nothing of it now (`withheld`): at rest
+    withheld: bool,
 }
 
 /// Where a controller is read, and its motors driven.
@@ -698,7 +784,7 @@ enum Source {
     /// a PlayStation controller read over HID (`hidpad`), by its place among
     /// them, its motors set there too; and gilrs's reading of it, if gilrs
     /// has one
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     Hid(u32, Option<gilrs::GamepadId>),
     #[cfg(target_arch = "wasm32")]
     Page(u32),
@@ -843,21 +929,21 @@ fn shares_pad(focus: Focus, seat: &Seat) -> bool {
 const WAIT_MS: u128 = 15_000;
 
 /// How long gilrs's reading of a PlayStation controller is passed over while
-/// HID has not read it (Windows: `hidpad` looks once a second).
-#[cfg(any(windows, test))]
+/// HID has not read it (Windows, a Mac: `hidpad` looks once a second).
+#[cfg(any(windows, target_os = "macos", test))]
 const HID_GRACE_MS: u128 = 2_000;
 
 /// Whether gilrs's reading of a PlayStation controller that HID does not read
-/// is passed over (Windows), `ms` after gilrs first had it: for a moment, in
+/// is passed over (Windows, a Mac), `ms` after gilrs first had it: for a moment, in
 /// case HID is about to (`HID_GRACE_MS`), but not when HID could not open it
 /// (`hidpad::Hid::refused`): then it is gilrs's.
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 fn wait_for_hid(refused: bool, ms: u128) -> bool {
     !refused && ms < HID_GRACE_MS
 }
 
 /// The controllers: natively through gilrs (SDL's layout) and, on Windows,
-/// the Xbox controllers through XInput (`xinput`) and the PlayStation ones
+/// the Xbox controllers through XInput (`xinput`) and, there and on a Mac, the PlayStation ones
 /// over HID (`hidpad`), which every window reads, in front or not; in a page
 /// straight from the Gamepad API (`padmap`: every button and axis, and the
 /// layout each browser gives). The ones this window reads (`pick`) as one
@@ -869,15 +955,11 @@ pub struct Gamepads {
     effect: Option<gilrs::ff::Effect>,
     #[cfg(windows)]
     xinput: Option<crate::xinput::XInput>,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     hid: Option<crate::hidpad::Hid>,
-    /// a Mac's PlayStation controllers' motors (`hidpad::mac`), from the
-    /// first time they are to run
-    #[cfg(target_os = "macos")]
-    mac: Option<crate::hidpad::mac::Mac>,
     /// gilrs's PlayStation controllers not (yet) read over HID, each since
     /// when gilrs has it (`read`)
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     unmatched: std::collections::HashMap<gilrs::GamepadId, web_time::Instant>,
     /// each pad's reading, by its index and id (in a page)
     #[cfg(target_arch = "wasm32")]
@@ -960,11 +1042,9 @@ impl Gamepads {
             effect: None,
             #[cfg(windows)]
             xinput: (!none).then(crate::xinput::XInput::default),
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             hid: (!none).then(crate::hidpad::Hid::start),
-            #[cfg(target_os = "macos")]
-            mac: None,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             unmatched: std::collections::HashMap::new(),
             #[cfg(target_arch = "wasm32")]
             web: Vec::new(),
@@ -998,6 +1078,8 @@ impl Gamepads {
     /// and the client's other windows open) as one report; whether it reads
     /// one (else the pad reads as unplugged), and whether one can rumble.
     pub fn poll(&mut self) -> (Report, bool, bool) {
+        // the row's, as it is set now
+        self.dead_zone = dead_zone();
         let mut pads = self.read();
         settle_all(&mut self.settled, &mut pads);
         let focus = crate::settings::focus();
@@ -1141,9 +1223,9 @@ impl Gamepads {
     #[cfg(not(target_arch = "wasm32"))]
     fn read(&mut self) -> Vec<Controller> {
         let mut out = Vec::new();
-        // the XInput pads' USB ids, each to pass over one of gilrs's
+        // the XInput pads' USB ids, to pass over gilrs's reading of each
         #[cfg(windows)]
-        let mut xinput_ids: Vec<Option<(u16, u16)>> = Vec::new();
+        let mut xinput_ids: Vec<Option<crate::xinput::Ids>> = Vec::new();
         #[cfg(windows)]
         if let Some(x) = self.xinput.as_mut() {
             for crate::xinput::Found { index: i, pad: p, ids } in x.read() {
@@ -1158,16 +1240,16 @@ impl Gamepads {
                 // XInput says the state at the moment asked, no more (its packet
                 // number says only that something changed): a press let go
                 // between two frames is not seen
-                out.push(Controller { name, report, between: 0, rumbles: true, label: format!("Xbox controller {}", i + 1), how: "XInput".into(), source: Source::XInput(i), order: (0, i as u64) });
+                out.push(Controller { name, report, between: 0, rumbles: true, label: format!("Xbox controller {}", i + 1), how: "XInput".into(), source: Source::XInput(i), order: (0, i as u64), withheld: false });
             }
         }
         // the PlayStation controllers, and Switch Pro ones, read over HID,
         // each with its USB ids:
         // gilrs's reading of the same one is passed over; their motors are
         // set over HID too (`hidpad::Hid::rumble`)
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         let mut hid: Vec<(Controller, (u16, u16))> = Vec::new();
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         if let Some(h) = self.hid.as_mut() {
             for (k, f) in h.read().into_iter().enumerate() {
                 let mut report = f.pad.report();
@@ -1177,7 +1259,7 @@ impl Gamepads {
                     self.seen.push(f.name.clone());
                 }
                 let how = format!("read over HID{}", if f.bluetooth { " on Bluetooth" } else { "" });
-                let c = Controller { name: f.name, report, between: f.between, rumbles: f.model.rumbles(), label: f.model.label().to_string(), how, source: Source::Hid(k as u32, None), order: (1, k as u64) };
+                let c = Controller { name: f.name, report, between: f.between, rumbles: f.model.rumbles(), label: f.model.label().to_string(), how, source: Source::Hid(k as u32, None), order: (1, k as u64), withheld: false };
                 hid.push((c, f.ids));
             }
         }
@@ -1213,6 +1295,18 @@ impl Gamepads {
                     self.gilrs_seen.entry(ev.id).or_default().saw(report_of(&pad).buttons);
                 }
             }
+            // the ones XInput reads (`xinput::twins`), those HID reads aside
+            #[cfg(windows)]
+            let twins: Vec<gilrs::GamepadId> = {
+                let listed: Vec<(gilrs::GamepadId, (bool, Option<crate::xinput::Ids>))> = g
+                    .gamepads()
+                    .filter(|(_, p)| p.is_connected())
+                    .map(|(id, p)| (id, (p.uuid() == [0; 16], p.vendor_id().zip(p.product_id()))))
+                    .filter(|(_, (_, ids))| ids.is_none_or(|i| crate::hidpad::Model::of(i.0, i.1).is_none()))
+                    .collect();
+                let said: Vec<_> = listed.iter().map(|l| l.1).collect();
+                listed.iter().zip(crate::xinput::twins(&xinput_ids, &said)).filter(|(_, t)| *t).map(|(l, _)| l.0).collect()
+            };
             for (id, pad) in g.gamepads() {
                 if !pad.is_connected() {
                     continue;
@@ -1220,7 +1314,7 @@ impl Gamepads {
                 // a controller with the USB ids of one read over HID is that
                 // one: read there, its motors set there (Windows.Gaming.Input
                 // takes a PlayStation controller's vibration and drops it)
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "macos"))]
                 if let Some((c, _)) = hid.iter_mut().find(|(c, ids)| matches!(c.source, Source::Hid(_, None)) && Some(*ids) == pad.vendor_id().zip(pad.product_id())) {
                     if let Source::Hid(k, _) = c.source {
                         c.source = Source::Hid(k, Some(id));
@@ -1232,24 +1326,24 @@ impl Gamepads {
                 // passed over a moment, so no window takes gilrs's reading of
                 // it, a name that would go; gilrs keeps one HID cannot open,
                 // or does not find
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "macos"))]
                 if let Some(h) = self.hid.as_ref()
                     && let Some(ids) = pad.vendor_id().zip(pad.product_id())
-                    && crate::hidpad::Model::of(ids.0, ids.1).is_some()
+                    && crate::hidpad::Model::of(ids.0, ids.1).is_some_and(|m| cfg!(windows) || m.rumbles())
                 {
                     let since = *self.unmatched.entry(id).or_insert_with(web_time::Instant::now);
                     if wait_for_hid(h.refused(ids), since.elapsed().as_millis()) {
                         continue;
                     }
                 }
-                // a Windows.Gaming.Input Gamepad (gilrs gives it no uuid) with an
-                // XInput pad's USB ids (any, where XInput does not say them) is
-                // that pad, XInput's; another is gilrs's
+                // one XInput reads is XInput's
                 #[cfg(windows)]
-                if pad.uuid() == [0; 16]
-                    && let Some(k) = xinput_ids.iter().position(|x| x.is_none() || *x == pad.vendor_id().zip(pad.product_id()))
-                {
-                    xinput_ids.remove(k);
+                if twins.contains(&id) {
+                    let name = format!("{}, XInput's", pad.name());
+                    if pad.uuid() != [0; 16] && !self.seen.contains(&name) {
+                        crate::say(&format!("gamepad: {} is listed raw as well: read through XInput alone", pad.name()));
+                        self.seen.push(name);
+                    }
                     continue;
                 }
                 let label = pad.name().to_string();
@@ -1267,9 +1361,9 @@ impl Gamepads {
                     (path, n.map_or((2, slot), |n| (1, n)))
                 };
                 // after XInput's and the HID ones
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "macos"))]
                 let (name, order) = (format!("pad{slot}"), (2, slot));
-                #[cfg(not(any(target_os = "linux", windows)))]
+                #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
                 let (name, order) = (format!("pad{slot}"), (1, slot));
                 let read = read_gilrs(&pad);
                 let mut report = report_from(&read);
@@ -1282,14 +1376,10 @@ impl Gamepads {
                 }
                 let how = format!("{layout}, {}", dpad_ways_text(*ways));
                 let between = self.gilrs_seen.get_mut(&id).map_or(0, |l| l.take(report.buttons));
+                let withheld = cfg!(windows) && pad.uuid() != [0; 16] && withheld(&report);
                 report.rest(self.dead_zone);
-                // a Mac's PlayStation controller rumbles through IOKit
-                // (`hidpad::mac`), gilrs having no force feedback there
-                #[cfg(target_os = "macos")]
-                let rumbles = pad.is_ff_supported() || pad.vendor_id().zip(pad.product_id()).is_some_and(|(v, p)| crate::hidpad::Model::of(v, p).is_some_and(|m| m.rumbles()));
-                #[cfg(not(target_os = "macos"))]
                 let rumbles = GILRS_FF && pad.is_ff_supported();
-                out.push(Controller { name, report, between, rumbles, label, how, source: Source::Gilrs(id), order });
+                out.push(Controller { name, report, between, rumbles, label, how, source: Source::Gilrs(id), order, withheld });
             }
             // what the ones passed over pressed (read through XInput or HID
             // instead) is not kept for later; a controller gone, forgotten
@@ -1299,7 +1389,7 @@ impl Gamepads {
             self.gilrs_seen.retain(|id, _| g.connected_gamepad(*id).is_some());
             self.gilrs_dpad.retain(|id, _| g.connected_gamepad(*id).is_some());
         }
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         {
             let gone: Vec<gilrs::GamepadId> = self.unmatched.keys().copied().filter(|id| self.gilrs.as_ref().is_none_or(|g| g.connected_gamepad(*id).is_none())).collect();
             for id in gone {
@@ -1319,7 +1409,7 @@ impl Gamepads {
                 }
                 let mut report = f.report;
                 report.rest(self.dead_zone);
-                out.push(Controller { name: f.name, report, between: f.between, rumbles: false, label: f.label, how: "Android's".into(), source: Source::Android(f.device), order: (1, k as u64) });
+                out.push(Controller { name: f.name, report, between: f.between, rumbles: false, label: f.label, how: "Android's".into(), source: Source::Android(f.device), order: (1, k as u64), withheld: false });
             }
         }
         out.sort_by_key(|c| c.order);
@@ -1368,7 +1458,7 @@ impl Gamepads {
                 traced.push(coarse);
             }
             r.rest(self.dead_zone);
-            out.push(Controller { name: format!("pad{}", p.index), report: r, between: 0, rumbles, label: p.id.clone(), how, source: Source::Page(p.index), order: (1, p.index as u64) });
+            out.push(Controller { name: format!("pad{}", p.index), report: r, between: 0, rumbles, label: p.id.clone(), how, source: Source::Page(p.index), order: (1, p.index as u64), withheld: false });
         }
         self.traced = traced;
         out.sort_by_key(|c| c.order);
@@ -1379,7 +1469,7 @@ impl Gamepads {
     /// the small one on or off, the large one's level, for at most `ms` (the
     /// longer one's time left; they are set again when it ends). Natively an
     /// Xbox controller's through XInput (Windows), a PlayStation one's read
-    /// over HID through its own reports (`hidpad`, Windows), any other's
+    /// over HID through its own reports (`hidpad`, Windows, a Mac), any other's
     /// through gilrs (evdev's force feedback on Linux, Windows.Gaming.Input's
     /// vibration; macOS has none); in a page the Gamepad API's dual-rumble.
     pub fn rumble(&mut self, act: [u8; 2], ms: i64) {
@@ -1402,7 +1492,7 @@ impl Gamepads {
                     }
                 }
             }
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             if let Some(h) = self.hid.as_mut() {
                 for s in &self.rumble_to {
                     if let Source::Hid(k, _) = s {
@@ -1412,25 +1502,6 @@ impl Gamepads {
             }
             self.effect = None;
             let Some(g) = self.gilrs.as_mut() else { return };
-            #[cfg(target_os = "macos")]
-            {
-                let ps: Vec<(u16, u16)> = self
-                    .rumble_to
-                    .iter()
-                    .filter_map(|s| match s {
-                        Source::Gilrs(id) => g.connected_gamepad(*id).and_then(|p| p.vendor_id().zip(p.product_id())),
-                    })
-                    .filter(|&(v, p)| crate::hidpad::Model::of(v, p).is_some_and(|m| m.rumbles()))
-                    .collect();
-                if !ps.is_empty() && self.mac.is_none() && act != [0, 0] {
-                    self.mac = crate::hidpad::mac::Mac::start();
-                }
-                if let Some(mac) = &self.mac {
-                    for ids in ps {
-                        mac.rumble(ids, crate::hidpad::Motors::of_act(act), ms);
-                    }
-                }
-            }
             if act == [0, 0] || ms == 0 || !GILRS_FF {
                 return;
             }
@@ -1440,8 +1511,10 @@ impl Gamepads {
                 .iter()
                 .filter_map(|s| match s {
                     Source::Gilrs(id) => Some(*id),
+                    #[cfg(any(windows, target_os = "macos"))]
+                    Source::Hid(..) => None,
                     #[cfg(windows)]
-                    Source::Hid(..) | Source::XInput(_) => None,
+                    Source::XInput(_) => None,
                     #[cfg(target_os = "android")]
                     Source::Android(_) => None,
                 })
@@ -1478,13 +1551,9 @@ impl Gamepads {
             if let Some(x) = self.xinput.as_mut() {
                 x.stop();
             }
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             if let Some(h) = self.hid.as_mut() {
                 h.stop_motors();
-            }
-            #[cfg(target_os = "macos")]
-            if self.mac.is_some() && !self.rumble_to.is_empty() {
-                self.rumble([0, 0], 0);
             }
         }
     }
@@ -1535,19 +1604,27 @@ fn note_text<'a>(pads: impl Iterator<Item = (&'a str, &'a str, &'a str)>, pick: 
 /// its place in the order; `captured` a Pad shared under Capture Controller,
 /// read while the window is in front. Short enough for the page's legend row.
 fn reads_text(pick: &Pick, names: &[&str], seat: &Seat, captured: bool) -> String {
-    let who = if seat.alone() { "Reads".to_string() } else { format!("Window {}:", seat.place + 1) };
-    match pick {
-        Pick::All => format!("{who} every controller"),
-        Pick::One(n) => match names.iter().position(|c| c == n) {
-            Some(k) if captured => format!("{who} controller {} in front", k + 1),
-            Some(k) => format!("{who} controller {}", k + 1),
-            None => format!("{who} none"),
+    // each a line of its own, whole, for the languages (`lang`)
+    let alone = seat.alone();
+    let me = seat.place + 1;
+    let one = names.iter().position(|c| matches!(pick, Pick::One(n) if c == n)).map(|k| k + 1);
+    match (pick, one) {
+        (Pick::All, _) if alone => "Reads every controller".to_string(),
+        (Pick::All, _) => format!("Window {me}: every controller"),
+        (Pick::One(_), Some(k)) => match (alone, captured) {
+            (true, true) => format!("Reads controller {k} in front"),
+            (true, false) => format!("Reads controller {k}"),
+            (false, true) => format!("Window {me}: controller {k} in front"),
+            (false, false) => format!("Window {me}: controller {k}"),
         },
-        Pick::Idle => match seat.front_other(None) {
-            Some(o) => format!("{who} none, window {} in front", o.place + 1),
-            None => format!("{who} none, not in front"),
+        (Pick::Idle, _) => match seat.front_other(None).map(|o| o.place + 1) {
+            Some(o) if alone => format!("Reads none, window {o} in front"),
+            Some(o) => format!("Window {me}: none, window {o} in front"),
+            None if alone => "Reads none, not in front".to_string(),
+            None => format!("Window {me}: none, not in front"),
         },
-        Pick::Nothing => format!("{who} none"),
+        _ if alone => "Reads none".to_string(),
+        _ => format!("Window {me}: none"),
     }
 }
 
@@ -1564,15 +1641,31 @@ fn settle_all(settled: &mut Vec<(String, [bool; 4])>, pads: &mut [Controller]) {
                 settled.len() - 1
             }
         };
-        if let Some(off) = settle_one(&mut settled[k].1, &mut c.report) {
+        if let Some(off) = settle_one(&mut settled[k].1, &mut c.report, c.withheld) {
             c.how.push_str(&off);
         }
     }
 }
 
+/// Whether a raw controller's reading is what Windows.Gaming.Input gives a
+/// window that is not in front: every axis at its 0, one end, where the middle
+/// is its half ("The axes are all zero when the application loses focus", SDL's
+/// `WGI_JoystickUpdate`, which puts such a joystick at rest). gilrs passes it on,
+/// and both sticks read pushed all the way up and to the left: a player who went
+/// to another program ran off behind it. (gilrs's -1 is a hair short of it.)
+#[cfg(not(target_arch = "wasm32"))]
+fn withheld(report: &Report) -> bool {
+    report.sticks.iter().all(|v| *v < -0.999)
+}
+
 /// One controller's report through `Report::settle`; the axes held off
-/// their middle, in words for its `how`, if any.
-fn settle_one(seen: &mut [bool; 4], report: &mut Report) -> Option<String> {
+/// their middle, in words for its `how`, if any. One Windows `withheld` is at
+/// rest, and says nothing of where its axes rest.
+fn settle_one(seen: &mut [bool; 4], report: &mut Report, withheld: bool) -> Option<String> {
+    if withheld {
+        *report = Report::default();
+        return None;
+    }
     let held = report.sticks;
     report.settle(seen);
     let off: Vec<&str> = ["right stick X", "right stick Y", "left stick X", "left stick Y"]
@@ -1923,27 +2016,56 @@ mod tests {
         let mut seen = [false; 4];
         let mut r = Report { sticks: [1.0, 0.02, 0.0, -0.1], ..Default::default() };
         r.rest(STICK_DEAD_ZONE);
-        let off = settle_one(&mut seen, &mut r);
+        let off = settle_one(&mut seen, &mut r, false);
         assert_eq!(r.sticks, [0.0, 0.02, 0.0, 0.0], "the throttle at rest, the rest as read");
         assert_eq!(off.as_deref(), Some(", right stick X off its middle since it came (ignored until centred)"));
         // still held over: still nothing
         let mut r = Report { sticks: [-0.8, 0.0, 0.5, 0.0], ..Default::default() };
-        assert_eq!(settle_one(&mut seen, &mut r).as_deref(), Some(", right stick X off its middle since it came (ignored until centred)"));
+        assert_eq!(settle_one(&mut seen, &mut r, false).as_deref(), Some(", right stick X off its middle since it came (ignored until centred)"));
         assert_eq!(r.sticks, [0.0, 0.0, 0.5, 0.0], "the left stick moves the player");
         // brought to its middle, then turned: it counts
         let mut r = Report { sticks: [0.1, 0.0, 0.0, 0.0], ..Default::default() };
-        assert_eq!(settle_one(&mut seen, &mut r), None);
+        assert_eq!(settle_one(&mut seen, &mut r, false), None);
         let mut r = Report { sticks: [0.9, 0.0, 0.0, 0.0], ..Default::default() };
-        assert_eq!(settle_one(&mut seen, &mut r), None);
+        assert_eq!(settle_one(&mut seen, &mut r, false), None);
         assert_eq!(r.sticks, [0.9, 0.0, 0.0, 0.0]);
         // a pad at rest from the start: every axis counts at once
         let mut seen = [false; 4];
         let mut r = Report::default();
-        settle_one(&mut seen, &mut r);
+        settle_one(&mut seen, &mut r, false);
         assert_eq!(seen, [true; 4]);
     }
 
     use super::*;
+
+    /// A raw controller on Windows while its window is not in front, every axis
+    /// at its end: at rest, and nothing learned of where its axes rest, so a
+    /// throttle at its end still counts for nothing after. The controls: the
+    /// same reading taken as it came runs the player off, and one stick held in
+    /// its corner is the player's.
+    #[test]
+    fn a_controller_windows_withholds_is_at_rest() {
+        let end = -0.999_969_5; // gilrs's `axis_value` of a raw axis's 0
+        let gone = Report { sticks: [end; 4], ..Default::default() };
+        assert!(withheld(&gone));
+        assert!(!withheld(&Report { sticks: [0.0, 0.0, end, end], ..Default::default() }), "the left stick in its corner");
+        assert!(!withheld(&Report::default()));
+        let mut seen = [false; 4];
+        let mut read = |mut report: Report, held_back: bool| {
+            settle_one(&mut seen, &mut report, held_back);
+            report
+        };
+        assert_eq!(read(gone, withheld(&gone)), Report::default(), "started behind another window");
+        let throttle = Report { sticks: [1.0, 0.0, 0.0, 0.0], ..Default::default() };
+        assert_eq!(read(throttle, withheld(&throttle)), Report::default(), "a throttle at its end is no stick");
+        let run = Report { sticks: [0.0, 0.0, 0.0, -1.0], ..Default::default() };
+        let both = Report { sticks: [1.0, 0.0, 0.0, -1.0], ..Default::default() };
+        assert_eq!(read(both, withheld(&both)), run, "the left stick, seen at rest, runs the player");
+        assert_eq!(read(gone, withheld(&gone)), Report::default(), "gone behind");
+        read(Report::default(), false); // the throttle brought to its middle
+        assert_eq!(read(gone, false), gone, "the control: every axis pushed");
+        assert_eq!(read(gone, withheld(&gone)), Report::default());
+    }
 
     /// What a read gives of a controller that sent `states` since the last
     /// read (`Gamepads::poll`: the last state, and with `Latch` what was
@@ -2270,6 +2392,30 @@ mod tests {
         assert!((2.0 * d * d).sqrt() > 0.7, "{d}");
     }
 
+    /// The left stick's push to the side counts from the DualShock 2's own edge
+    /// (`sideways`), the same both ways, never falls as the push grows, and is
+    /// all of it where it was: a diagonal still runs, a full push is full. The
+    /// control: without it a lean of 16 degrees is a push to the side.
+    #[test]
+    fn a_push_ahead_may_lean_as_on_a_dualshock_2() {
+        let game = |v: f32| {
+            let d = Report { sticks: [0.0, 0.0, v, 0.0], ..Report::default() }.data();
+            vi::pad::scale_stick::<Ee>(d[6]).0
+        };
+        for lean in [14.0f32, 16.0, 18.0] {
+            let v = lean.to_radians().sin();
+            assert_eq!((game(v), game(-v)), (0.0, 0.0), "{lean} degrees");
+        }
+        let v = 16f32.to_radians().sin();
+        assert!(vi::pad::scale_stick::<Ee>(stick_byte(v)).0 > 0.05, "the control");
+        assert!(game(0.34) > 0.0 && game(-0.34) < 0.0);
+        assert_eq!((game(0.76), game(-0.76), game(1.0), game(-1.0)), (1.0, -1.0, 1.0, -1.0));
+        let all: Vec<f32> = (0..=1000).map(|i| game(i as f32 / 1000.0)).collect();
+        assert!(all.windows(2).all(|p| p[1] >= p[0] && p[1] - p[0] < 0.03), "no step in it");
+        let d = game(std::f32::consts::FRAC_1_SQRT_2);
+        assert!(d > 0.85, "a diagonal: {d}");
+    }
+
     /// A stick resting as far off its middle as Microsoft allows (0.265 of
     /// the right stick's travel, or -0.29) reads as rest through the host's
     /// dead zone;
@@ -2309,6 +2455,30 @@ mod tests {
             let keys = c.poll(r, true, false, false);
             assert_eq!(keys, vec![(132 + k as i32, true)], "{n}");
         }
+    }
+
+    #[test]
+    fn a_dpad_pressed_off_centre_does_not_also_go_across() {
+        use bit::{CROSS, DOWN, LEFT, RIGHT, UP};
+        let mut d = OneAxis::default();
+        let mut run = |frames: &[u16]| frames.iter().map(|&b| d.frame(b, true)).collect::<Vec<_>>();
+        // up, then left joins it: left never presses, up lets go first
+        assert_eq!(run(&[UP, UP | LEFT, LEFT, 0]), [UP, UP, 0, 0]);
+        // both at once: up and down's, and left stays held back till let go
+        assert_eq!(run(&[DOWN | RIGHT, RIGHT, 0, RIGHT]), [DOWN, 0, 0, RIGHT]);
+        assert_eq!(run(&[0, UP | RIGHT, 0]), [0, UP, 0]);
+        // left walking, up drifts on: left goes on, up never presses
+        assert_eq!(run(&[LEFT, LEFT | UP, LEFT, 0]), [LEFT, LEFT, LEFT, 0]);
+        // the other buttons pass as they are
+        assert_eq!(run(&[CROSS | UP, CROSS | UP | RIGHT, 0]), [CROSS | UP, CROSS | UP, 0]);
+        // not the HUD's (a window, the map): both ways, and nothing of it held
+        let mut d = OneAxis::default();
+        assert_eq!([UP | LEFT, UP | LEFT, 0].map(|b| d.frame(b, false)), [UP | LEFT, UP | LEFT, 0]);
+        // held back in play, a window opened: still held back until let go
+        assert_eq!(d.frame(UP, true), UP);
+        assert_eq!(d.frame(UP | LEFT, true), UP);
+        assert_eq!(d.frame(UP | LEFT, false), UP);
+        assert_eq!(d.frame(0, false), 0);
     }
 
     #[test]

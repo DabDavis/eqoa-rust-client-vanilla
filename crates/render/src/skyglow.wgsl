@@ -59,6 +59,24 @@ fn st_noise(p: vec3<f32>) -> f32 {
     return mix(a, b, s.z);
 }
 
+// The band of far stars across the night, how bright at `d`: clouds of them in
+// four sizes, thinner toward its edges, a dark lane broken along its middle,
+// and a dust of stars too fine to part. None by the horizon.
+fn far_stars(d: vec3<f32>) -> f32 {
+    let up = smoothstep(0.0, 0.3, d.y);
+    let off = dot(d, normalize(vec3<f32>(0.42, 0.55, -0.72)));
+    if (up <= 0.0 || abs(off) > 0.42) {
+        return 0.0;
+    }
+    // its sides wander
+    let bend = off + 0.09 * (st_noise(d * 5.0) - 0.5);
+    let band = exp(-bend * bend / 0.018);
+    let cloud = 0.5 * st_noise(d * 9.0) + 0.25 * st_noise(d * 21.0 + 3.7) + 0.15 * st_noise(d * 47.0 + 9.1) + 0.1 * st_noise(d * 103.0 + 5.3);
+    let lane = exp(-(bend + 0.012) * (bend + 0.012) / 0.0011) * smoothstep(0.42, 0.68, cloud);
+    let dust = 0.9 + 0.2 * st_noise(d * 310.0);
+    return 0.17 * up * band * mix(0.35, 1.0, smoothstep(0.22, 0.78, cloud)) * (1.0 - 0.55 * lane) * dust;
+}
+
 fn tint_here(i: Out) -> SkyTint {
     let d = normalize(i.ray + vec3<f32>(0.0, 1e-6, 0.0));
     return sky_tint(d, u.sky.rgb, u.to_sun.xyz, u.sun.rgb, u.to_sun.w, u.sky.w);
@@ -105,15 +123,14 @@ fn fs_cloud(i: Out) -> @location(0) vec4<f32> {
 fn fs_add(i: Out) -> @location(0) vec4<f32> {
     let d = normalize(i.ray + vec3<f32>(0.0, 1e-6, 0.0));
     var add = tint_here(i).add;
-    // a faint band of far stars across the night, in the sky's own colour,
-    // clumped, gone by the horizon
     if (u.night.x > 0.0) {
         let night = 1.0 - smoothstep(-0.22, 0.02, u.to_sun.y);
-        let n = normalize(vec3<f32>(0.42, 0.55, -0.72));
-        let off = dot(d, n);
-        let band = exp(-off * off / 0.025);
-        let grain = 0.75 + 0.25 * st_noise(d * 90.0);
-        add += st_sat(u.sky.rgb, 0.4) * (0.22 * band * grain * smoothstep(0.0, 0.3, d.y) * night * u.night.x);
+        add += st_sat(u.sky.rgb, 0.4) * (far_stars(d) * night * u.night.x);
     }
+    // the frame keeps 256 steps a channel, and a glow this faint crosses only a
+    // few of them: each pixel is rounded at a place of its own (up where the
+    // glow is nearer the next step), or every step shows as a hard edge
+    let grain = (fract(52.9829189 * fract(dot(i.clip.xy, vec2<f32>(0.06711056, 0.00583715)))) - 0.5) / 255.0;
+    add += vec3<f32>(grain);
     return vec4<f32>(add, 1.0);
 }

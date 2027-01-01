@@ -101,8 +101,15 @@ impl Layout for Cut<'_> {
 }
 
 impl Raster for Cut<'_> {
+    fn drawn(&self) -> usize {
+        self.r.drawn()
+    }
+    fn stepped(&mut self, from: usize, by: [i32; 2]) {
+        self.r.stepped(from, by);
+    }
     fn native_list_scrollbars(&self) -> bool { self.r.native_list_scrollbars() }
     fn note_vscroll(&mut self, bar: vi::ui::VBar) { self.r.note_vscroll(bar) }
+    fn note_caret(&mut self, at: [i32; 4]) { self.r.note_caret(at) }
     fn blit(&mut self, id: u32, flags: u32, at: [i32; 2], a: [i32; 2], b: [i32; 2], mode: i32, alpha: f32) {
         let over = self.over(at[1], b[1]);
         if over > 0 && over == b[1] {
@@ -203,8 +210,15 @@ impl Layout for TextScale<'_> {
 }
 
 impl Raster for TextScale<'_> {
+    fn drawn(&self) -> usize {
+        self.r.drawn()
+    }
+    fn stepped(&mut self, from: usize, by: [i32; 2]) {
+        self.r.stepped(from, by);
+    }
     fn native_list_scrollbars(&self) -> bool { self.r.native_list_scrollbars() }
     fn note_vscroll(&mut self, bar: vi::ui::VBar) { self.r.note_vscroll(bar) }
+    fn note_caret(&mut self, at: [i32; 4]) { self.r.note_caret(at) }
     fn blit(&mut self, id: u32, flags: u32, at: [i32; 2], a: [i32; 2], b: [i32; 2], mode: i32, alpha: f32) {
         self.r.blit(id, flags, at, a, b, mode, alpha);
     }
@@ -315,6 +329,11 @@ impl UiAssets {
     pub fn add_surfaces_of(&mut self, ui: &mut Ui, device: &wgpu::Device, queue: &wgpu::Queue, lib: &esf::Library, f: usize) {
         let c = lib.file(f);
         if lib.stands_for(f).is_none() {
+            // the icons off the 2002 disc's copy while the rest is Frontiers'
+            // (Item Art, `era::dress`): the copy is not in that view's order
+            if let Some(s) = lib.stand_in_of(f) {
+                self.add_surfaces_of(ui, device, queue, lib, s);
+            }
             return self.add_surfaces(ui, device, queue, c, lib.era_of(f));
         }
         for s in &c.surfaces {
@@ -359,11 +378,20 @@ impl UiAssets {
             }
             Some(None) => false,
         });
+        // and the letters the font lacked, drawn since (`letters`)
+        if let Some(f) = self.font {
+            crate::letters::pump(ui, f, device, queue);
+        }
     }
 
     /// The white texel solid fills draw with.
     pub fn add_white(&mut self, ui: &mut Ui, device: &wgpu::Device, queue: &wgpu::Queue) {
         self.white = Some(ui.add_texture(device, queue, 1, 1, &[255; 4]));
+    }
+
+    /// A picture of the client's own (width, height, RGBA) as surface `id`.
+    pub fn add_own(&mut self, ui: &mut Ui, device: &wgpu::Device, queue: &wgpu::Queue, id: u32, (w, h, rgba): (u32, u32, Vec<u8>)) {
+        self.surfaces.insert(id, ui.add_texture(device, queue, w, h, &rgba));
     }
 
     /// The layer texture of a surface DictID (`m_dict->Find`).
@@ -478,7 +506,13 @@ fn drawn_size(size: [i32; 2]) -> bool {
 
 impl Raster for UiRaster<'_> {
     fn native_list_scrollbars(&self) -> bool { self.native_list_scrollbars }
+    fn drawn(&self) -> usize { self.ui.quads.len() }
+    fn stepped(&mut self, from: usize, by: [i32; 2]) { self.ui.gliding(from, [by[0] as f32, by[1] as f32]); }
     fn note_vscroll(&mut self, bar: vi::ui::VBar) { self.bars.push(bar); }
+    fn note_caret(&mut self, at: [i32; 4]) {
+        let p = |x: i32, y: i32| self.ui.placed([x as f32, y as f32]);
+        crate::ime::caret_drawn(self.ui, p(at[0], at[1]), p(at[2], at[3]));
+    }
     fn blit(&mut self, id: u32, flags: u32, at: [i32; 2], a: [i32; 2], b: [i32; 2], mode: i32, alpha: f32) {
         if !drawn_size(b) {
             return;
@@ -593,10 +627,61 @@ pub(crate) mod tests {
     /// A layer on the machine's GPU (any backend), as a window lays itself out
     /// on it; None without an adapter.
     pub(crate) fn layer() -> Option<Ui> {
+        layer_with(&[]).map(|(ui, _)| ui)
+    }
+
+    /// `layer`, and what draws solid fills and these surfaces' blits on it
+    /// (each a white 32 by 32).
+    pub(crate) fn layer_with(ids: &[u32]) -> Option<(Ui, UiAssets)> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).ok()?;
-        let (device, _queue) = pollster::block_on(adapter.request_device(&Default::default())).ok()?;
-        Some(Ui::new(&device, render::TARGET_FORMAT, render::DEPTH_FORMAT))
+        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).ok()?;
+        let mut ui = Ui::new(&device, render::TARGET_FORMAT, render::DEPTH_FORMAT);
+        let mut assets = UiAssets::default();
+        assets.add_white(&mut ui, &device, &queue);
+        for &id in ids {
+            let tex = ui.add_texture(&device, &queue, 32, 32, &[255; 32 * 32 * 4]);
+            assets.surfaces.insert(id, tex);
+        }
+        Some((ui, assets))
+    }
+
+    /// Quads put under a frame's (the damage numbers, heads' icons) leave a
+    /// window's 3D where it was among the rest, and the frames between the
+    /// game's have it there again: the mercenary window's picture was hidden by
+    /// its own window's back while a number was up. Needs a graphics adapter.
+    #[test]
+    fn quads_put_under_leave_a_windows_picture_in_its_place() {
+        let _gpu = crate::GPU_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let Some((mut ui, assets)) = layer_with(&[]) else {
+            eprintln!("SKIP: no graphics adapter");
+            return;
+        };
+        let mark = |x: f32| render::ui::Quad { tex: assets.white.unwrap(), blend: 3, pos: [[x, 0.0]; 4], uv: [[0.0; 2]; 4], color: [1.0; 4], clip: None };
+        ui.begin((640, 448));
+        ui.push(mark(1.0)); // the window's back
+        ui.push(mark(2.0));
+        ui.mark_split();
+        ui.push(mark(3.0)); // over the picture
+        ui.end();
+        ui.keep();
+        for numbers in [2, 0, 3] {
+            ui.under(vec![mark(9.0); numbers]);
+            ui.under(vec![mark(8.0)]);
+            let split = ui.split.unwrap();
+            assert_eq!((split, ui.quads.len()), (numbers + 3, numbers + 4));
+            assert_eq!((ui.quads[split - 1].pos[0][0], ui.quads[split].pos[0][0]), (2.0, 3.0));
+            ui.again();
+            assert_eq!((ui.split, ui.quads.len()), (Some(2), 3));
+        }
+        ui.lifted = Some(1..2);
+        ui.under(vec![mark(9.0)]);
+        assert_eq!(ui.lifted, Some(2..3));
+        ui.begin((640, 448));
+        ui.end();
+        ui.keep();
+        ui.under(vec![mark(9.0)]);
+        assert_eq!((ui.split, ui.lifted.clone()), (None, None), "the control: no picture");
     }
 
     /// A name scrolled (`VIUITextScroll`: the viewport saved, cut to its
@@ -628,6 +713,62 @@ pub(crate) mod tests {
         ui.viewport = Some([430, 25, 600, 50]);
         ui.begin((1920, 1080));
         assert_eq!(ui.viewport, None);
+    }
+
+    /// Text that scrolls moves on every frame of the display's, not only on
+    /// the game's 30 a second (live petition 8365, the start menu's row of
+    /// effects at 240 Hz): the frames between two steps have it on the way
+    /// from the one to the other, cut to its window as it was; the rest of
+    /// the layer stays, the kept quads are left as made, and a step that is
+    /// no glide (a row gone round to its window's far side, a row that did
+    /// not move) is drawn as made. Needs a graphics adapter; without one it
+    /// says so and passes.
+    #[test]
+    fn a_scrolling_text_moves_on_every_frame_of_the_display() {
+        let _gpu = crate::GPU_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let Some((mut ui, assets)) = layer_with(&[7]) else {
+            eprintln!("SKIP: no graphics adapter");
+            return;
+        };
+        // a row of three pieces moved `by` with this frame, and one that stays
+        let step = |ui: &mut Ui, x: i32, by: i32| {
+            ui.begin((640, 448));
+            let mut r = assets.raster(ui);
+            r.blit(7, 0, [300, 200], [0, 0], [25, 23], 3, 1.0);
+            let from = r.drawn();
+            r.set_viewport([100, 50, 260, 70]);
+            for k in 0..3 {
+                r.blit(7, 0, [x + 40 * k, 2], [0, 0], [32, 16], 3, 1.0);
+            }
+            r.stepped(from, [by, 0]);
+            r.set_viewport([0, 0, 639, 447]);
+            ui.end();
+            ui.keep();
+        };
+        let mut seen = Vec::new();
+        for game in 0..4 {
+            step(&mut ui, -2 * game, -2);
+            for k in 0..8 {
+                if k > 0 {
+                    ui.again();
+                }
+                ui.glide(k as f32 / 8.0);
+                assert_eq!(ui.quads[0].pos[0], [300.0, 200.0], "what does not scroll stays");
+                assert!(ui.quads[1..].iter().all(|q| q.clip == ui.quads[1].clip && q.clip.is_some()), "cut to its window still");
+                assert_eq!(ui.quads[3].pos[0][0] - ui.quads[1].pos[0][0], 80.0, "the row moves as one");
+                seen.push(ui.quads[1].pos[0][0]);
+            }
+        }
+        for w in seen.windows(2) {
+            assert!((w[1] - w[0] + 0.25).abs() < 1e-4, "a quarter pixel a frame, eight frames a step: {seen:?}");
+        }
+        // the control: drawn as made it stands still for seven frames of eight
+        ui.again();
+        assert_eq!(ui.quads[1].pos[0][0], 100.0 - 6.0, "the kept quads are the last step's own");
+        // no glide: a step of none
+        step(&mut ui, -8, 0);
+        ui.glide(0.0);
+        assert_eq!(ui.quads[1].pos[0][0], 100.0 - 8.0);
     }
 
     /// A blit or a fill turned over on one axis is drawn as `VIRFan` draws

@@ -152,7 +152,7 @@ impl Host {
             if assets.font.is_none() {
                 let id = vi::ui::font_id() as i32;
                 if let Some(f) = (0..c.nodes.len()).filter(|&n| c.nodes[n].ty == 0x7000).find_map(|n| esf::font::read(c, n).filter(|f| f.id == id)) {
-                    assets.font = Some(ui.add_font(device, queue, &f));
+                    assets.font = Some(crate::language::add_font(ui, device, queue, &f));
                 }
             }
         }
@@ -167,6 +167,12 @@ impl Host {
     /// (`Pregame::art_changed`, from `frame`). The art drawn already: nothing.
     pub fn art_changed(&mut self, era: esf::Era) {
         self.pre.res.set_art(era);
+    }
+
+    /// The disc the items are drawn off before the world (Item Art,
+    /// `era::items`), told every frame (`Res::set_items`).
+    pub fn items(&mut self, items: Option<esf::Era>) {
+        self.pre.res.set_items(items);
     }
 
     /// The textures changed (a texture pack turned on or off, `texpack`):
@@ -329,6 +335,10 @@ impl Host {
                 ui.again();
             }
             self.pre.update(now);
+            // the 3D behind the windows moves on at the display's rate
+            if self.world.is_none() {
+                self.pre.between(now, &crate::play::Gpu { renderer: &mut *renderer, device, queue });
+            }
         }
         // CLIENT's loading screen's gears, turning by the clock
         if self.loading_screen() {

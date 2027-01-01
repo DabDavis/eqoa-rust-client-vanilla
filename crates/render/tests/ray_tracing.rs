@@ -67,11 +67,14 @@ fn cube(c: Vec3, h: f32, l: esf::Layer) -> esf::Model {
     m
 }
 
+/// Looking straight down from HALF over `origin`, the sun white as in
+/// `sun_shadows.rs` (a shadow keeps the lit ground's hue, `SUN_TAKEN`, so a red
+/// sun's would be red), its light along `sun_dir`; ambient 0.1.
 fn view(origin: Vec3, sun_dir: Vec3) -> View {
     let proj = glam::camera::rh::proj::directx::perspective(90f32.to_radians(), 1.0, 0.3, 800.0);
     let eye = origin + Vec3::new(0.0, HALF, 0.0);
     let v = glam::camera::rh::view::look_at_mat4(eye, origin, Vec3::new(0.0, 0.0, -1.0));
-    View { eye, sun: Vec3::X, sun_dir: sun_dir.normalize(), ambient: Vec3::splat(0.1), clear: Vec3::ZERO, lights: Some(Lights::default()), ..View::daylight(proj * v) }
+    View { eye, sun: Vec3::ONE, sun_dir: sun_dir.normalize(), ambient: Vec3::splat(0.1), clear: Vec3::ZERO, lights: Some(Lights::default()), ..View::daylight(proj * v) }
 }
 
 const SUN45: Vec3 = Vec3::new(1.0, -1.0, 0.0);
@@ -434,7 +437,9 @@ fn light_shadows_with_a_traced_sun() {
     let px = shot(&g, &mut r, &lit(SUN45), &[Draw::Model(&f), Draw::Group(&grp)]);
     assert!(close(red(&px, pixel(SHADE.0, SHADE.1)), 0.1), "the traced sun's shadow with Light Shadows on: {}", red(&px, pixel(SHADE.0, SHADE.1)));
     assert!(close(red(&px, pixel(OPEN.0, OPEN.1)), LIT), "the open floor sunlit: {}", red(&px, pixel(OPEN.0, OPEN.1)));
-    assert!(green(&px, pixel(-10.0, -10.0)) > 0.5, "the fire lights the floor under it: {}", green(&px, pixel(-10.0, -10.0)));
+    // green over the white sun's, up to white itself
+    let fires = green(&px, pixel(-10.0, -10.0)) - red(&px, pixel(-10.0, -10.0));
+    assert!(fires > 0.15, "the fire lights the floor under it: {fires}");
     let px = shot(&g, &mut r, &lit(Vec3::new(1.0, 1.0, 0.0)), &[Draw::Model(&f), Draw::Group(&grp)]);
     assert!(green(&px, pixel(-10.0, -10.0)) > 0.5, "and by night: {}", green(&px, pixel(-10.0, -10.0)));
 }
@@ -463,7 +468,8 @@ fn light_shadows_traced() {
         let f = r.upload(&g.device, &g.queue, &floor(HALF, 1.0), &[render::IDENTITY], &none);
         let boxm = cube(Vec3::new(-7.0, 1.0, -10.0), 0.9, layer(0, 0));
         let grp = r.upload_group(&g.device, &g.queue, &[GroupPart { model: &boxm, instances: &[render::IDENTITY], statics: &[], moves: false, baked: false }], &none);
-        let v = View { lights: Some(Lights::new(&[fire])), ..view(Vec3::ZERO, sun_dir) };
+        // a red sun, the fire's green its own (neither place is in the sun's shadow)
+        let v = View { sun: Vec3::X, lights: Some(Lights::new(&[fire])), ..view(Vec3::ZERO, sun_dir) };
         let px = shot(&g, &mut r, &v, &[Draw::Model(&f), Draw::Group(&grp)]);
         (px, r.light_shadow_drawn())
     };

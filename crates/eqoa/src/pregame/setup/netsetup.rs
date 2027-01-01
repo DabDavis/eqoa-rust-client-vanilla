@@ -112,6 +112,7 @@ impl NetSetup {
         let e = &mut self.edit;
         e.set_rows(1);
         e.set_max_length(MAX_LEN);
+        e.set_letters(false);
         e.set_center([320, 300]);
         e.set_text(&wide(&self.address));
         e.title = wide(SERVER);
@@ -202,7 +203,9 @@ impl NetSetup {
         // the value in its frame, cut with an ellipsis when it is long
         let (vx, vw) = (140, width - 140 - 40);
         self.window.draw_frame(vui, r, vx, 1, vw, 1, 64);
+        let keep = (!self.address.is_empty()).then(lang::keep);
         self.window.text_box(vui, r, &wide(shown), vx, 1, vw, 1, UI_COLORS[0], 2);
+        drop(keep);
         self.window.text_box(vui, r, &wide(HINT), 40, 2, width - 80, 1, UI_COLORS[2], 0);
         self.window.text_box(vui, r, &wide(PRESET), 40, 3, width - 80, 1, c, 0);
         let w = |id: i32| vui.words.get(id, vui.language).to_string();

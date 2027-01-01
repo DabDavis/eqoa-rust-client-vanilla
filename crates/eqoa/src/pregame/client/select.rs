@@ -52,7 +52,7 @@ pub fn info_lines(c: &CharRecord, word: &dyn Fn(i32) -> Vec<u16>, race_name: &dy
     level.extend(wide(&format!(" {}", c.level as u32)));
     let mut out = vec![level];
     if let Some(info) = &c.info {
-        out.push(wide(&format!("{} CM{}", info.cms, if info.cms == 1 { "" } else { "s" })));
+        out.push(wide(&lang::fill(if info.cms == 1 { "{} CM" } else { "{} CMs" }, &[&info.cms.to_string()])));
         out.push(if info.race_name.is_empty() { race_name(info.race as i32) } else { wide(&info.race_name) });
     }
     // a class the game does not have, by the server's word for this name (`classlabel`)
@@ -91,7 +91,7 @@ pub fn fallen_lines(h: &net::hardcore::Char, counts: bool) -> Vec<String> {
         out.push(format!("Slain by {}", f.killer));
     }
     if !f.place.is_empty() {
-        out.push(format!("In {}", f.place));
+        out.push(lang::fill("In {}", &[&f.place]));
     }
     out
 }
@@ -192,6 +192,17 @@ pub fn refigure(old: Option<&CharRecord>, new: Option<&CharRecord>) -> bool {
     old.map(shown_as) != new.map(shown_as)
 }
 
+/// Whether a character swings what is in its hand `i` (0 or 1) at select.
+fn armed(c: &CharRecord, i: usize) -> bool {
+    c.weapons[i] != 0 && c.attack[i] != 0
+}
+
+/// The hand a character swings again with every flourish (`m_attackSlot`): the
+/// last armed one, -1 with none.
+fn attack_slot(c: &CharRecord) -> i32 {
+    (0..2).rev().find(|&i| armed(c, i)).map_or(-1, |i| i as i32)
+}
+
 /// The child that has the keys over the list.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Child {
@@ -199,11 +210,23 @@ enum Child {
     Cust,
 }
 
+/// How long the figure waits for the live game's list, in ms.
+const LOOK_WAIT: i64 = 1500;
+
 #[derive(Default)]
 pub struct CharSelect {
     pub sel: i32,
     /// `m_showTime`: when the flourish is due
     show_time: i64,
+    /// the character shown is drawn otherwise now (`list_replaced`, `relook`):
+    /// dressed again where it stands at the next frame, its animation going on
+    redress: bool,
+    /// the session's first list came in the disc's look and the live one is to
+    /// follow (`wait_for_look`): the figure is not made before it, or it showed
+    /// its armour plain for a second (Slagbreath petition 8362)
+    look_wait: bool,
+    /// when that wait is given up (0: not yet started)
+    look_until: i64,
     deleting: bool,
     busy: bool,
     /// `m_p5EC`: a character being made is in the list
@@ -412,9 +435,33 @@ impl CharSelect {
     }
 
     /// The server's race looks changed (`raceopts`): the character shown is
-    /// made again in its own at the next frame.
+    /// dressed again in its own at the next frame.
     pub fn relook(&mut self) {
-        self.figure = None;
+        self.redress = true;
+    }
+
+    /// The session's first list is in the disc's look and the client is to ask
+    /// for the live one: the figure waits for that list.
+    pub fn wait_for_look(&mut self) {
+        self.look_wait = true;
+        self.look_until = 0;
+    }
+
+    /// A list the figure may be made from.
+    pub fn look_came(&mut self) {
+        self.look_wait = false;
+    }
+
+    /// Whether the figure still waits at `now`: until the live list, at most
+    /// `LOOK_WAIT` (a server that never sends one).
+    fn look_waits(&mut self, now: i64) -> bool {
+        if self.look_wait {
+            if self.look_until == 0 {
+                self.look_until = now + LOOK_WAIT;
+            }
+            self.look_wait = now < self.look_until;
+        }
+        self.look_wait
     }
 
     /// The server's list came again (`CharacterList`; the selection stays at
@@ -425,8 +472,15 @@ impl CharSelect {
     /// look follows it a moment later: a figure kept from the first drew the
     /// character that had been at the slot (the server owner's of 2026-11-14:
     /// Dust where Meshuggah was selected) until something else made it again.
+    /// The same character drawn otherwise is dressed again where it stands: made
+    /// anew, an armed one began its opening swing again with every list.
     pub fn list_replaced(&mut self, old: Option<&CharRecord>, new: Option<&CharRecord>) {
-        if refigure(old, new) {
+        if !refigure(old, new) {
+            return;
+        }
+        if old.zip(new).is_some_and(|(a, b)| a.server_id == b.server_id && a.server_id != -1) {
+            self.redress = true;
+        } else {
             self.figure = None;
         }
     }
@@ -542,7 +596,7 @@ impl CharSelect {
                         t.extend(std::iter::repeat_n(b'.' as u16, (self.dots + 1) as usize));
                         vui.blit_bar3(r, &t, colour, pen, l, m, rr, 320, 0, 1.0, 1, true);
                     } else {
-                        vui.blit_bar3(r, &wide(&c.name), colour, pen, l, m, rr, 320, 0, 1.0, 1, true);
+                        lang::plain(|| vui.blit_bar3(r, &wide(&c.name), colour, pen, l, m, rr, 320, 0, 1.0, 1, true));
                     }
                 }
                 None => vui.blit_bar3(r, &word(219), if slot == self.sel { yellow } else { grey }, pen, l, m, rr, 320, 0, 1.0, 1, true),
@@ -610,7 +664,23 @@ impl CharSelect {
         let in_cust = self.child == Some(Child::Cust);
         // `ShowCharacter`, the flourish, `ApplyCamera`, and the scene into its viewport
         let mut stage = stage;
+        if self.redress
+            && let (Some(g), Some(lib)) = (cx.gpu.as_mut(), cx.lib)
+        {
+            self.redress = false;
+            if let (Some(f), Some(c)) = (self.figure.as_mut(), chars.get(self.sel as usize)) {
+                let (model, race_look) = c.preview(&c.options);
+                if f.redress(lib, g, model, look_of(c, true), race_look, c.weapons, cx.now) {
+                    self.attack_slot = attack_slot(c);
+                } else {
+                    // another body: shown anew
+                    self.figure = None;
+                }
+            }
+        }
+        let waits = self.look_waits(cx.now);
         if self.figure.is_none()
+            && !waits
             && self.sel < count
             && !in_cust
             && let (Some(g), Some(lib), Some(st)) = (cx.gpu.as_mut(), cx.lib, stage.as_deref_mut())
@@ -652,7 +722,7 @@ impl CharSelect {
                 st.cam.set_def_orbit_pitch_angle(f(p));
                 st.cam.set_orbit_distance(f(d));
             }
-            st.cam.orbit_right(F::new(0.3));
+            st.orbit(0.3);
             st.process(cx.now);
             // the cape its record wears now (the server's list of them comes
             // after the characters', `cape`)
@@ -742,6 +812,19 @@ impl CharSelect {
         }
     }
 
+    /// A frame of the display's between two of the game's: the 3D alone moved
+    /// on (`Stage::between`, the character's animation and the particles by
+    /// the clock), under the windows the last of the game's frames drew.
+    pub fn between(&mut self, lib: &esf::Library, g: &crate::play::Gpu, st: &mut Stage, now: i64) {
+        if self.child == Some(Child::Cust) {
+            self.cust.between(lib, g, st, now);
+        } else if self.shown
+            && let Some(f) = self.figure.as_mut()
+        {
+            f.between(lib, g, st, now);
+        }
+    }
+
     /// `ShowCharacter`: the record's model at its place, dressed, its items
     /// in hand; the camera aimed at it; the race's music when the race is
     /// another.
@@ -758,16 +841,17 @@ impl CharSelect {
             f.wear_cape(lib, g, c.cape);
         }
         self.show_time = now + 5000;
+        self.redress = false;
         self.attack_slot = -1;
         if let Some(f) = self.figure.as_mut() {
             for i in 0..2 {
-                if c.weapons[i] != 0 && c.attack[i] != 0 {
-                    if let Some(id) = attack_action(c.attack, i) {
-                        f.set_action(id);
-                    }
-                    self.attack_slot = i as i32;
+                if armed(c, i)
+                    && let Some(id) = attack_action(c.attack, i)
+                {
+                    f.set_action(id);
                 }
             }
+            self.attack_slot = attack_slot(c);
         }
         st.aim(at, hpr);
         if race != self.last_race {
@@ -1194,6 +1278,20 @@ mod tests {
     /// the mastery points ("1 CM" alone singular) and the race between them, a
     /// server's race by the server's name, a game race in the game's words.
     #[test]
+    fn a_figure_waits_for_the_live_list_and_no_longer_than_its_limit() {
+        let mut s = CharSelect::default();
+        assert!(!s.look_waits(100), "no wait was asked");
+        s.wait_for_look();
+        assert!(s.look_waits(200));
+        assert!(s.look_waits(200 + LOOK_WAIT - 1));
+        assert!(!s.look_waits(200 + LOOK_WAIT), "a server that never sends one");
+        s.wait_for_look();
+        assert!(s.look_waits(5000));
+        s.look_came();
+        assert!(!s.look_waits(5001), "the live list came");
+    }
+
+    #[test]
     fn the_info_lines() {
         let word = |id: i32| wide(&format!("w{id}"));
         let race_name = |race: i32| wide(&format!("race{race}"));
@@ -1271,6 +1369,28 @@ mod tests {
         d.key(139, true, 0, &chars, 1, &mut cues, &mut reqs);
         d.key(134, true, 0, &chars, 1, &mut cues, &mut reqs);
         assert_eq!(d.pending().2, true, "the delete question for the fallen one");
+    }
+
+    /// The list again (`list_replaced`): the same character drawn otherwise is
+    /// dressed again where it stands; another at the slot, or none, is made
+    /// anew; the same list changes nothing. Its armed hands (`attack_slot`).
+    #[test]
+    fn a_list_in_another_look_dresses_the_same_character_again() {
+        let a = CharRecord { weapons: [5, 0, 0], attack: [1, 0, 0], ..rec("A", 1) };
+        let live = CharRecord { weapons: [5, 6, 0], attack: [1, 1, 0], ..a.clone() };
+        let after = |old: Option<&CharRecord>, new: Option<&CharRecord>| {
+            let mut s = CharSelect::default();
+            s.list_replaced(old, new);
+            s.redress
+        };
+        assert!(after(Some(&a), Some(&live)), "the same character, two weapons now");
+        assert!(!after(Some(&a), Some(&rec("B", 2))), "the control: another character");
+        assert!(!after(Some(&a), None) && !after(None, Some(&a)), "the control: a slot emptied or filled");
+        assert!(!after(Some(&a), Some(&a)), "the control: the same list");
+        assert_eq!([attack_slot(&rec("C", 3)), attack_slot(&a), attack_slot(&live)], [-1, 0, 1]);
+        let mut s = CharSelect::default();
+        s.relook();
+        assert!(s.redress, "the server's race looks changed");
     }
 
     /// `ShowCharacter`'s place: the race's, or the capped hall for the

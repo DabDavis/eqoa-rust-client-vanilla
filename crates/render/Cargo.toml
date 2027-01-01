@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 bytemuck = { version = "1.25.2", features = ["derive"] }
 esf.workspace = true
+lang.workspace = true
 glam = "0.34.1"
 # `counters`: the device counts its buffers and bind groups and the bytes
 # under its buffers and textures, which the log's memory line reads (the
@@ -19,6 +20,10 @@ web-time.workspace = true
 # calls, which say when they fail (`BufferInit`, `read_mapped`)
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 js-sys = "0.3.106"
+
+# all of the crate's `thread_local!`s over one of the 128 keys Android has
+[target.'cfg(target_os = "android")'.dependencies]
+locals.workspace = true
 
 [dev-dependencies]
 iso.workspace = true

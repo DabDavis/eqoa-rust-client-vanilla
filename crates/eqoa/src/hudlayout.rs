@@ -27,6 +27,11 @@
 //!   `hud-<n>.opt`, `settings::hud_layout`; in a page the origin's storage),
 //!   and read at the next start. Reset HUD (Extended, the bar's Reset, `/hud
 //!   reset`) puts every piece back at once and keeps that.
+//! - Each shape of screen keeps a layout of its own (`Shapes`, Live petition
+//!   7668): what is moved in full screen stays in full screen, and the
+//!   window's comes back with the window. A shape nothing was moved on has
+//!   the layout made on the one nearest it. A named layout (`/hud save`) is
+//!   one of them, and put on the screen it is loaded on.
 //! - Every piece has corner grips in Move HUD. The PC and Controller
 //!   interfaces keep their positions, pins and sizes separately.
 
@@ -61,6 +66,7 @@ pub enum Piece {
     Chat1,
     Chat2,
     Chat3,
+    Chat4,
     Settings,
     /// the breath gauge, under water
     Breath,
@@ -86,6 +92,10 @@ pub enum Piece {
     Focus,
     /// The minimap's hover card. It follows the mark until placed in Move HUD.
     MapTooltip,
+    /// A spell's description under the mouse on the bars (`spellgems`; jibrish,
+    /// 2026-12-28: "make sure spell tooltips are moveable with /hud on both
+    /// ui's"). It goes by its bar until placed. Move HUD shows a sample.
+    SpellTooltip,
     /// Combat Text's left row, the player's hits (`damage`, Split Rows;
     /// jibrish, 2026-12-11: "make sure these are moveable in /hud"): its
     /// column is noted whether or not a number is up, so it is outlined and
@@ -97,15 +107,17 @@ pub enum Piece {
     /// The mail icon (`mailicon`), at the lowest free spot of the right edge
     /// until placed (`stack_mail`); a click there in play goes through.
     Mail,
+    /// One-Handed Mode's button strip (`onehand`)
+    OneHand,
 }
 
 /// Each piece, in `Piece`'s order.
-pub const PIECES: [Piece; 28] = [
+pub const PIECES: [Piece; 31] = [
     Piece::Player, Piece::Group, Piece::Pet, Piece::Target, Piece::TargetOfTarget, Piece::Minimap, Piece::Quests,
-    Piece::Meter, Piece::Faction, Piece::Effects, Piece::Chat, Piece::Chat1, Piece::Chat2, Piece::Chat3,
+    Piece::Meter, Piece::Faction, Piece::Effects, Piece::Chat, Piece::Chat1, Piece::Chat2, Piece::Chat3, Piece::Chat4,
     Piece::Settings, Piece::Breath, Piece::QuickMenus, Piece::SpellBars, Piece::UtilityBars,
-    Piece::EquipmentBar, Piece::TargetInfo, Piece::RaidPrompts, Piece::Stats, Piece::Focus, Piece::MapTooltip,
-    Piece::HitRow, Piece::TakenRow, Piece::Mail,
+    Piece::EquipmentBar, Piece::TargetInfo, Piece::RaidPrompts, Piece::Stats, Piece::Focus, Piece::MapTooltip, Piece::SpellTooltip,
+    Piece::HitRow, Piece::TakenRow, Piece::Mail, Piece::OneHand,
 ];
 const N: usize = PIECES.len();
 
@@ -157,6 +169,7 @@ impl Piece {
             Piece::Chat1 => Some(1),
             Piece::Chat2 => Some(2),
             Piece::Chat3 => Some(3),
+            Piece::Chat4 => Some(4),
             _ => None,
         }
     }
@@ -188,6 +201,7 @@ impl Piece {
             Piece::Chat1 => "chat1",
             Piece::Chat2 => "chat2",
             Piece::Chat3 => "chat3",
+            Piece::Chat4 => "chat4",
             Piece::Settings => "settings",
             Piece::Breath => "breath",
             Piece::QuickMenus => "quickbars",
@@ -199,9 +213,11 @@ impl Piece {
             Piece::Stats => "stats",
             Piece::Focus => "focus",
             Piece::MapTooltip => "maptip",
+            Piece::SpellTooltip => "spelltip",
             Piece::HitRow => "combat-out",
             Piece::TakenRow => "combat-in",
             Piece::Mail => "mail",
+            Piece::OneHand => "onehand",
         }
     }
 
@@ -222,6 +238,7 @@ impl Piece {
             Piece::Chat1 => "Chat Tab 1",
             Piece::Chat2 => "Chat Tab 2",
             Piece::Chat3 => "Chat Tab 3",
+            Piece::Chat4 => "Chat Tab 4",
             Piece::Settings => "Settings",
             Piece::Breath => "Breath",
             Piece::QuickMenus => "Quick Bars",
@@ -233,9 +250,11 @@ impl Piece {
             Piece::Stats => "Stat Window",
             Piece::Focus => "Focus Target",
             Piece::MapTooltip => "Map Tooltip",
+            Piece::SpellTooltip => "Spell Tooltip",
             Piece::HitRow => "Your Hits",
             Piece::TakenRow => "Hits on You",
             Piece::Mail => "Mail",
+            Piece::OneHand => "One-Handed Buttons",
         }
     }
 
@@ -243,12 +262,14 @@ impl Piece {
     /// across a wider window and up or down a taller one.
     pub fn own(self) -> (Edge, Edge) {
         match self {
-            Piece::Player | Piece::Group | Piece::Pet | Piece::Effects | Piece::MapTooltip => (Edge::Start, Edge::Start),
+            Piece::Player | Piece::Group | Piece::Pet | Piece::Effects | Piece::MapTooltip | Piece::SpellTooltip => (Edge::Start, Edge::Start),
             Piece::Target | Piece::TargetOfTarget | Piece::Focus => (Edge::Start, Edge::End),
             Piece::Stats => (Edge::Start, Edge::Middle),
             Piece::TargetInfo => (Edge::End, Edge::Middle),
+            // the side the hand is on (`onehand::Layout::left`)
+            Piece::OneHand => (if crate::onehand::current().layout.left() { Edge::Start } else { Edge::End }, Edge::Middle),
             Piece::RaidPrompts | Piece::HitRow | Piece::TakenRow => (Edge::Middle, Edge::Middle),
-            Piece::Chat | Piece::Chat1 | Piece::Chat2 | Piece::Chat3 | Piece::Settings | Piece::SpellBars | Piece::EquipmentBar | Piece::Mail => (Edge::End, Edge::End),
+            Piece::Chat | Piece::Chat1 | Piece::Chat2 | Piece::Chat3 | Piece::Chat4 | Piece::Settings | Piece::SpellBars | Piece::EquipmentBar | Piece::Mail => (Edge::End, Edge::End),
             Piece::Minimap | Piece::Quests | Piece::Meter | Piece::Faction | Piece::Breath | Piece::QuickMenus => (Edge::End, Edge::Start),
             // the side Utility Bar Layout draws them at (`Play::draw_hud`)
             Piece::UtilityBars => match crate::settings::utility_layout() {
@@ -286,6 +307,11 @@ impl Beyond {
     /// The screen, in frame pixels.
     pub fn screen(self) -> [f32; 4] {
         [-self.side, -self.top, SCREEN_W + self.side, SCREEN_H + self.top]
+    }
+
+    /// How far another screen's shape is from this one's (frame pixels).
+    fn apart(self, other: Beyond) -> f32 {
+        (self.side - other.side).abs().max((self.top - other.top).abs())
     }
 }
 
@@ -438,6 +464,117 @@ impl Layout {
     }
 }
 
+/// Screens less than this apart (`Beyond::apart`) are one shape: under what a
+/// title bar and a taskbar take from full screen on the largest monitors (15).
+const SAME_SHAPE: f32 = 12.0;
+
+/// The shapes' layouts kept at most: past it, the one changed longest ago goes.
+const SHAPES_MOST: usize = 6;
+
+/// The layouts kept, one for each shape of screen the HUD was arranged on,
+/// the one changed last first (Live petition 7668: full screen and a window
+/// had one between them, and what was moved in the one lay over other pieces
+/// in the other). One with no shape is a file's from before shapes were kept,
+/// and is the first screen's it is drawn on.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Shapes(Vec<(Option<Beyond>, Layout)>);
+
+impl Shapes {
+    /// `to_text` read back; a line that does not read is left out.
+    fn from_text(s: &str) -> Shapes {
+        let mut shape = None;
+        let mut others: Vec<(Beyond, String)> = Vec::new();
+        for line in s.lines() {
+            let mut words = line.split_whitespace();
+            let kind = words.next();
+            if !matches!(kind, Some("shape" | "own")) {
+                continue;
+            }
+            let mut number = || words.next()?.parse::<f32>().ok().filter(|n| (0.0..10_000.0).contains(n));
+            let (Some(side), Some(top)) = (number(), number()) else { continue };
+            let b = Beyond { side, top };
+            if kind == Some("shape") {
+                shape = Some(b);
+                continue;
+            }
+            let rest = words.collect::<Vec<_>>().join(" ") + "\n";
+            match others.iter_mut().find(|(o, _)| *o == b) {
+                Some((_, text)) => text.push_str(&rest),
+                None => others.push((b, rest)),
+            }
+        }
+        let last = Layout::from_text(s);
+        let mut kept = Shapes(Vec::new());
+        if last != Layout::default() || shape.is_some() || !others.is_empty() {
+            kept.0.push((shape, last));
+        }
+        kept.0.extend(others.into_iter().map(|(b, text)| (Some(b), Layout::from_text(&text))));
+        kept.0.truncate(SHAPES_MOST);
+        kept
+    }
+
+    /// As `hud.opt` keeps them: the layout changed last as `Layout` writes it
+    /// (what a client from before shapes reads, the other lines passed over)
+    /// and its shape, `shape <side> <top>`; then the others', each line after
+    /// `own <side> <top>`, that alone for one with nothing moved. Nothing with
+    /// nothing moved on any.
+    fn to_text(&self) -> String {
+        let mut s = String::new();
+        for (i, (shape, l)) in self.0.iter().enumerate() {
+            let text = l.to_text();
+            if i == 0 {
+                s.push_str(&text);
+            }
+            let Some(b) = shape else { continue };
+            if i == 0 {
+                s.push_str(&format!("shape {} {}\n", b.side, b.top));
+            } else if text.is_empty() {
+                s.push_str(&format!("own {} {}\n", b.side, b.top));
+            } else {
+                text.lines().for_each(|line| s.push_str(&format!("own {} {} {line}\n", b.side, b.top)));
+            }
+        }
+        s
+    }
+
+    /// Where the layout is of the shape nearest `b`.
+    fn nearest(&self, b: Beyond) -> Option<usize> {
+        let far = |i: usize| self.0[i].0.map_or(f32::MAX, |s| s.apart(b));
+        (0..self.0.len()).min_by(|&i, &j| far(i).total_cmp(&far(j)))
+    }
+
+    /// The layout on screen `b`: its shape's, or while it has none the one
+    /// made on the shape nearest it.
+    fn on(&mut self, b: Beyond) -> Layout {
+        for (shape, _) in &mut self.0 {
+            shape.get_or_insert(b);
+        }
+        self.nearest(b).map_or_else(Layout::default, |i| self.0[i].1)
+    }
+
+    /// `l` is the layout on screen `b` (before a first frame has said which,
+    /// the one read first), kept as its shape's own unless it is what the
+    /// shape has without one.
+    fn put(&mut self, b: Option<Beyond>, l: Layout) {
+        let near = b.map_or_else(|| (!self.0.is_empty()).then_some(0), |b| self.nearest(b));
+        let own = near.filter(|&i| b.is_none_or(|b| self.0[i].0.is_some_and(|s| s.apart(b) < SAME_SHAPE)));
+        if own.is_some() || near.is_none_or(|i| self.0[i].1 != l) {
+            let shape = own.map_or(b, |i| self.0.remove(i).0);
+            self.0.insert(0, (shape, l));
+            self.0.truncate(SHAPES_MOST);
+        }
+        if self.0.iter().all(|(_, l)| *l == Layout::default()) {
+            self.0.clear();
+        }
+    }
+}
+
+/// A kept layout's text with only what reads (`settings::transfer`'s, from
+/// another device or a player's code).
+pub fn clean_text(s: &str) -> String {
+    Shapes::from_text(s).to_text()
+}
+
 /// A drag under way: the piece, where the press was and how far the piece
 /// was moved then (frame pixels).
 #[derive(Clone, Copy, Debug)]
@@ -497,7 +634,11 @@ pub enum Button {
 struct State {
     /// the window's place the layout was read for (`multibox`)
     read_for: Option<(usize, bool)>,
+    /// the layout on the screen now, the layouts kept, and that screen (none
+    /// before a first frame: `on_screen`)
     layout: Layout,
+    shapes: Shapes,
+    on: Option<Beyond>,
     unlocked: bool,
     /// each piece's rectangle as drawn in the last HUD frame (frame pixels,
     /// moved), and where the game put it (unmoved); those of the frame being
@@ -531,7 +672,9 @@ fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
         let mut s = s.borrow_mut();
         let me = crate::settings::hud_cache_key();
         if s.read_for != Some(me) {
-            *s = State { read_for: Some(me), layout: Layout::from_text(&crate::settings::hud_layout()), ..State::default() };
+            let shapes = Shapes::from_text(&crate::settings::hud_layout());
+            let layout = shapes.0.first().map_or_else(Layout::default, |(_, l)| *l);
+            *s = State { read_for: Some(me), layout, shapes, ..State::default() };
         }
         f(&mut s)
     })
@@ -583,7 +726,22 @@ pub fn set_unlocked(on: bool) {
     finish_drag(ended);
 }
 
-/// Every piece where the game puts it, kept so.
+/// The HUD is drawn next on screen `b`: one of another shape than the last
+/// frame's brings its own layout (`Shapes`). A drag under way ends where it
+/// got to, kept for the screen it was made on.
+pub fn on_screen(b: Beyond) {
+    let Some(drag) = with(|s| (s.on != Some(b)).then(|| s.drag.take())) else { return };
+    finish_drag(drag);
+    with(|s| {
+        s.layout = s.shapes.on(b);
+        // measured on the last one: by it a piece would be brought in from
+        // where it is not for a frame
+        s.natural = [None; N];
+        s.on = Some(b);
+    });
+}
+
+/// Every piece where the game puts it on this shape of screen, kept so.
 pub fn reset() {
     with(|s| {
         s.layout = Layout::default();
@@ -593,10 +751,12 @@ pub fn reset() {
 }
 
 /// One piece where the game (or the client, for its own) puts it, kept so:
-/// Utility Bar Layout turned puts the Utility Bars where it has them.
+/// Utility Bar Layout turned puts the Utility Bars where it has them, on every
+/// shape of screen.
 pub fn reset_piece(piece: Piece) {
     with(|s| {
         s.layout.set(piece, None);
+        s.shapes.0.iter_mut().for_each(|(_, l)| l.set(piece, None));
         if s.drag.is_some_and(|d| d.piece == piece) {
             s.drag = None;
         }
@@ -604,9 +764,13 @@ pub fn reset_piece(piece: Piece) {
     keep();
 }
 
-/// The layout kept for this window (`settings::save_hud_layout`).
+/// The layout kept for this window (`settings::save_hud_layout`), as its
+/// screen's shape has it.
 fn keep() {
-    let text = with(|s| s.layout.to_text());
+    let text = with(|s| {
+        s.shapes.put(s.on, s.layout);
+        s.shapes.to_text()
+    });
     crate::settings::save_hud_layout(&text);
 }
 
@@ -629,9 +793,9 @@ pub fn stack_pet(down: i32, pet: [i32; 4], group: [f32; 4], b: Beyond) {
 
 /// What the mail icon keeps off: the pieces that stand in play. Not the ones
 /// that come and go over them (a window, a tooltip, Combat Text's numbers).
-const MAIL_KEEPS_OFF: [Piece; 21] = [
+const MAIL_KEEPS_OFF: [Piece; 22] = [
     Piece::Player, Piece::Group, Piece::Pet, Piece::Target, Piece::TargetOfTarget, Piece::Minimap, Piece::Quests,
-    Piece::Meter, Piece::Faction, Piece::Effects, Piece::Chat, Piece::Chat1, Piece::Chat2, Piece::Chat3,
+    Piece::Meter, Piece::Faction, Piece::Effects, Piece::Chat, Piece::Chat1, Piece::Chat2, Piece::Chat3, Piece::Chat4,
     Piece::Settings, Piece::Breath, Piece::QuickMenus, Piece::SpellBars, Piece::UtilityBars,
     Piece::EquipmentBar, Piece::Stats,
 ];
@@ -703,7 +867,7 @@ fn shift_in(s: &State, piece: Piece, b: Beyond) -> [f32; 2] {
         None => return [0.0; 2],
     };
     match s.natural[piece.index()] {
-        Some(n) if s.read_for.is_some_and(|(_, pc)| pc) && s.layout.get(piece).is_none() && matches!(piece, Piece::Chat1 | Piece::Chat2 | Piece::Chat3) => {
+        Some(n) if s.read_for.is_some_and(|(_, pc)| pc) && s.layout.get(piece).is_none() && matches!(piece, Piece::Chat1 | Piece::Chat2 | Piece::Chat3 | Piece::Chat4) => {
             place_detached(s, piece, b, n, raw)
         }
         Some(n) => clamp(raw, n, b),
@@ -716,7 +880,7 @@ fn shift_in(s: &State, piece: Piece, b: Beyond) -> [f32; 2] {
 /// priority so two panes never keep stepping around each other across frames.
 fn place_detached(s: &State, piece: Piece, b: Beyond, n: [f32; 4], preferred: [f32; 2]) -> [f32; 2] {
     let mut obstacles = s.drawn;
-    for p in [Piece::Chat1, Piece::Chat2, Piece::Chat3] {
+    for p in [Piece::Chat1, Piece::Chat2, Piece::Chat3, Piece::Chat4] {
         if p == piece || (p.index() > piece.index() && s.layout.get(p).is_none()) {
             obstacles[p.index()] = None;
         }
@@ -769,6 +933,7 @@ fn pc_offset(piece: Piece, b: Beyond, layout: &Layout) -> Option<[f32; 2]> {
     // a chat row: Chat Text Size less 4 (17 at the game's)
     let row = f32::from(c.chat_text_size.clamp(crate::settings::CHAT_TEXT_MIN, crate::settings::CHAT_TEXT_MAX)) - 4.0;
     let pane_height = (c.chat_rows as f32 * row + 76.0) * chat;
+    let tab_height = |i: usize, p| (c.chat_pane_sizes[i].map_or(c.chat_rows, |s| s[1]) as f32 * row + 76.0) * factor(p);
     let gear_lift = if 171.0 * factor(Piece::EquipmentBar) + 8.0 > side_room { (spell_height - 40.0 * k).max(0.0) } else { 0.0 };
     let right_y = -122.0 * k - gear_lift;
     Some(match piece {
@@ -797,7 +962,8 @@ fn pc_offset(piece: Piece, b: Beyond, layout: &Layout) -> Option<[f32; 2]> {
             [left + dx, main_y - pane_height]
         }
         Piece::Chat2 => [-8.0, right_y],
-        Piece::Chat3 => [-8.0, right_y - (c.chat_pane_sizes[1].map_or(c.chat_rows, |s| s[1]) as f32 * row + 76.0) * factor(Piece::Chat2)],
+        Piece::Chat3 => [-8.0, right_y - tab_height(1, Piece::Chat2)],
+        Piece::Chat4 => [-8.0, right_y - tab_height(1, Piece::Chat2) - tab_height(2, Piece::Chat3)],
         Piece::EquipmentBar => [-8.0, 94.0 * factor(piece) - gear_lift],
         Piece::UtilityBars if c.utility_layout == crate::hudmenu::UtilityLayout::Below => [-8.0, 94.0 * factor(piece) - gear_lift],
         _ => return None,
@@ -818,6 +984,8 @@ pub fn scale(piece: Piece, b: Beyond) -> HudScale {
     let (corner, offset) = anchor(piece, b);
     let windowed = matches!(piece, Piece::RaidPrompts | Piece::TargetInfo) && !crate::settings::pc_mode();
     let global = if windowed { 1.0 } else { crate::settings::client().display_ui().hud_scale as f32 / 100.0 };
+    // On-Screen Button Size
+    let global = if piece == Piece::OneHand { global * f32::from(crate::onehand::current().size) / 100.0 } else { global };
     HudScale { origin: [corner[0] + offset[0], corner[1] + offset[1]], factor: global * (f32::from(piece_scale_percent(piece)) / 100.0) }
 }
 
@@ -1113,10 +1281,11 @@ pub fn drag_to(p: [f32; 2], b: Beyond) {
         let Some(n) = s.natural[i] else { return };
         let to = clamp(want, n, b);
         let rect = [n[0] + to[0], n[1] + to[1], n[2] + to[0], n[3] + to[1]];
-        // The tooltip's zero is the screen corner. None follows the minimap.
+        // A tooltip's zero is the screen corner. None follows the minimap or
+        // the spell's bar.
         // Nor the pet's while it is under the group: none goes back there. Nor
         // the mail icon's while it is up off the corner, the same way.
-        let kept = d.piece == Piece::MapTooltip || (d.piece == Piece::Pet && s.pet_stack != 0.0)
+        let kept = matches!(d.piece, Piece::MapTooltip | Piece::SpellTooltip) || (d.piece == Piece::Pet && s.pet_stack != 0.0)
             || (d.piece == Piece::Mail && s.mail_stack != [0.0; 2]);
         let place = (to != [0.0; 2] || kept).then(|| Place::of(d.piece, to, rect, b));
         s.layout.set(d.piece, place);
@@ -1235,10 +1404,15 @@ fn keep_profiles(list: &[(String, String)]) -> bool {
     crate::settings::save_hud_profiles(&profiles_text(list))
 }
 
-/// The layout now as `hud.opt` keeps it (`Layout::to_text`): a set's of
-/// Settings Transfer (`settings::transfer`).
+/// The layouts now as `hud.opt` keeps them (`Shapes::to_text`), this screen's
+/// first (what a client from before shapes reads): a set's of Settings
+/// Transfer (`settings::transfer`).
 pub fn layout_text() -> String {
-    with(|s| s.layout.to_text())
+    with(|s| {
+        let mut shapes = s.shapes.clone();
+        shapes.put(s.on, s.layout);
+        shapes.to_text()
+    })
 }
 
 /// Settings Transfer's named layouts (`settings::transfer::load`): a set's
@@ -1677,7 +1851,7 @@ mod tests {
         let r = at(FOUR);
         assert!(r[1] == natural[1] as f32 && r[2] <= 600.0 && r[2] > 560.0, "a column left: {r:?}");
         // a window over it and Combat Text's numbers do not move it
-        for p in [Piece::TargetInfo, Piece::HitRow, Piece::MapTooltip] {
+        for p in [Piece::TargetInfo, Piece::HitRow, Piece::MapTooltip, Piece::SpellTooltip] {
             drawn(p, [0.0, 0.0, 640.0, 448.0]);
             stack_mail(natural, FOUR, &[]);
             assert_eq!(shift(Piece::Mail, FOUR), [0.0; 2], "{p:?}");
@@ -1732,7 +1906,9 @@ mod tests {
     fn controller_hud_scale_sizes_and_points_at_every_piece() {
         testing_reset();
         crate::settings::testing::reset(false);
-        let legacy = crate::settings::ClientOptions { pc_mode: false, hud_scale: 75, ..Default::default() };
+        // (One-Handed Mode's strip has a size of its own over this one)
+        let onehand = crate::onehand::Settings { size: 100, ..Default::default() };
+        let legacy = crate::settings::ClientOptions { pc_mode: false, hud_scale: 75, onehand, ..Default::default() };
         crate::settings::set_client(legacy);
         let local = [40.0, 20.0];
         for b in [FOUR, WIDE, TALL] {
@@ -1968,6 +2144,137 @@ mod tests {
         let back = Layout::from_text(odd);
         assert_eq!(back.get(Piece::Chat), l.get(Piece::Chat));
         assert!(PIECES.iter().filter(|&&p| p != Piece::Chat).all(|&p| back.get(p).is_none()), "the rest unmoved: {back:?}");
+    }
+
+    /// The pet's bar on screen `b` as a frame draws it, moved as the player
+    /// has it there: the rectangle it covers.
+    fn pet_drawn(b: Beyond) -> [f32; 4] {
+        on_screen(b);
+        frame_begin();
+        let s = shift(Piece::Pet, b);
+        note(Piece::Pet, [20.0 - b.side + s[0], 20.0 - b.top + s[1], 194.0 - b.side + s[0], 66.0 - b.top + s[1]], s);
+        frame_end();
+        drawn(Piece::Pet).unwrap()
+    }
+
+    /// The pet's bar picked up as last drawn and moved `by`, not let go.
+    fn pet_dragged(b: Beyond, by: [f32; 2]) {
+        set_unlocked(true);
+        let r = drawn(Piece::Pet).unwrap();
+        let at = [(r[0] + r[2]) * 0.5, (r[1] + r[3]) * 0.5];
+        assert_eq!(press(at, b), Press::Piece(Piece::Pet));
+        drag_to([at[0] + by[0], at[1] + by[1]], b);
+    }
+
+    fn pet_moved(b: Beyond, by: [f32; 2]) {
+        pet_dragged(b, by);
+        assert!(release());
+        set_unlocked(false);
+    }
+
+    /// A 1920x1080 monitor's full screen, its maximized window (1920x1017) and
+    /// a phone held up.
+    const FULL: Beyond = Beyond { side: 78.0, top: 0.0 };
+    const WINDOW: Beyond = Beyond { side: 102.0, top: 0.0 };
+    const PHONE: Beyond = Beyond { side: 0.0, top: 468.0 };
+
+    /// Live petition 7668: full screen and the window each keep their own
+    /// layout, over a restart too. A shape nothing was moved on has the one
+    /// made on the shape nearest it; one near enough is that shape, and what
+    /// is moved there is moved on it. Reset is the shape's own.
+    #[test]
+    fn each_shape_of_screen_keeps_its_own_layout() {
+        testing_reset();
+        crate::settings::testing::reset(false);
+        assert_eq!(pet_drawn(WINDOW)[..2], [-82.0, 20.0], "where the game puts it");
+        pet_moved(WINDOW, [60.0, 40.0]);
+        assert_eq!(pet_drawn(WINDOW)[..2], [-22.0, 60.0]);
+        assert_eq!(pet_drawn(FULL)[..2], [2.0, 60.0], "not arranged there: the window's, as far from its side");
+        assert!(!crate::settings::hud_layout().contains("own "), "a look at a shape keeps nothing");
+        pet_moved(FULL, [0.0, 50.0]);
+        assert_eq!(pet_drawn(FULL)[..2], [2.0, 110.0]);
+        assert_eq!(pet_drawn(WINDOW)[..2], [-22.0, 60.0], "the window's comes back with the window");
+        assert_eq!(pet_drawn(FULL)[..2], [2.0, 110.0], "and full screen's with it");
+        assert_eq!(crate::settings::hud_layout(), "pet l 60 t 90\nshape 78 0\nown 102 0 pet l 60 t 40\n");
+        for (b, y) in [(WINDOW, 60.0), (FULL, 110.0), (WINDOW, 60.0)] {
+            testing_reset();
+            assert_eq!(pet_drawn(b)[1], y, "the next start on {b:?}");
+        }
+        // between them, by the nearest; 6 from full screen's is full screen's
+        assert_eq!(pet_drawn(Beyond { side: 95.0, top: 0.0 })[1], 60.0);
+        assert_eq!(pet_drawn(PHONE)[1], 110.0 - PHONE.top);
+        let near = Beyond { side: 84.0, top: 0.0 };
+        assert_eq!(pet_drawn(near)[1], 110.0);
+        pet_moved(near, [0.0, 10.0]);
+        assert_eq!((pet_drawn(FULL)[1], pet_drawn(WINDOW)[1]), (120.0, 60.0));
+        // Reset on the one leaves the other
+        on_screen(FULL);
+        reset();
+        assert_eq!((pet_drawn(FULL)[1], pet_drawn(WINDOW)[1]), (20.0, 60.0));
+        testing_reset();
+        assert_eq!((pet_drawn(FULL)[1], pet_drawn(WINDOW)[1]), (20.0, 60.0), "kept so");
+        reset();
+        assert_eq!(crate::settings::hud_layout(), "", "nothing moved on any");
+        testing_reset();
+    }
+
+    /// A file from before shapes were kept is the first screen's it is drawn
+    /// on; a client from before them reads the layout changed last out of a
+    /// file with them. A drag under way as the shape changes (full screen by
+    /// its key) ends there, kept for the screen it was made on. A named layout
+    /// goes on the screen it is loaded on alone; Utility Bar Layout's turn
+    /// puts its bars back on every one.
+    #[test]
+    fn a_layout_from_before_shapes_and_what_changes_with_them() {
+        testing_reset();
+        crate::settings::testing::reset(false);
+        assert!(crate::settings::save_hud_layout("pet l 60 t 40\nutilitybars l 5 t 5\n"));
+        assert_eq!(pet_drawn(WINDOW)[..2], [-22.0, 60.0]);
+        assert_eq!(pet_drawn(FULL)[..2], [2.0, 60.0]);
+        pet_dragged(FULL, [0.0, 50.0]);
+        assert_eq!(pet_drawn(WINDOW)[..2], [-22.0, 60.0], "the window's, no drag of it");
+        assert!(!dragging() && release() && !release(), "the press is still Move HUD's to let go");
+        set_unlocked(false);
+        let text = crate::settings::hud_layout();
+        assert_eq!(text, "pet l 60 t 90\nutilitybars l 5 t 5\nshape 78 0\nown 102 0 pet l 60 t 40\nown 102 0 utilitybars l 5 t 5\n");
+        assert_eq!(Layout::from_text(&text).to_text(), "pet l 60 t 90\nutilitybars l 5 t 5\n", "an earlier client's");
+        assert_eq!(layout_text(), "pet l 60 t 40\nutilitybars l 5 t 5\nshape 102 0\nown 78 0 pet l 60 t 90\nown 78 0 utilitybars l 5 t 5\n",
+            "Settings Transfer's holds them all, the one in view first");
+        assert_eq!(clean_text(&text), text);
+        // a named layout, made of the window's, put on full screen
+        assert!(save_profile("Window").contains("saved"));
+        pet_drawn(FULL);
+        reset_piece(Piece::UtilityBars);
+        assert!(!crate::settings::hud_layout().contains("utilitybars"), "back on both: {:?}", crate::settings::hud_layout());
+        assert!(load_profile("window").contains("loaded"));
+        assert_eq!((pet_drawn(FULL)[1], pet_drawn(WINDOW)[1]), (60.0, 60.0));
+        assert!(layout().get(Piece::UtilityBars).is_none(), "the window's as it was");
+        pet_moved(WINDOW, [0.0, 30.0]);
+        assert_eq!((pet_drawn(FULL)[1], pet_drawn(WINDOW)[1]), (60.0, 90.0));
+        testing_reset();
+    }
+
+    /// Lines of the shapes' that do not read are left out, and past the most
+    /// kept the one changed longest ago goes. The control: what was written
+    /// reads back.
+    #[test]
+    fn the_shapes_read_back_what_was_kept() {
+        let pet = |dy: f32| {
+            let mut l = Layout::default();
+            l.set(Piece::Pet, Some(Place { h: Edge::Start, dx: 1.0, v: Edge::Start, dy }));
+            l
+        };
+        let mut kept = Shapes::default();
+        for i in 0..SHAPES_MOST + 2 {
+            kept.put(Some(Beyond { side: 20.0 * i as f32, top: 0.0 }), pet(i as f32));
+        }
+        kept.put(Some(PHONE), Layout::default());
+        assert_eq!(kept.0.iter().map(|(b, _)| b.unwrap().side).collect::<Vec<_>>(), [0.0, 140.0, 120.0, 100.0, 80.0, 60.0]);
+        assert_eq!(Shapes::from_text(&kept.to_text()), kept, "the control: {}", kept.to_text());
+        let odd = "pet l 1 t 3\nshape 78 -1\nshape 78\nown 1e9 0 pet l 1 t 1\nown nan 0 pet l 1 t 1\nown 20 0 nothing l 1 t 1\nown 40 0 pet l 1 t 4\n";
+        let read = Shapes::from_text(odd);
+        assert_eq!(read.0, [(None, pet(3.0)), (Some(Beyond { side: 20.0, top: 0.0 }), Layout::default()), (Some(Beyond { side: 40.0, top: 0.0 }), pet(4.0))]);
+        assert_eq!(Shapes::from_text(""), Shapes::default());
     }
 
     /// Move HUD on: a press on a piece drawn picks it up (the smallest under

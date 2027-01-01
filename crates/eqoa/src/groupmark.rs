@@ -274,4 +274,23 @@ mod tests {
         p.map.key(key::SQUARE, false);
         assert_eq!(p.map.waypoint(0), Some(merchant), "the long press's release is nothing");
     }
+
+    /// A member called as a string of the client's keeps the name in a line
+    /// the client writes (`Play::tell_names`); once nobody known is called it
+    /// the string is translated again (the control, before and after).
+    #[test]
+    fn a_member_named_bank_stays_bank() {
+        let line = || lang::text("Bank joined the raid.").into_owned();
+        let _l = lang::testing("xx", "u\tBank\tBanco\nu\t{} joined the raid.\t{} entr\u{f3}.\n");
+        let mut p = play();
+        grouped(&mut p);
+        p.tell_names();
+        assert_eq!(line(), "Banco entr\u{f3}.");
+        let was = std::mem::replace(&mut p.group.members[1].name, "Bank\0\0".into());
+        p.tell_names();
+        assert_eq!((line().as_str(), &*lang::text("Bank")), ("Bank entr\u{f3}.", "Bank"));
+        p.group.members[1].name = was;
+        p.tell_names();
+        assert_eq!(line(), "Banco entr\u{f3}.");
+    }
 }

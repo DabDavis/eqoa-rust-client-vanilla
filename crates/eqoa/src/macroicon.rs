@@ -43,6 +43,14 @@ pub fn name(n: usize) -> &'static str {
     }
 }
 
+/// `name` as it is drawn: the bow is the weapon's, no emote's.
+pub fn shown(n: usize) -> std::borrow::Cow<'static, str> {
+    match name(n) {
+        "Bow" => lang::meaning("Bow", "weapon"),
+        name => name.into(),
+    }
+}
+
 /// A macro gem as a bar draws it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Plate {

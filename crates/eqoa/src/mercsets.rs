@@ -117,6 +117,8 @@ impl SetsPanel {
         e.set_multi_line(false);
         e.set_center([320, 180]);
         e.set_max_length(SET_NAME_MAX + 1);
+        // (`clean_name`: the server keeps ASCII ones)
+        e.set_letters(false);
         e.title = wide(match t {
             Typing::New => "Name the new spell set",
             Typing::Rename(_) => "Rename the spell set",

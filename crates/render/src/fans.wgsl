@@ -48,6 +48,11 @@ fn storm_fog(per_vertex: f32, rel: vec3<f32>) -> f32 {
     let d = clamp((frame.fog.y - length(rel)) / (frame.fog.y - frame.fog.x), 0.0, 1.0);
     return mix(per_vertex, d, w);
 }
+
+// How much of what is seen at `rel` is a storm's fog (shader.wgsl's).
+fn storm_share(rel: vec3<f32>) -> f32 {
+    return clamp(frame.fog.w, 0.0, 1.0) * clamp((length(rel) - frame.fog.x) / (frame.fog.y - frame.fog.x), 0.0, 1.0);
+}
 @group(1) @binding(0) var tex: texture_2d<f32>;
 @group(1) @binding(1) var samp: sampler;
 
@@ -129,6 +134,14 @@ fn shade(i: VsOut) -> vec4<f32> {
 @fragment
 fn fs_main(i: VsOut) -> @location(0) vec4<f32> {
     return shade(i);
+}
+
+// A fan added to what is behind it, or taken from it: a storm's fog only
+// fades it (shader.wgsl's `fogged`).
+@fragment
+fn fs_added(i: VsOut) -> @location(0) vec4<f32> {
+    let c = shade(i);
+    return vec4<f32>(max(c.rgb - frame.fog_color.rgb * storm_share(i.rel), vec3<f32>(0.0)), c.a);
 }
 
 // The fans a PS2 frame keeps (`fog16.wgsl`): each adds its alpha a, a times

@@ -15,6 +15,11 @@
 //! asked for (`under_wine`). `WGPU_BACKEND` set by hand wins over all of it.
 //! Each step goes in the log, which says where a start stopped.
 //!
+//! A Windows start whose adapter draws without the graphics card asks OpenGL
+//! for the card (`Start::wants_card`), under a marker of its own word: what
+//! OpenGL cannot give leaves the start as it was, and a death there is not
+//! tried again.
+//!
 //! A DirectX 12 kept so never traces rays here (wgpu's DirectX 12 compiles
 //! with FXC: no ray queries), so Ray Tracing turned on looks at the
 //! machine's Vulkan in play and, where its adapter traces, the device is
@@ -36,6 +41,13 @@ const FOR_TRACING: &str = "for-ray-tracing";
 /// failed: Ray Tracing tries Vulkan by itself no more, only when the player
 /// turns it on again (`turned_on`).
 const DIED_TRACING: &str = "vulkan-died-tracing";
+/// The word a marker carries while OpenGL is asked for the graphics card
+/// (`Start::for_card`): a death there is OpenGL's, on a machine the game
+/// runs on without it.
+const FOR_CARD: &str = "for-the-card";
+/// The word `gpu.opt` keeps once OpenGL stopped a start so: it is asked for
+/// the card here no more.
+const DIED_CARD: &str = "opengl-died-for-the-card";
 
 /// Whether this run's start chose its API (`Start::begin`; not under
 /// `WGPU_BACKEND`, nor offscreen): only then does Ray Tracing try another.
@@ -62,6 +74,9 @@ pub struct Start {
     /// the start that died was Ray Tracing's try of Vulkan: kept with
     /// `DIED_TRACING`
     died_tracing: bool,
+    /// OpenGL is not asked for the graphics card: it stopped a start here
+    /// (`DIED_CARD`), or `WGPU_BACKEND` chooses
+    no_opengl: bool,
 }
 
 /// This window's marker and `gpu.opt`, in the config directory: a window's
@@ -78,9 +93,27 @@ fn has(text: &str, word: &str) -> bool {
     text.split_whitespace().any(|w| w == word)
 }
 
-/// What `gpu.opt` keeps of `b`, with Ray Tracing's try's death (`died`).
-fn kept_text(b: Backends, died: bool) -> String {
-    if died { format!("{} {DIED_TRACING}", names(b)) } else { names(b) }
+/// What `gpu.opt` keeps of `b`, with the deaths of Ray Tracing's try
+/// (`tracing`) and of OpenGL's for the card (`card`); empty where there is
+/// nothing to keep.
+fn kept_text(b: Backends, tracing: bool, card: bool) -> String {
+    let mut v = vec![names(b)];
+    if tracing {
+        v.push(DIED_TRACING.to_string());
+    }
+    if card {
+        v.push(DIED_CARD.to_string());
+    }
+    v.retain(|w| !w.is_empty());
+    v.join(" ")
+}
+
+/// `gpu.opt` (`k`) without the API it keeps. OpenGL's word stays
+/// (`DIED_CARD`), Ray Tracing's where `tracing`; no file where none is left.
+fn forget(k: &std::path::Path, tracing: bool) {
+    let Ok(text) = std::fs::read_to_string(k) else { return };
+    let words = kept_text(Backends::empty(), tracing && has(&text, DIED_TRACING), has(&text, DIED_CARD));
+    let _ = if words.is_empty() { std::fs::remove_file(k) } else { std::fs::write(k, words) };
 }
 
 /// The APIs named as the marker and `gpu.opt` keep them.
@@ -197,7 +230,7 @@ impl Start {
     pub fn begin() -> Start {
         if std::env::var_os("WGPU_BACKEND").is_some() {
             eprintln!("graphics: WGPU_BACKEND chooses");
-            return Start { marker: None, kept_path: None, backends: None, keep: false, died_tracing: false };
+            return Start { marker: None, kept_path: None, backends: None, keep: false, died_tracing: false, no_opengl: true };
         }
         CHOSE.store(true, Ordering::Relaxed);
         let (marker, kept_path) = files();
@@ -207,13 +240,24 @@ impl Start {
     /// `begin` with its files named.
     fn from_files(marker: Option<PathBuf>, kept_path: Option<PathBuf>) -> Start {
         let died_text = marker.as_ref().and_then(|m| std::fs::read_to_string(m).ok());
-        let kept_text = kept_path.as_ref().and_then(|k| std::fs::read_to_string(k).ok());
-        let died = died_text.as_deref().map(parse);
-        let kept = kept_text.as_deref().map(parse);
+        let kept_words = kept_path.as_ref().and_then(|k| std::fs::read_to_string(k).ok());
+        let kept = kept_words.as_deref().map(parse);
+        // OpenGL, asked for the card, stopped the last start: the APIs the
+        // game runs on did not, and OpenGL is not asked so again
+        let card_died = died_text.as_deref().is_some_and(|t| has(t, FOR_CARD));
+        let died = died_text.as_deref().filter(|_| !card_died).map(parse);
+        let no_opengl = card_died || kept_words.as_deref().is_some_and(|t| has(t, DIED_CARD));
+        if card_died {
+            eprintln!("graphics: OpenGL stopped the last start as it was asked for the graphics card: not asked again (gpu.opt)");
+            if let Some(k) = &kept_path {
+                let tracing = kept_words.as_deref().is_some_and(|t| has(t, DIED_TRACING));
+                let _ = std::fs::write(k, kept_text(kept.unwrap_or(Backends::empty()), tracing, true));
+            }
+        }
         // Ray Tracing's try of Vulkan died (its marker's word), or one did
         // before (`gpu.opt`'s): not tried by itself again
         let died_tracing = died_text.as_deref().is_some_and(|t| has(t, FOR_TRACING));
-        DIED.store(died_tracing || kept_text.as_deref().is_some_and(|t| has(t, DIED_TRACING)), Ordering::Relaxed);
+        DIED.store(died_tracing || kept_words.as_deref().is_some_and(|t| has(t, DIED_TRACING)), Ordering::Relaxed);
         if died_tracing {
             eprintln!("graphics: the last try of Vulkan for Ray Tracing stopped the game: Ray Tracing tries it again only when turned on again");
         }
@@ -232,7 +276,7 @@ impl Start {
         if died.is_some() && backends.is_none() {
             // what was kept died too: forget it
             if let Some(k) = &kept_path {
-                let _ = std::fs::remove_file(k);
+                forget(k, false);
             }
         }
         let backends = instance_backends(backends, cfg!(windows), wine);
@@ -240,22 +284,56 @@ impl Start {
         if let Some(m) = &marker {
             let _ = std::fs::write(m, names(trying));
         }
-        Start { marker, kept_path, backends, keep, died_tracing }
+        Start { marker, kept_path, backends, keep, died_tracing, no_opengl }
     }
 
     /// What the start chose gave the window no adapter, and `now` is tried
-    /// (`candidates`): what was kept is forgotten (but for Ray Tracing's
-    /// word), and the marker names what is tried now.
+    /// (`candidates`): what was kept is forgotten (but for its words), and
+    /// the marker names what is tried now.
     pub fn no_adapter(&mut self, now: Option<Backends>) {
-        if let Some(k) = &self.kept_path
-            && let Ok(text) = std::fs::read_to_string(k)
-        {
-            let _ = if has(&text, DIED_TRACING) { std::fs::write(k, DIED_TRACING) } else { std::fs::remove_file(k) };
+        if let Some(k) = &self.kept_path {
+            forget(k, true);
         }
         self.keep = false;
         self.backends = now;
         if let Some(m) = &self.marker {
             let _ = std::fs::write(m, names(now.unwrap_or(Backends::PRIMARY)));
+        }
+    }
+
+    /// Whether OpenGL is asked for the graphics card: the adapter the start
+    /// got draws without it (`soft`: `software`), OpenGL comes after the try
+    /// that gave it (`got`, of `tries`: `candidates`), and it stopped no
+    /// start here when it was asked before.
+    ///
+    /// Windows 10 and 11 always have such an adapter (DirectX 12's "Microsoft
+    /// Basic Render Driver"), so a start that left OpenGL for when no adapter
+    /// came (`instance_backends`, since 2026-11-26) never got to it there: a
+    /// card with neither Vulkan nor the DirectX 12 wgpu asks for (resource
+    /// binding tier 2) played without the card, very slowly (GitHub issue 195:
+    /// a GeForce GTX 560 Ti; Intel's HD Graphics up to the 4600 are such too).
+    pub fn wants_card(&self, soft: bool, got: usize, tries: &[Option<Backends>]) -> bool {
+        soft && !self.no_opengl && tries.iter().skip(got + 1).any(|t| *t == Some(Backends::GL))
+    }
+
+    /// Before OpenGL is asked for the card: the marker says so.
+    pub fn for_card(&self) {
+        if let Some(m) = &self.marker {
+            let _ = std::fs::write(m, format!("{} {FOR_CARD}", names(Backends::GL)));
+        }
+    }
+
+    /// OpenGL gave the card: the start goes on with it, the marker standing
+    /// until the pipelines are made (`done`).
+    pub fn card(&mut self) {
+        self.backends = Some(Backends::GL);
+    }
+
+    /// OpenGL gave no card: the start goes on with the adapter it had, and
+    /// the marker names that one's APIs again.
+    pub fn no_card(&self) {
+        if let Some(m) = &self.marker {
+            let _ = std::fs::write(m, names(self.backends.unwrap_or(Backends::PRIMARY)));
         }
     }
 
@@ -268,7 +346,7 @@ impl Start {
         if self.keep
             && let (Some(b), Some(k)) = (self.backends, &self.kept_path)
         {
-            let _ = std::fs::write(k, kept_text(b, self.died_tracing));
+            let _ = std::fs::write(k, kept_text(b, self.died_tracing, self.no_opengl));
             eprintln!("graphics: {} works here: kept for the next starts (gpu.opt)", names(b));
         }
     }
@@ -431,7 +509,7 @@ impl Retry {
 /// as died (`DIED_TRACING`: it tries Vulkan again only when the player turns
 /// Ray Tracing on again).
 fn swapchain_crash_text(windows: bool) -> Option<String> {
-    windows.then(|| kept_text(Backends::DX12, true))
+    windows.then(|| kept_text(Backends::DX12, true, false))
 }
 
 /// Live 6094-6095 (Sable, an RX 6700 XT on Windows, two crashes in 80
@@ -566,7 +644,7 @@ mod tests {
         let (marker, kept) = (dir.join("gpu-start.txt"), dir.join("gpu.opt"));
         for (before, after) in [("gl", None), ("gl vulkan-died-tracing", Some(DIED_TRACING))] {
             std::fs::write(&kept, before).unwrap();
-            let mut s = Start { marker: Some(marker.clone()), kept_path: Some(kept.clone()), backends: Some(Backends::GL), keep: true, died_tracing: false };
+            let mut s = Start { marker: Some(marker.clone()), kept_path: Some(kept.clone()), backends: Some(Backends::GL), keep: true, died_tracing: false, no_opengl: false };
             s.no_adapter(None);
             assert_eq!((s.backends, s.keep), (None, false));
             assert_eq!(std::fs::read_to_string(&marker).unwrap(), names(Backends::PRIMARY));
@@ -574,9 +652,87 @@ mod tests {
             assert_eq!(std::fs::read_to_string(&kept).ok().as_deref(), after, "from {before}");
             assert!(!marker.exists(), "got through");
         }
-        let s = Start { marker: Some(marker.clone()), kept_path: Some(kept.clone()), backends: Some(Backends::GL), keep: true, died_tracing: false };
+        let s = Start { marker: Some(marker.clone()), kept_path: Some(kept.clone()), backends: Some(Backends::GL), keep: true, died_tracing: false, no_opengl: false };
         s.done();
         assert_eq!(std::fs::read_to_string(&kept).unwrap(), "gl", "the control: kept");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// OpenGL is asked for the card where a Windows start got only an adapter
+    /// that draws without it, Windows' own that is always there. The
+    /// controls: a card at once; OpenGL asked already, or not among the
+    /// platform's tries (Linux: wgpu's own choice holds it); and where it
+    /// stopped a start before.
+    #[test]
+    fn opengl_is_asked_for_the_card() {
+        let start = |no_opengl| Start { marker: None, kept_path: None, backends: None, keep: false, died_tracing: false, no_opengl };
+        let windows = candidates(instance_backends(None, true, false), true, false);
+        assert!(start(false).wants_card(software("Microsoft Basic Render Driver", true), 0, &windows), "a GTX 560 Ti's Windows");
+        assert!(!start(false).wants_card(software("NVIDIA GeForce RTX 3060", false), 0, &windows), "the control: a card");
+        assert!(!start(false).wants_card(true, 1, &windows), "the control: the software adapter is OpenGL's");
+        assert!(!start(true).wants_card(true, 0, &windows), "the control: it stopped a start");
+        // DirectX 12 kept after a death on Vulkan, and Wine's Vulkan
+        assert!(start(false).wants_card(true, 0, &candidates(Some(Backends::DX12), true, false)));
+        assert!(start(false).wants_card(true, 0, &candidates(instance_backends(None, true, true), true, true)));
+        for linux in [None, Some(Backends::GL)] {
+            assert!(!start(false).wants_card(true, 0, &candidates(linux, false, false)), "the control: Linux ({linux:?})");
+        }
+    }
+
+    /// The files as OpenGL is asked for the card: the marker names it with its
+    /// word, and names the adapter's own APIs again where it gave none. A
+    /// start that died there leaves the start after it as it was, the API it
+    /// keeps too, but for OpenGL, which that one and those after it ask no
+    /// more. The control: OpenGL's death as the start's own API is a death.
+    #[test]
+    fn opengl_asked_for_the_card_leaves_its_files() {
+        let dir = std::env::temp_dir().join(format!("eqoa-gpustart-card-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (marker, kept) = (dir.join("gpu-start.txt"), dir.join("gpu.opt"));
+        let read = |p: &PathBuf| std::fs::read_to_string(p).ok();
+        let begin = || Start::from_files(Some(marker.clone()), Some(kept.clone()));
+        for before in [None, Some("dx12"), Some("dx12 vulkan-died-tracing")] {
+            let _ = std::fs::remove_file(&kept);
+            if let Some(b) = before {
+                std::fs::write(&kept, b).unwrap();
+            }
+            let s = begin();
+            let (own, asked) = (s.backends, read(&marker));
+            assert!(!s.no_opengl);
+            s.for_card();
+            assert_eq!(read(&marker).as_deref(), Some("gl for-the-card"));
+            s.no_card();
+            assert_eq!(read(&marker), asked, "it gave none: the start's own again");
+            // it dies there
+            s.for_card();
+            for _ in 0..2 {
+                let s = begin();
+                assert_eq!((s.backends, s.keep, s.no_opengl), (own, false, true), "after {before:?}");
+                assert_eq!(read(&kept), Some(format!("{} {DIED_CARD}", before.unwrap_or_default()).trim_start().to_string()));
+                s.done();
+                assert!(read(&marker).is_none(), "got through");
+            }
+            // an adapter it kept that is there no more: its words stay
+            let mut s = begin();
+            s.no_adapter(None);
+            let words = if before.is_some_and(|b| has(b, DIED_TRACING)) { format!("{DIED_TRACING} {DIED_CARD}") } else { DIED_CARD.to_string() };
+            assert_eq!(read(&kept), Some(words));
+            s.done();
+        }
+        // it gave the card: OpenGL's until the pipelines are made, and nothing kept
+        std::fs::remove_file(&kept).unwrap();
+        let mut s = begin();
+        s.for_card();
+        s.card();
+        assert_eq!((s.backends, read(&marker).as_deref()), (Some(Backends::GL), Some("gl for-the-card")));
+        s.done();
+        assert_eq!((read(&marker), read(&kept)), (None, None));
+        // the control
+        std::fs::write(&marker, "gl").unwrap();
+        std::fs::write(&kept, "gl").unwrap();
+        assert!(!begin().no_opengl);
+        assert!(read(&kept).is_none(), "forgotten as before");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -622,7 +778,8 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let (marker, kept) = (dir.join("gpu-start.txt"), dir.join("gpu.opt"));
         let read = |p: &PathBuf| std::fs::read_to_string(p).ok();
-        let other = if cfg!(windows) { Some(Backends::DX12) } else if cfg!(target_os = "linux") { Some(Backends::GL) } else { None };
+        // under Wine OpenGL, never DirectX 12 (`wine_asks_no_directx_12`)
+        let other = if cfg!(windows) && !under_wine() { Some(Backends::DX12) } else if cfg!(any(windows, target_os = "linux")) { Some(Backends::GL) } else { None };
         std::fs::write(&kept, "dx12").unwrap();
         // the try: the marker names Vulkan for Ray Tracing
         let r = Retry::at(Some(marker.clone()), Some(kept.clone()));
@@ -658,7 +815,7 @@ mod tests {
         Retry::at(Some(marker.clone()), Some(kept.clone())).failed();
         assert_eq!(read(&kept).as_deref(), Some(DIED_TRACING), "nothing kept: the word alone");
         let s = Start::from_files(Some(marker.clone()), Some(kept.clone()));
-        assert_eq!(s.backends, instance_backends(None, cfg!(windows), false), "the word alone chooses no API");
+        assert_eq!(s.backends, instance_backends(None, cfg!(windows), under_wine()), "the word alone chooses no API");
         s.done();
         // abandoned (Vulkan's adapter cannot trace): gpu.opt as it was
         std::fs::write(&kept, "dx12").unwrap();

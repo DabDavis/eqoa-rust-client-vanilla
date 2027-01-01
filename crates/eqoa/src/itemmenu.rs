@@ -361,8 +361,8 @@ pub struct ItemMenu {
     bag_order: Vec<usize>,
     bag_cells: i32,
     /// the pointer over the window (frame points), for the hovered item's
-    /// description and comparison (`hover`)
-    pointer: Option<[f32; 2]>,
+    /// description and comparison (`hover`), until a key is pressed
+    pointer: crate::pointer::Over,
     /// the player's class, race and level (`set_player`), for Compare Gear
     player: (i64, i64, i64),
 }
@@ -405,7 +405,7 @@ impl Default for ItemMenu {
             bag_hits: Hits::default(),
             bag_order: Vec::new(),
             bag_cells: 0,
-            pointer: None,
+            pointer: Default::default(),
             player: (0, 0, 0),
         }
     }
@@ -495,7 +495,7 @@ impl ItemMenu {
     /// The pointer over the window (frame points), or gone: the item under
     /// it described and compared in place of the selection's.
     pub fn hover(&mut self, p: Option<[f32; 2]>) {
-        self.pointer = p;
+        self.pointer.moved(p);
     }
 
     /// The player's class, race and level this frame (Compare Gear's).
@@ -643,7 +643,7 @@ impl ItemMenu {
         // (its description stays the selection's, as the game's)
         let m = &self.menus[self.menu as usize];
         let popup = m.sub.as_ref().is_some_and(|s| s.visible);
-        let row = self.pointer.filter(|_| !popup && crate::settings::compare_gear(false)).and_then(|p| m.list.row_at(p)).unwrap_or(m.list.sel);
+        let row = self.pointer.at().filter(|_| !popup && crate::settings::compare_gear(false)).and_then(|p| m.list.row_at(p)).unwrap_or(m.list.sel);
         m.id(&self.built.0, row)
     }
 
@@ -655,7 +655,7 @@ impl ItemMenu {
             return crate::bags::cell_rect(cell, self.bag.top);
         }
         let l = &self.menus[self.menu.max(0) as usize].list;
-        let row = self.pointer.filter(|_| crate::settings::compare_gear(false)).and_then(|p| l.row_at(p)).unwrap_or(l.sel);
+        let row = self.pointer.at().filter(|_| crate::settings::compare_gear(false)).and_then(|p| l.row_at(p)).unwrap_or(l.sel);
         let k = row - l.top;
         (0..6).contains(&k).then(|| [l.pos[0], l.pos[1] + 44 * k, l.pos[0] + 114, l.pos[1] + 44 * k + 44])
     }
@@ -799,7 +799,7 @@ impl ItemMenu {
         } else {
             self.second_item_slots.as_ref().and_then(|assigned| assigned.get(self.slot as usize - slots).copied().flatten())
         };
-        self.slot_name = index.and_then(|i| inv.items.get(i)).map_or_else(String::new, |item| item.item.name.clone());
+        self.slot_name = index.and_then(|i| inv.items.get(i)).map_or_else(String::new, |item| lang::server(&item.item.name).into_owned());
     }
 
     /// The live client's `ChangeGearSlot` (0x013746F8): the set chosen, 0-3.
@@ -890,7 +890,7 @@ impl ItemMenu {
             return;
         };
         let w = |id: i32| crate::livewords::word(&vui.words, id, vui.language);
-        let name = &it.item.name;
+        let name = &*lang::server(&it.item.name);
         let text = if it.equip_slot != -1 {
             w(916).replacen("%s", name, 1).replacen("%S", name, 1)
         } else if it.quick_slot >= 0 {
@@ -929,6 +929,9 @@ impl ItemMenu {
     /// what the client must do comes back in `out`.
     pub fn key(&mut self, vui: &Vui, r: &mut dyn Raster, key: i32, down: bool, inv: &ItemList, info: &Info, waiting: bool, cues: &mut Vec<i32>, out: &mut Vec<ItemOut>) {
         let now = vui.time;
+        if down {
+            self.pointer.key();
+        }
         match self.focus {
             Focus::Inspect => {
                 if !down {
@@ -1189,7 +1192,7 @@ impl ItemMenu {
             self.bag_cells = crate::bags::cells(info.inv.items.len());
             self.bag.show(self.bag_cells);
             let popup = self.menus[self.menu.max(0) as usize].sub.as_ref().is_some_and(|s| s.visible);
-            self.bag.hover = self.pointer.filter(|_| !popup && self.focus == Focus::Menu).and_then(|p| self.bag.cell_at(p, self.bag_cells));
+            self.bag.hover = self.pointer.at().filter(|_| !popup && self.focus == Focus::Menu).and_then(|p| self.bag.cell_at(p, self.bag_cells));
         }
         let shown = self.shown_item();
         // UpdateDesc: the selected entry's short description
@@ -2140,6 +2143,21 @@ mod tests {
         out.clear();
         press(&mut m, key::SQUARE, &mut out);
         assert_eq!(crate::settings::bag_sort(), crate::bags::Sort::Slot, "Bag Sort turned and kept");
+        // the mouse left over a cell, the pad on another: the pad's item is
+        // the one described, till the mouse moves (Live petition 7988)
+        let mut m = fresh();
+        let draw = |m: &mut ItemMenu| m.draw(&vui, &mut crate::pointer::testing::NullRaster, &info, &mut Vec::new());
+        m.hover(Some(mid));
+        draw(&mut m);
+        assert_eq!((m.bag.sel, m.bag.hover, m.shown_item()), (0, Some(1), m.bag_order[1] as i32), "the control: the mouse's");
+        press(&mut m, 18, &mut out);
+        press(&mut m, 18, &mut out);
+        m.hover(Some(mid));
+        draw(&mut m);
+        assert_eq!((m.bag.sel, m.bag.hover, m.shown_item()), (2, None, m.bag_order[2] as i32), "the pad's");
+        m.hover(Some([mid[0] + 4.0, mid[1]]));
+        draw(&mut m);
+        assert_eq!((m.bag.hover, m.shown_item()), (Some(1), m.bag_order[1] as i32), "the mouse moved");
         // an [OG] account's: the game's list whatever is kept
         crate::settings::qol::set_off(crate::settings::qol::LOCKED);
         assert!(!m.bags_on());

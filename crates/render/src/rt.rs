@@ -273,8 +273,12 @@ pub fn set_gi(g: Option<Gi>) {
     }
 }
 
-/// Traced Light, if set.
+/// Traced Light, if set (on the thread that makes programs ahead, as it
+/// makes them: `ahead::asked`).
 pub fn gi() -> Option<Gi> {
+    if let Some(w) = crate::ahead::asked() {
+        return w.gi;
+    }
     GI.lock().ok().and_then(|g| *g)
 }
 
@@ -291,8 +295,12 @@ pub fn set_reflect(on: bool) {
     REFLECT.store(on, Ordering::Relaxed);
 }
 
-/// Traced Reflections, as set.
+/// Traced Reflections, as set (`gi`'s way on the thread that makes programs
+/// ahead).
 pub fn reflect() -> bool {
+    if let Some(w) = crate::ahead::asked() {
+        return w.reflect;
+    }
     REFLECT.load(Ordering::Relaxed)
 }
 
@@ -729,6 +737,10 @@ pub(crate) fn own(view: &View, items: &[Draw]) -> ([f32; 4], [f32; 4]) {
     let (lo, hi) = (lo - view.eye, hi - view.eye);
     (cast.map_or([1.0, 0.0, 0.0, 0.0], |(feet, over, height)| [2.0, feet - view.eye.y, over, height]), [lo.x, lo.z, hi.x, hi.z])
 }
+/// Beside a mover's own of the above: Traced Light rechecks a shadow against
+/// just the models posed by their bones (`rtgi.wgsl`'s `POSED`). No other
+/// ray asks for this bit alone.
+const POSED: u8 = 128;
 
 /// An entry of the cutouts' table (`sunrt.wgsl`'s `RtGeo`): in the look
 /// test every geometry has one, for its colour at a bounce.
@@ -743,7 +755,7 @@ struct Geo {
     cut: f32,
     /// the look test's glow (RGB8, `Surface`)
     emissive: u32,
-    /// the look test's colour (linear), w unused
+    /// linear colour, w = 1 for geometry posed by bones (Traced Light)
     color: [f32; 4],
 }
 
@@ -1077,6 +1089,9 @@ pub(crate) struct Rt {
     /// lights inside a model's box (`Uniform::lamps`' y), for Traced Light's
     /// lamps' shadows (`rtgi`)
     pub(crate) lamps: Cell<(bool, u32)>,
+    /// how often `update` ran
+    #[cfg(test)]
+    updates: Cell<u32>,
 }
 
 impl Rt {
@@ -1098,10 +1113,12 @@ impl Rt {
                 mapped_at_creation: false,
             })
         };
-        let geo = pool("ray tracing cutouts", geometries() as u64 * size_of::<Geo>() as u64);
-        let uv = pool("ray tracing cutout uvs", UV_TRIANGLES as u64 * 24);
-        let mask = pool("ray tracing masks", MASKS as u64 * MASK_WORDS as u64 * 4);
-        let skin_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        // (made to be thrown away, `ahead`: a few entries do)
+        let few = |n: u32| if crate::ahead::dry() { 64 } else { n };
+        let geo = pool("ray tracing cutouts", few(geometries()) as u64 * size_of::<Geo>() as u64);
+        let uv = pool("ray tracing cutout uvs", few(UV_TRIANGLES) as u64 * 24);
+        let mask = pool("ray tracing masks", few(MASKS) as u64 * MASK_WORDS as u64 * 4);
+        let skin_layout = crate::kept::bind_group_layout(device, &wgpu::BindGroupLayoutDescriptor {
             label: Some("ray tracing skin"),
             entries: &[
                 wgpu::BindGroupLayoutEntry {
@@ -1113,7 +1130,7 @@ impl Rt {
                 crate::uniform_entry(1, wgpu::ShaderStages::COMPUTE),
             ],
         });
-        let places_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        let places_layout = crate::kept::bind_group_layout(device, &wgpu::BindGroupLayoutDescriptor {
             label: Some("ray tracing places"),
             entries: &[wgpu::BindGroupLayoutEntry {
                 binding: 0,
@@ -1122,7 +1139,7 @@ impl Rt {
                 count: None,
             }],
         });
-        let posed_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        let posed_layout = crate::kept::bind_group_layout(device, &wgpu::BindGroupLayoutDescriptor {
             label: Some("ray tracing posed"),
             entries: &[wgpu::BindGroupLayoutEntry {
                 binding: 0,
@@ -1131,9 +1148,9 @@ impl Rt {
                 count: None,
             }],
         });
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("ray tracing skin"), source: wgpu::ShaderSource::Wgsl(include_str!("rtskin.wgsl").into()) });
-        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("ray tracing skin"), bind_group_layouts: &[Some(&skin_layout), Some(&posed_layout), Some(&places_layout)], immediate_size: 0 });
-        let skin = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        let module = crate::kept::shader_module(device, wgpu::ShaderModuleDescriptor { label: Some("ray tracing skin"), source: wgpu::ShaderSource::Wgsl(include_str!("rtskin.wgsl").into()) });
+        let layout = crate::kept::pipeline_layout(device, &wgpu::PipelineLayoutDescriptor { label: Some("ray tracing skin"), bind_group_layouts: &[Some(&skin_layout), Some(&posed_layout), Some(&places_layout)], immediate_size: 0 });
+        let skin = crate::kept::compute_pipeline(device, &wgpu::ComputePipelineDescriptor {
             label: Some("ray tracing skin"),
             layout: Some(&layout),
             module: &module,
@@ -1160,6 +1177,8 @@ impl Rt {
             traced: Default::default(),
             gi: (gi().is_some() && look().is_none()).then(|| crate::rtgi::GiGpu::new(device)),
             lamps: Default::default(),
+            #[cfg(test)]
+            updates: Default::default(),
         })
     }
 
@@ -1348,6 +1367,8 @@ impl Rt {
     /// origin, for the receivers' uniform.
     pub(crate) fn update(&self, r: &Renderer, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, view: &View, items: &[Draw]) -> [f32; 3] {
         let start = web_time::Instant::now();
+        #[cfg(test)]
+        self.updates.set(self.updates.get() + 1);
         if let Ok(mut p) = self.pools.lock() {
             for (pool, at, bytes) in p.writes.drain(..) {
                 queue.write_buffer([&self.geo, &self.uv, &self.mask][pool as usize], at, &bytes);
@@ -1445,7 +1466,7 @@ impl Rt {
                 movers.places = Some((buf, bg, size));
             }
             let (places_buf, places_bg, _) = movers.places.as_ref().expect("made above");
-            queue.write_buffer(places_buf, 0, &bytes);
+            crate::pieces::write(queue, places_buf, 0, &bytes);
             let (_, out, _) = movers.buf.as_ref().expect("made above");
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("ray tracing skin"), timestamp_writes: None });
             pass.set_pipeline(&self.skin);
@@ -1652,7 +1673,7 @@ impl Rt {
             // the movers, placed already
             for ((blas, start), mask) in movers.blas.iter().zip(starts).zip(MASKED) {
                 if let Some((blas, _)) = blas {
-                    put(&mut *tlas, &mut n, blas, [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0], movers.table.map_or(NONE, |t| t.0 + start), mask);
+                    put(&mut *tlas, &mut n, blas, [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0], movers.table.map_or(NONE, |t| t.0 + start), mask | POSED);
                 }
             }
             for k in n..kept.used {
@@ -1728,7 +1749,11 @@ impl Rt {
                     }
                 }
                 kept.push(b);
-                geos.push(geo.with(m.look.get(b).copied().unwrap_or(GREY)));
+                geo = geo.with(m.look.get(b).copied().unwrap_or(GREY));
+                if m.skinned || m.weighted {
+                    geo.color[3] = 1.0;
+                }
+                geos.push(geo);
             }
         }
         let batches = kept;
@@ -1883,6 +1908,94 @@ mod tests {
         assert!(!culls_faces(Metal) && culls_faces(Vulkan) && culls_faces(Dx12));
         assert!(NO_FACES >= 1 << (crate::lit::MAX_LIGHTS + 1), "over the lights' bits and near_personal's");
         assert!(include_str!("sunrt.wgsl").contains(&format!("RT_NO_FACES: u32 = {NO_FACES:#x}u")));
+    }
+
+    /// Two eyes of one frame (`Renderer::set_eye`): the structure is brought
+    /// up to it once, with the first, and each eye, its camera to one side,
+    /// sees the sun's and a lamp's traced shadows where they fall, over a
+    /// model and a group, by day and by night. The controls: the same two
+    /// views as frames of their own take two updates and give the same
+    /// pictures; the open floor is lit. Needs an adapter that traces rays;
+    /// without one it says so and passes.
+    #[test]
+    fn the_structure_is_updated_once_for_two_eyes() {
+        const SIZE: u32 = 128;
+        const HALF: f32 = 20.0;
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, ..Default::default() })) else {
+            eprintln!("SKIP: no graphics adapter");
+            return;
+        };
+        if !supported(&adapter) {
+            eprintln!("SKIP: {} does not trace rays", adapter.get_info().name);
+            return;
+        }
+        set_wanted(true);
+        let (device, queue) = pollster::block_on(adapter.request_device(&crate::packed::device_descriptor(&adapter))).unwrap();
+        let mut r = Renderer::new(&device, &queue, crate::TARGET_FORMAT);
+        r.set_dynamic_lighting(&device, true);
+        r.set_sun_shadows(&device, true);
+        r.set_ray_tracing(&device, true);
+        r.set_light_shadows(&device, true);
+        assert!(r.ray_tracing() && r.lamps_traced());
+        // a level square facing up
+        let square = |[x, y, z]: [f32; 3], h: f32| esf::Model {
+            pos: vec![[x - h, y, z - h], [x - h, y, z + h], [x + h, y, z + h], [x + h, y, z - h]],
+            uv: vec![[0.0; 2]; 4],
+            normal: vec![[0.0, 1.0, 0.0]; 4],
+            color: vec![[0.0, 0.0, 0.0, 1.0]; 4],
+            batches: vec![esf::Batch {
+                material: 0,
+                layers: vec![esf::Layer { flags: 0, texture: 0, wrap: 1, blend: 0, color: [255; 4], uv_transform: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], lod_bias: 0.8, uv_rate: [0.0; 2], emissive: [0; 4] }],
+                indices: vec![0, 1, 2, 0, 2, 3],
+                lod: None,
+            }],
+            ..Default::default()
+        };
+        let none = |_: i32| None;
+        let floor = r.upload(&device, &queue, &square([0.0; 3], HALF), &[crate::IDENTITY], &none);
+        let under_sun = r.upload(&device, &queue, &square([0.0, 3.0, 0.0], 1.0), &[crate::IDENTITY], &none);
+        let under_lamp = square([-10.0, 2.0, -10.0], 0.9);
+        let group = r.upload_group(&device, &queue, &[crate::GroupPart { model: &under_lamp, instances: &[crate::IDENTITY], statics: &[], moves: false, baked: false }], &none);
+        let items = [Draw::Model(&floor), Draw::Model(&under_sun), Draw::Group(&group)];
+        let lamp = crate::PointLight { at: glam::Vec3::new(-10.0, 4.0, -10.0), range: 16.0, color: glam::Vec3::Y, fixed: false, over_bake: false, key: 7 };
+        let eye = glam::Vec3::new(0.0, HALF, 0.0);
+        let proj = glam::camera::rh::proj::directx::perspective(90f32.to_radians(), 1.0, 0.3, 800.0);
+        // the frame's view through a camera `side` to the right of its eye
+        let view = |side: f32, sun_dir: glam::Vec3| {
+            let at = eye + glam::Vec3::X * side;
+            let v = glam::camera::rh::view::look_at_mat4(at, at - glam::Vec3::Y, glam::Vec3::NEG_Z);
+            View { eye, camera: Some((proj, v)), sun: glam::Vec3::X, sun_dir: sun_dir.normalize(), ambient: glam::Vec3::splat(0.1), clear: glam::Vec3::ZERO, lights: Some(crate::Lights::new(&[lamp])), ..View::daylight(proj * v) }
+        };
+        let updates = |r: &Renderer| r.sun.as_ref().unwrap().rt.as_ref().unwrap().updates.get();
+        const SIDES: [f32; 2] = [-2.0, 2.0];
+        for (day, sun_dir) in [(true, glam::Vec3::new(1.0, -1.0, 0.0)), (false, glam::Vec3::new(1.0, 1.0, 0.0))] {
+            let mut two = |eyes: [(u32, u32); 2]| {
+                let before = updates(&r);
+                let px = [0, 1].map(|k| {
+                    r.set_eye(eyes[k].0, eyes[k].1, None);
+                    crate::capture(&device, &queue, &mut r, SIZE, SIZE, &view(SIDES[k], sun_dir), &items, None)
+                });
+                r.set_eye(0, 1, None);
+                (px, updates(&r) - before)
+            };
+            let (eyes, once) = two([(0, 2), (1, 2)]);
+            let (frames, twice) = two([(0, 1), (0, 1)]);
+            assert_eq!((once, twice), (1, 2), "one update for both eyes; the control, one a frame");
+            assert!(eyes == frames, "each eye as a frame of its own (day {day})");
+            for (px, side) in eyes.iter().zip(SIDES) {
+                let at = |x: f32, z: f32, c: usize| {
+                    let p = |v: f32| ((v / HALF * 0.5 + 0.5) * SIZE as f32) as usize;
+                    px[(p(z) * SIZE as usize + p(x - side)) * 4 + c] as f32 / 255.0
+                };
+                // by brightness: a shadow keeps the lit floor's hue (`SUN_TAKEN`), here a red sun's
+                let shade = 0.299 * at(3.0, 0.0, 0) + 0.587 * at(3.0, 0.0, 1) + 0.114 * at(3.0, 0.0, 2);
+                assert!((shade - 0.1).abs() < 0.01, "the sun's shadow from {side}: {shade}");
+                assert_eq!(at(8.0, 8.0, 0) > 0.7, day, "the open floor from {side}: {}", at(8.0, 8.0, 0));
+                assert!((at(-9.0, -9.0, 1) - 0.1).abs() < 0.01, "the lamp's shadow from {side}: {}", at(-9.0, -9.0, 1));
+                assert!(at(-10.0, -6.0, 1) > 0.3, "the floor by the lamp from {side}: {}", at(-10.0, -6.0, 1));
+            }
+        }
     }
 
     /// A place's own Torches Only knobs (`Gi::torches`) change Torches Only's

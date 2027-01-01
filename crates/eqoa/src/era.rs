@@ -50,6 +50,77 @@ pub fn current() -> Era {
     in_effect(art, art == Era::Y2002 && available())
 }
 
+/// The disc the items' art is off (Item Art, `settings::ClientOptions::item_art`):
+/// None as everything else's (Match World; Frontiers' while all is Frontiers';
+/// the 2002 disc's with none at hand).
+pub fn items() -> Option<Era> {
+    match crate::settings::client().item_art {
+        Some(Era::Y2002) if available() => Some(Era::Y2002),
+        Some(Era::Frontiers) if current() == Era::Y2002 => Some(Era::Frontiers),
+        _ => None,
+    }
+}
+
+/// Whether the 2002 disc's files are drawn from: its art, or its items alone.
+pub fn reads_2002() -> bool {
+    current() == Era::Y2002 || items() == Some(Era::Y2002)
+}
+
+/// The files whose every record is an item's: the icons, and the items in
+/// hand (the same on both discs measured, so no copy stands in and there is
+/// nothing to turn).
+const ITEM_FILES: [&str; 2] = ["ITEMICON.ESF", "ITEM.ESF"];
+
+/// The library's items drawn off the disc `want` names (`items`) from now on:
+/// the armour's and robes' textures, the helms with every record they are
+/// built of, and the icons (`Library::set_items`). They are gathered again
+/// when the library has other files of them (a 2002 copy come in, a server's
+/// file). Whether anything changed: what is drawn of them is to be made again.
+/// The body under a garment stays the art's own.
+pub fn dress(lib: &mut Library, want: Option<Era>) -> bool {
+    let Some(era) = want else {
+        let had = lib.items().is_some();
+        if had {
+            lib.set_items(None, Default::default(), Vec::new());
+            crate::slotless::forget();
+        }
+        return had;
+    };
+    const ERAS: [Era; 2] = [Era::Frontiers, Era::Y2002];
+    let files: Vec<usize> = (0..lib.files.len()).filter(|&f| lib.stands_for(f).is_none() && ITEM_FILES.iter().any(|n| n.eq_ignore_ascii_case(&lib.files[f].0))).collect();
+    let mut of: Vec<Option<esf::Ref>> = Vec::new();
+    for id in vi::cust::garments().chain(vi::cust::helms()) {
+        of.extend(ERAS.map(|e| lib.lookup_in(e, id as i32)));
+    }
+    for &f in &files {
+        of.extend([Some(f), lib.stand_in_of(f)].map(|f| f.map(|file| esf::Ref { file, node: lib.file(file).nodes.len() })));
+    }
+    if lib.items() == Some(era) && lib.items_from() == of {
+        return false;
+    }
+    let mut ids: std::collections::HashSet<i32> = vi::cust::garments().map(|t| t as i32).collect();
+    // the last gathering's ids aside, each helm is built whole in each view
+    lib.set_items(None, Default::default(), Vec::new());
+    for id in vi::cust::helms().map(|h| h as i32) {
+        for e in ERAS {
+            let (model, asked) = lib.record(|| lib.with_view(e, || lib.lookup(id).and_then(|r| lib.build_model(r))));
+            ids.extend(asked.iter().filter_map(|a| match *a {
+                esf::Asked::Lookup(_, id, Some(_)) => Some(id),
+                _ => None,
+            }));
+            ids.extend(model.iter().flat_map(|m| &m.batches).flat_map(|b| &b.layers).map(|l| l.texture));
+        }
+    }
+    for f in files {
+        if let Some(s) = lib.stand_in_of(f) {
+            ids.extend(lib.file(f).dict.keys().chain(lib.file(s).dict.keys()));
+        }
+    }
+    lib.set_items(Some(era), ids, of);
+    crate::slotless::forget();
+    true
+}
+
 /// The art in effect for the choice `art`, a disc at hand or not.
 fn in_effect(art: Era, have: bool) -> Era {
     match art {
@@ -151,6 +222,9 @@ pub fn ask() -> bool {
     if ASKER.with(|c| c.borrow().as_ref().map(|f| f()).is_some()) {
         return available();
     }
+    // the game waits on the dialog: no freeze (`freeze`)
+    #[cfg(not(target_arch = "wasm32"))]
+    let _waits = crate::freeze::resting();
     #[cfg(not(target_arch = "wasm32"))]
     match crate::discs::pick_2002() {
         Ok(path) => {
@@ -481,6 +555,64 @@ mod tests {
         lib.stand_in(3, empty());
         assert_eq!(names_of(&lib), ["CHARCUST.CSF", "DATA2/SKY.CSF"], "CHAR.ESF has its stand-in");
         assert!(has_world("TUNARIA.ESF") && has_world("tunaria.esf") && !has_world("ODUS.ESF"));
+    }
+
+    /// Item Art (`dress`) on the disc's own files, each stood in for by a copy
+    /// with other pixels in every surface (what a 2002 file is to its
+    /// namesake; no 2002 disc needed): the items alone turn, whichever art
+    /// the rest is in, and come back. Every armour and robe texture, every
+    /// texture of every helm and every icon; never a face or a body's skin.
+    /// Needs the Frontiers disc (`$EQOA_ISO`).
+    #[test]
+    fn the_items_turn_alone() {
+        let Some(mut disc) = std::env::var("EQOA_ISO").ok().and_then(|p| iso::Iso::open(&p).ok()) else {
+            eprintln!("SKIP: no disc (set EQOA_ISO)");
+            return;
+        };
+        let mut lib = Library::new();
+        let mut copies = Vec::new();
+        for f in ["CHARCUST.CSF", "CHARFACE.CSF", "CHAR.ESF", "ITEMICON.ESF"] {
+            let c = Container::open(disc.read(f).unwrap()).unwrap();
+            let mut other = c.data.to_vec();
+            for n in c.nodes.iter().enumerate().filter(|(_, n)| n.ty == esf::types::SURFACE).map(|(i, _)| i) {
+                let body = c.body(n);
+                let at = body.as_ptr() as usize - c.data.as_ptr() as usize + body.len();
+                other[at - 8..at].iter_mut().for_each(|b| *b ^= 0x55);
+            }
+            lib.add(f, c);
+            copies.push((f.to_string(), Container::open(other).unwrap()));
+        }
+        assert_eq!(install(&mut lib, copies), 4);
+        let off = |lib: &Library, id: i32| lib.surface(id).map(|_| lib.era_of(lib.lookup(id).unwrap().file));
+        let garments: Vec<i32> = vi::cust::garments().map(|g| g as i32).filter(|&g| lib.surface(g).is_some()).collect();
+        assert_eq!(garments.len(), 48, "eight sets of five and four robes of two (set 9 is the server's)");
+        let icons: Vec<i32> = lib.file(3).surfaces.iter().map(|s| s.dict_id).collect();
+        assert!(icons.len() > 100, "{}", icons.len());
+        let face = lib.file(1).surfaces.iter().map(|s| s.dict_id).find(|&f| vi::cust::is_face(f as u32)).expect("a face");
+        let helms = |lib: &Library| -> Vec<Option<Era>> {
+            vi::cust::helms()
+                .flat_map(|h| lib.build_model(lib.lookup(h as i32).unwrap()).unwrap().batches.into_iter().flat_map(|b| b.layers).map(|l| off(lib, l.texture)).collect::<Vec<_>>())
+                .collect()
+        };
+        for art in [Era::Frontiers, Era::Y2002] {
+            lib.set_view(art);
+            for want in [None, Some(Era::Frontiers), Some(Era::Y2002), None] {
+                let was = lib.items_drawn();
+                let changed = dress(&mut lib, want);
+                assert_eq!(changed, lib.items_drawn() != was);
+                assert!(!dress(&mut lib, want), "nothing done twice");
+                let items = Some(want.unwrap_or(art));
+                assert!(garments.iter().chain(&icons).all(|&g| off(&lib, g) == items), "{art:?} {want:?}");
+                let h = helms(&lib);
+                assert!(h.len() >= 8 && h.iter().all(|&e| e == items), "{art:?} {want:?}: {h:?}");
+                // the control: a face, and every body, stay the art's
+                assert_eq!(off(&lib, face), Some(art), "{want:?}");
+                let turned = lib.file(2).surfaces.iter().filter(|s| off(&lib, s.dict_id) != Some(art)).count();
+                assert!(turned < lib.file(2).surfaces.len() / 4, "{turned} of CHAR.ESF's {} surfaces turned", lib.file(2).surfaces.len());
+                // the icons' layer takes each from the disc it answers with
+                assert!(icons.iter().all(|&i| crate::ui::takes_surface(&lib, lib.stand_in_of(3).unwrap(), i) == (items == Some(Era::Y2002))));
+            }
+        }
     }
 
     /// A 2002 file the same as its namesake is not stood in; one that is

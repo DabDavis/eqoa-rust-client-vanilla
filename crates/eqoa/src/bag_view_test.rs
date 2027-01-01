@@ -19,7 +19,7 @@ fn tap(p: &mut Play, r: &mut render::Renderer, w: &crate::walker::Walker, size: 
 
 /// A pack of real icons (ITEMICON.ESF's wide ones) and mixed gear: worn
 /// pieces, better and worse candidates, stacks, food.
-fn stock(p: &mut Play, icons: &[i32]) {
+pub(super) fn stock(p: &mut Play, icons: &[i32]) {
     use net::dump::{Item, ItemStat, NetItem};
     let mut icon = icons.iter().copied().cycle();
     p.dump.inventory.items.clear();
@@ -72,7 +72,7 @@ fn stock(p: &mut Play, icons: &[i32]) {
     add("Crown of the Many Winds", 1, -1, 0, 1, 0, &[(0, 25), (1, 25), (2, 25), (3, 25), (4, 25), (5, 25), (6, 25), (8, 90), (10, 90), (12, 80), (15, 10), (16, 10), (17, 10), (18, 10), (19, 10), (20, 10)]);
 }
 
-fn icons() -> Vec<i32> {
+pub(super) fn icons() -> Vec<i32> {
     let mut disc = crate::disc(None).unwrap();
     let c = esf::Container::open(disc.read("ITEMICON.ESF").unwrap()).unwrap();
     let wide: Vec<i32> = c.surfaces.iter().filter(|s| s.width >= s.height * 2).map(|s| s.dict_id).collect();

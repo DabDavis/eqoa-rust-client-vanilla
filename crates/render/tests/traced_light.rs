@@ -12,6 +12,7 @@
 //!   across it, not speckled, as a still box beside it is.
 //! - Bounce Light on a plant (the radial flora, no normal): the sun on it
 //!   alike above the eye's height and below it.
+//! - Bounce Light on a blade of the grown grass: one light from every side.
 //! - Bounce Light as the camera turns: what a quick turn brings into view
 //!   (outside the frame before, nothing traced for it yet) lit as the rest of
 //!   the frame has it, by night in the open and in a closed room.
@@ -172,6 +173,140 @@ fn sky_light_darkens_a_boxs_foot_and_not_the_open_floor() {
     assert!(worst <= 1, "strength 0: Ray Tracing's picture, off by {worst}");
 }
 
+/// A posed model walks away. The patch beside its foot stays in view
+/// throughout, so depth and normal alone cannot invalidate the shadow.
+fn trail(gi: Gi, lamp: bool, follow: bool) {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let none = |_: i32| None;
+    let Some((d, q, mut r)) = setup(Some(gi)) else { return };
+    let mut v = view(Vec3::ZERO, if gi.mode == GiMode::Sky { 0.5 } else { 0.22 });
+    if lamp {
+        r.set_light_shadows(&d, true);
+        let light = render::PointLight { at: Vec3::new(-12.0, 8.0, 0.0), range: 32.0, color: Vec3::ONE, fixed: true, over_bake: false, key: 3 };
+        v = View { lights: Some(Lights::new(&[light])), ..view(Vec3::ZERO, 0.0) };
+    }
+    let f = r.upload(&d, &q, &floor(), &[Mat4::IDENTITY.to_cols_array_2d()], &none);
+    let mut body = cube(Vec3::ZERO, 2.0);
+    body.batches[0].layers[0].color = [16, 16, 16, 255];
+    body.bones = vec![[0, 255, 255, 255]; body.pos.len()];
+    body.weights = vec![[255, 0, 0, 0]; body.pos.len()];
+    body.skinned = true;
+    let b = r.upload(&d, &q, &body, &[Mat4::IDENTITY.to_cols_array_2d()], &none);
+    let draws = [Draw::Model(&f), Draw::Model(&b)];
+    let (eye, proj) = (v.eye, v.view_proj);
+    let mut shot = |z, count, rows: i32| {
+        let delta = Vec3::Z * (rows as f32 * (2.0 * HALF / SIZE as f32));
+        v.eye = eye - delta;
+        v.view_proj = proj * Mat4::from_translation(delta);
+        r.set_palette(&q, &b, &[Mat4::from_translation(Vec3::new(0.0, 2.0, z)).to_cols_array_2d()]);
+        frames(&d, &q, &mut r, &v, &draws, count)
+    };
+    let open = shot(-13.0, 24, 0);
+    let still = shot(0.0, 32, 0);
+    // Three screen pixels is one and a half traced texels. Following
+    // the walk exercises interpolation between previous-frame samples.
+    let step = if follow { 3 } else { 0 };
+    for z in 1..=11 {
+        shot(-(z as f32), 1, step * z);
+    }
+    let moved = shot(-12.0, 2, step * 12);
+    // Eight rows across the old contact shadow, farther out for the
+    // shadow thrown by the lamp. Compare with the same floor in the clear.
+    let left = if lamp { 76 } else { 73 };
+    let loss = |frame: &[u8], rows: usize| {
+        let mut sum = 0;
+        for y in 60..68 {
+            for x in left..left + 6 {
+                let i = (y * SIZE as usize + x) * 4;
+                sum += open[i].saturating_sub(frame[i + rows * SIZE as usize * 4]) as u32;
+            }
+        }
+        sum as f32 / 48.0
+    };
+    let (shadow, trail) = (loss(&still, 0), loss(&moved, (step * 12) as usize));
+    eprintln!("{:?} lamp {lamp} follow {follow}: shadow {shadow:.2}, trail {trail:.2}", gi.mode);
+    assert!(shadow >= 5.0, "the body at rest should cast a shadow: {shadow}");
+    assert!(trail <= 2.0, "a shadow remained after the body moved: {trail}");
+}
+
+#[test]
+fn sky_light_leaves_no_trail() {
+    trail(sky(1.0), false, false);
+}
+
+#[test]
+fn sky_light_leaves_no_trail_as_the_camera_follows() {
+    trail(sky(1.0), false, true);
+}
+
+#[test]
+fn bounce_light_leaves_no_trail() {
+    let mut gi = Gi::with(GiMode::Bounce);
+    gi.debug = 1;
+    trail(gi, false, false);
+}
+
+#[test]
+fn a_fixed_lamp_leaves_no_trail() {
+    trail(Gi::with(GiMode::Bounce), true, false);
+}
+
+/// A dark posed body, a deep cup seen from above, is gone from where it
+/// stood: the ground it covered never takes the light of the body's own
+/// surface, which stood there last frame (a smear in the body's shape behind
+/// everyone who ran, jibrish's recording of 2026-12-30).
+#[test]
+fn ground_a_body_covered_does_not_keep_the_bodys_light() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let none = |_: i32| None;
+    let mut gi = Gi::with(GiMode::Bounce);
+    gi.debug = 1;
+    let Some((d, q, mut r)) = setup(Some(gi)) else { return };
+    let v = view(Vec3::ZERO, 0.22);
+    let f = r.upload(&d, &q, &floor(), &[Mat4::IDENTITY.to_cols_array_2d()], &none);
+    let mut body = esf::Model::default();
+    let mut indices = Vec::new();
+    let dark = || layer([16, 16, 16, 255]);
+    let (s, lo, hi) = (3.0, 3.0, 11.0);
+    let mut parts = vec![quad([Vec3::new(-s, lo, -s), Vec3::new(-s, lo, s), Vec3::new(s, lo, s), Vec3::new(s, lo, -s)], Vec3::Y, dark())];
+    for (x, z) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
+        let (out, along) = (Vec3::new(x, 0.0, z) * s, Vec3::new(z, 0.0, x) * s);
+        let (bottom, top) = (Vec3::Y * lo, Vec3::Y * hi);
+        parts.push(quad([out - along + bottom, out - along + top, out + along + top, out + along + bottom], -out, dark()));
+    }
+    for p in parts {
+        let base = body.pos.len() as u32;
+        indices.extend(p.batches[0].indices.iter().map(|i| i + base));
+        body.pos.extend(p.pos);
+        body.uv.extend(p.uv);
+        body.normal.extend(p.normal);
+        body.color.extend(p.color);
+    }
+    body.batches = vec![esf::Batch { material: 0, layers: vec![dark()], indices, lod: None }];
+    body.bones = vec![[0, 255, 255, 255]; body.pos.len()];
+    body.weights = vec![[255, 0, 0, 0]; body.pos.len()];
+    body.skinned = true;
+    let b = r.upload(&d, &q, &body, &[Mat4::IDENTITY.to_cols_array_2d()], &none);
+    let draws = [Draw::Model(&f), Draw::Model(&b)];
+    let mut shot = |x: f32, count| {
+        r.set_palette(&q, &b, &[Mat4::from_translation(Vec3::new(x, 0.0, 0.0)).to_cols_array_2d()]);
+        frames(&d, &q, &mut r, &v, &draws, count)
+    };
+    let open = shot(14.0, 32);
+    shot(0.0, 32);
+    let gone = shot(14.0, 1);
+    let mut loss = 0;
+    for y in 60..68 {
+        for x in 60..68 {
+            let i = (y * SIZE as usize + x) * 4;
+            loss += open[i].saturating_sub(gone[i]) as u32;
+        }
+    }
+    let loss = loss as f32 / 64.0;
+    eprintln!("the ground a body covered: open {}, off by {loss:.2}", open[pixel(0.0, 0.0)]);
+    assert!(loss <= 4.0, "the ground kept the light of the body that stood before it: {loss}");
+}
+
 #[test]
 fn bounce_light_carries_a_red_walls_colour_to_the_floor_beside_it() {
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
@@ -226,6 +361,50 @@ fn bounce_light_lights_a_plant_alike_above_and_below_the_eyes_height() {
     for c in 0..3 {
         assert!(px[above + c].abs_diff(px[below + c]) <= 8, "the plant alike above and below the eye: {:?} against {:?}", &px[above..above + 3], &px[below..below + 3]);
     }
+}
+
+/// Live petition 8214: a blade of the grown grass under Bounce Light has one
+/// light, seen from its front, its back or its side; its normal turned toward the
+/// eye went dark from behind, and the grass flickered as the camera went round.
+/// The control: the same leaf as an ordinary model is another brightness from
+/// behind.
+#[test]
+fn bounce_light_lights_a_blade_alike_from_every_side() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let none = |_: i32| None;
+    // 3 wide and 3 tall, leaning along z as `ground.rs` has a blade's normal
+    let n = Vec3::new(0.0, 1.0, 0.43).normalize().to_array();
+    let blade = esf::Model {
+        pos: vec![[-1.5, 0.0, 0.0], [1.5, 0.0, 0.0], [1.5, 3.0, 0.0], [-1.5, 3.0, 0.0]],
+        uv: vec![[0.5, 0.34]; 4],
+        normal: vec![n; 4],
+        color: vec![[0.2, 0.2, 0.2, 1.0]; 4],
+        batches: vec![esf::Batch { material: 0, layers: vec![layer([255; 4])], indices: vec![0, 1, 2, 0, 2, 3, 2, 1, 0, 3, 2, 0], lod: None }],
+        ..Default::default()
+    };
+    let from = |grown: bool, at: Vec3| -> Option<[i32; 3]> {
+        let (d, q, mut r) = setup(Some(Gi::with(GiMode::Bounce)))?;
+        let f = r.upload(&d, &q, &floor(), &[Mat4::IDENTITY.to_cols_array_2d()], &none);
+        let b = if grown { r.upload_ground(&d, &q, &blade, &none, true) } else { r.upload(&d, &q, &blade, &[Mat4::IDENTITY.to_cols_array_2d()], &none) };
+        let proj = glam::camera::rh::proj::directx::perspective(60f32.to_radians(), 1.0, 0.3, 800.0);
+        let look = glam::camera::rh::view::look_at_mat4(at, Vec3::new(0.0, 1.5, 0.0), Vec3::Y);
+        let v = View { view_proj: proj * look, eye: at, sun_dir: Vec3::new(0.3, -1.0, -0.4).normalize(), ..view(Vec3::splat(0.5), 0.15) };
+        let px = frames(&d, &q, &mut r, &v, &[Draw::Model(&f), Draw::Model(&b)], 24);
+        let k = ((SIZE / 2 * SIZE + SIZE / 2) * 4) as usize;
+        Some([0, 1, 2].map(|c| px[k + c] as i32))
+    };
+    let eyes = [Vec3::new(0.0, 2.6, 4.0), Vec3::new(0.0, 2.6, -4.0), Vec3::new(3.0, 2.6, 2.6), Vec3::new(3.0, 2.6, -2.6)];
+    let Some(front) = from(true, eyes[0]) else { return };
+    let apart = |a: [i32; 3], b: [i32; 3]| (0..3).map(|c| (a[c] - b[c]).abs()).max().unwrap();
+    assert!(front[1] > 40, "lit: {front:?}");
+    for at in &eyes[1..] {
+        let seen = from(true, *at).unwrap();
+        eprintln!("a blade from {at}: {seen:?}, from its front {front:?}");
+        assert!(apart(front, seen) <= 10, "alike from {at}: {seen:?} against {front:?}");
+    }
+    let (a, b) = (from(false, eyes[0]).unwrap(), from(false, eyes[1]).unwrap());
+    eprintln!("the control: {a:?}, from behind {b:?}");
+    assert!(apart(a, b) > 25, "the control: {a:?} against {b:?}");
 }
 
 /// One frame's change from the last, of a scene's bounce light alone: the

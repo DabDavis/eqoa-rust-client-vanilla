@@ -9,6 +9,8 @@ const GUTTER: f32 = 10.0;
 const OVERFLOW_EPSILON: f32 = 0.01;
 const MIN_SIZE: [f32; 2] = [212.0, 80.0];
 const BODY: [f32; 4] = [0.07, 0.065, 0.05, 0.90];
+/// How far down its travel an item link's window starts while a creature talks.
+const TALK_DOWN: f32 = 0.2;
 const METAL: [f32; 4] = [0.48, 0.43, 0.29, 1.0];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -55,6 +57,17 @@ impl Default for Layout {
 }
 
 impl Layout {
+    /// Window `key` before the player has moved it: where its content is
+    /// drawn, but for the item links' windows while a creature talks, which
+    /// keep to the picture's edges beside its words (`itemlink`).
+    fn start(key: i32) -> Self {
+        let position = match key {
+            crate::itemlink::TALK_RIGHT => Some([1.0, TALK_DOWN]),
+            crate::itemlink::TALK_LEFT => Some([0.0, TALK_DOWN]),
+            _ => None,
+        };
+        Self { position, ..Self::default() }
+    }
     fn resized_axes(self, source: Rect, screen: Rect) -> [bool; 2] {
         self.resized.unwrap_or_else(|| {
             let Some(size) = self.size else { return [false; 2] };
@@ -226,15 +239,32 @@ impl View {
         thumb.0[i + 2] = thumb.0[i] + visible;
         thumb
     }
+    /// (The Reset button is as wide as its word needs in a language, the
+    /// others that much further left: `RESET_GROWS`.)
     fn buttons(self) -> [(Rect, Action); 4] {
         let [_, t, r, _] = self.frame.0;
+        let more = RESET_GROWS.get();
         [(137.,117.,Action::Smaller),(81.,61.,Action::Larger),(59.,32.,Action::Pin),(30.,1.,Action::Reset)]
-            .map(|(a, b, k)| (Rect([r-a, t+1., r-b, t+TITLE-1.]), k))
+            .map(|(a, b, k)| (Rect([r-a-more, t+1., if matches!(k, Action::Reset) { r-b } else { r-b-more }, t+TITLE-1.]), k))
     }
     fn grip(self) -> Rect {
         let [_, _, r, b] = self.frame.0;
         Rect([r - GUTTER, b - GUTTER, r, b])
     }
+}
+
+/// How much wider than its 29 the Reset button may grow: a title of the
+/// smallest window (`MIN_SIZE`) keeps some room.
+const RESET_MOST: f32 = 36.0;
+
+/// How much wider the Reset button is for its word, `width` across as drawn.
+fn reset_grows(width: f32) -> f32 {
+    if lang::on() { (width + 6. - 29.).clamp(0., RESET_MOST).ceil() } else { 0. }
+}
+
+thread_local! {
+    /// `reset_grows` at the last frame drawn, which a click is held to.
+    static RESET_GROWS: std::cell::Cell<f32> = const { std::cell::Cell::new(0.) };
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -267,6 +297,11 @@ pub(crate) fn begin(r: &mut UiRaster) -> Layer {
 }
 
 impl Windows {
+    /// Window `key`'s layout: the player's, or the one it starts with.
+    fn layout(&self, key: i32) -> Layout {
+        self.saved.get(&key).copied().unwrap_or_else(|| Layout::start(key))
+    }
+
     fn sync_layouts(&mut self) {
         let cache = crate::settings::hud_cache_key();
         if self.cache != Some(cache) {
@@ -323,7 +358,7 @@ impl Windows {
         }
         // Animated glyphs and nested menus can change the drawn extent.
         // Keep the frame steady when previously visible content disappears.
-        let layout = self.saved.get(&key).copied().unwrap_or_default();
+        let layout = self.layout(key);
         let screen = Rect([-r.ui.side(), -r.ui.top(), 640.0+r.ui.side(), 448.0+r.ui.top()]);
         if !layout.resized_axes(source, screen).contains(&true) && let Some(v) = previous {
             source = source.union(v.source);
@@ -351,7 +386,7 @@ impl Windows {
     pub fn press(&mut self, key: Option<i32>, at: [f32; 2]) -> bool {
         let Some(v) = self.view.filter(|v| Some(v.key) == key && v.frame.has(at)) else { return false };
         let editing = v.editing && crate::hudlayout::unlocked();
-        let layout = self.saved.get(&v.key).copied().unwrap_or_default();
+        let layout = self.layout(v.key);
         let action = if editing && at[1] < v.body.0[1] {
             v.buttons().into_iter().find(|(b, _)| b.has(at)).map_or(Action::Move, |(_, k)| k)
         } else if editing && !layout.pinned && !fits_content(v.key) && v.grip().has(at) { Action::Resize }
@@ -361,7 +396,7 @@ impl Windows {
         let resized = layout.resized_axes(v.source, v.screen);
         match action {
             Action::Pin => {
-                let layout = self.saved.entry(v.key).or_default();
+                let layout = self.saved.entry(v.key).or_insert_with(|| Layout::start(v.key));
                 layout.resized = Some(resized);
                 if !layout.pinned { layout.keep_frame(v); }
                 layout.pinned = !layout.pinned;
@@ -378,7 +413,7 @@ impl Windows {
             Action::Reset => { self.saved.remove(&v.key); drag_view.pan = [0.; 2]; self.view = Some(drag_view); }
             Action::Smaller | Action::Larger => {
                 let pct = (v.zoom * 100.).round() as u16;
-                let layout = self.saved.entry(v.key).or_default();
+                let layout = self.saved.entry(v.key).or_insert_with(|| Layout::start(v.key));
                 layout.resized = Some(resized);
                 if matches!(action, Action::Smaller) {
                     layout.zoom = (pct.saturating_sub(1) / 10 * 10).max(50);
@@ -406,7 +441,7 @@ impl Windows {
                 current.pan[i] = (v.pan[i] + delta[i]/travel).clamp(0., 1.);
             }
         } else if matches!(drag.action, Action::Move | Action::Resize) && !self.saved.get(&v.key).is_some_and(|p| p.pinned) {
-            let layout = self.saved.entry(v.key).or_default();
+            let layout = self.saved.entry(v.key).or_insert_with(|| Layout::start(v.key));
             let mut size = [v.frame.size(0), v.frame.size(1)];
             let mut pos = [v.frame.0[0], v.frame.0[1]];
             for i in 0..2 {
@@ -458,11 +493,13 @@ fn draw_frame(r: &mut UiRaster, view: View, title: &str, layout: Layout) {
         for q in &mut ui.quads[first..] { q.clip = Some(clip.0.map(|n| n.round() as i32)); }
     };
     if view.editing {
+        let more = reset_grows(ui.fonts[font].string_width(&crate::ui::wide("Reset")) as f32 * scale);
+        RESET_GROWS.set(more);
         let [l, t, right, _] = view.frame.0;
         let header = Rect([l,t,right,t+TITLE]);
         fill(ui, header, BODY);
         fill(ui, Rect([l,t+TITLE-1.,right,t+TITLE]), METAL);
-        label(ui, title, l + 5., t + 2., scale, Rect([l, t, right - 138., t + TITLE]), ink);
+        label(ui, title, l + 5., t + 2., scale, Rect([l, t, right - 138. - more, t + TITLE]), ink);
         for (btn, action) in view.buttons() {
             let enabled = match action {
                 Action::Pin => true,
@@ -488,7 +525,7 @@ fn draw_frame(r: &mut UiRaster, view: View, title: &str, layout: Layout) {
             let fit = scale.min((btn.size(0) - 3.) / width);
             label(ui, text, btn.0[0] + (btn.size(0) - width * fit) / 2., t + 2., fit, btn, color);
         }
-        label(ui, &format!("{:.0}%", view.zoom * 100.), right - 116., t + 2., scale, Rect([right - 117., t, right - 81., t + TITLE]), ink);
+        label(ui, &format!("{:.0}%", view.zoom * 100.), right - 116. - more, t + 2., scale, Rect([right - 117. - more, t, right - 81. - more, t + TITLE]), ink);
     }
     for i in 0..2 {
         if !view.scroll[i] { continue; }
@@ -511,6 +548,28 @@ fn draw_frame(r: &mut UiRaster, view: View, title: &str, layout: Layout) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The Reset button is as wide as its word in a language, its own right
+    /// edge and the gaps between the buttons as they were; in English nothing
+    /// moves, however wide the word.
+    #[test]
+    fn the_reset_button_grows_with_its_word_in_a_language() {
+        let screen = Rect([0., 0., 640., 448.]);
+        let v = View::new(5, screen, Rect([0., 0., 640., 350.]), Layout::default(), [0.; 2], true);
+        let at = |v: View| v.buttons().map(|(b, _)| (b.0[0], b.0[2]));
+        let english = at(v);
+        assert_eq!(reset_grows(80.), 0.);
+        let _l = lang::testing("xx", "u\tReset\tRestablecer\n");
+        assert_eq!((reset_grows(20.), reset_grows(43.), reset_grows(400.)), (0., 20., RESET_MOST));
+        RESET_GROWS.set(reset_grows(43.));
+        let wider = at(v);
+        assert_eq!(wider[3], (english[3].0 - 20., english[3].1));
+        for i in 0..3 {
+            assert_eq!(wider[i], (english[i].0 - 20., english[i].1 - 20.));
+        }
+        RESET_GROWS.set(0.);
+        assert_eq!(at(v), english);
+    }
 
     #[test]
     fn tracks_follow_the_resized_axes_and_give_space_and_input_back_when_the_content_fits() {
@@ -542,6 +601,25 @@ mod tests {
                 if !visible[i] { assert!(v.overflow(i) <= OVERFLOW_EPSILON, "unreachable content on axis {i}"); }
             }
         }
+    }
+
+    /// An item link's window starts at the picture's edges while a creature
+    /// talks, and stays where the player puts it from then on. The control: in
+    /// play it starts where its content is drawn.
+    #[test]
+    fn a_links_window_starts_at_the_edge_beside_a_conversation() {
+        use crate::itemlink::{TALK_LEFT, TALK_RIGHT};
+        let screen = Rect([-106., 0., 746., 448.]);
+        let source = Rect([200., 52., 420., 252.]);
+        let mut w = Windows::default();
+        let frame = |w: &Windows, key| View::new(key, screen, source, w.layout(key), [0.; 2], false).frame;
+        assert_eq!(frame(&w, TALK_RIGHT).0[2], 746.);
+        assert_eq!(frame(&w, TALK_LEFT).0[0], -106.);
+        assert_eq!(frame(&w, 1001).0, source.0, "the control");
+        w.saved.insert(TALK_RIGHT, Layout { position: Some([0.5, 0.0]), ..Layout::default() });
+        let f = frame(&w, TALK_RIGHT);
+        assert_eq!((f.0[0] + f.0[2]) / 2., 320., "the player's");
+        assert_eq!(frame(&w, TALK_LEFT).0[0], -106., "the other its own");
     }
 
     #[test]

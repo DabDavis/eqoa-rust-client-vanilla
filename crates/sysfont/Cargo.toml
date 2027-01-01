@@ -1,0 +1,35 @@
+[package]
+name = "sysfont"
+description = "Letters the disc's font lacks, drawn from the player's own system or browser fonts"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+esf.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+ab_glyph = "0.2.32"
+# a face's family and weight, to pick it out of a collection
+ttf-parser = "0.25.1"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = "0.3.106"
+wasm-bindgen = "0.2.129"
+web-sys = { version = "0.3.106", features = [
+    "CanvasRenderingContext2d",
+    "Document",
+    "Element",
+    "HtmlCanvasElement",
+    "ImageData",
+    "TextMetrics",
+    "Window",
+] }
+
+# all of the crate's `thread_local!`s over one of the 128 keys Android has
+[target.'cfg(target_os = "android")'.dependencies]
+locals.workspace = true
+
+[dev-dependencies]
+iso.workspace = true
+png = "0.18.1"

@@ -69,6 +69,8 @@
 //! client's fit to a skeleton's skull (`slotless::helm_fit`), to judge the fit
 //! by. `era=2002` draws the body, its helm and what it holds in the 2002
 //! disc's art (`$EQOA_2002_ISO`), as the world draws them with F9.
+//! `items=2002` or `items=frontiers` draws the armour, robe and helm off that
+//! disc whatever the body is off (Item Art, `era::dress`).
 //! `frame=head` frames the views on the head (the node the body names for
 //! it and the nodes under it) instead of the body.
 //! `helmseat=A,sx,sy,sz,ox,oy,oz` (or `A,s,ox,oy,oz`) seats the helm on node
@@ -127,6 +129,8 @@ pub struct Words {
     pub helm_fit: bool,
     /// The 2002 disc's art.
     pub y2002: bool,
+    /// The disc its armour, robe and helm are off; None as the body's.
+    pub item_art: Option<esf::Era>,
     /// Framed on the head alone.
     pub head: bool,
     /// A helm seat tried in place of the body's (`helmseat=`): the node (by
@@ -163,6 +167,7 @@ pub fn parse(words: &[String]) -> Result<Words, String> {
     let (mut opts, mut sex) = (None, 0);
     let mut paints = Vec::new();
     let (mut helm_fit, mut y2002, mut head) = (true, false, false);
+    let mut item_art = None;
     let mut seat = None;
     let mut night = false;
     let (mut walk, mut beside) = (None, None);
@@ -349,6 +354,11 @@ pub fn parse(words: &[String]) -> Result<Words, String> {
                 "frontiers" => y2002 = false,
                 _ => return Err(format!("{w}: era=2002 or era=frontiers")),
             },
+            "items" => match v {
+                "2002" => item_art = Some(esf::Era::Y2002),
+                "frontiers" => item_art = Some(esf::Era::Frontiers),
+                _ => return Err(format!("{w}: items=2002 or items=frontiers")),
+            },
             "at" => at = v.parse().map_err(|e| format!("{w}: {e}"))?,
             "tilt" => tilt = Some(v.parse::<f32>().map_err(|e| format!("{w}: {e}"))?),
             "size" => {
@@ -358,7 +368,7 @@ pub fn parse(words: &[String]) -> Result<Words, String> {
             _ => return Err(format!("{w}: not a word of a look")),
         }
     }
-    Ok(Words { look, items, race, action, at, size, tilt, cape, opts, paints, sex, walk, beside, helm_fit, y2002, head, seat, night, npc, pieces, petdye, petareas })
+    Ok(Words { look, items, race, action, at, size, tilt, cape, opts, paints, sex, walk, beside, helm_fit, y2002, item_art, head, seat, night, npc, pieces, petdye, petareas })
 }
 
 /// The body drawn in the look, holding what `words` say, from four sides
@@ -1016,6 +1026,8 @@ mod tests {
         assert_eq!(bare.cape, net::cape::Cape::default(), "no cape unless asked");
         let helmed = parse(&words("set=3 helm=4 helmfit=0 era=2002 frame=head")).unwrap();
         assert_eq!((helmed.look.armor, helmed.helm_fit, helmed.y2002, helmed.head), ([3, 3, 3, 3, 3, 4], false, true, true));
+        assert_eq!((helmed.item_art, parse(&words("items=2002")).unwrap().item_art, parse(&words("items=frontiers")).unwrap().item_art), (None, Some(esf::Era::Y2002), Some(esf::Era::Frontiers)));
+        assert!(parse(&words("items=both")).is_err());
         assert_eq!((bare.look.armor[5], bare.helm_fit, bare.y2002, bare.head), (0, true, false, false), "no helm, the fit on, Frontiers' art and the body framed unless asked");
         assert!(parse(&words("frame=feet")).is_err());
         let seated = parse(&words("helm=4 helmseat=head,1.4,0,0.36,0.1")).unwrap();

@@ -403,6 +403,28 @@ pub fn field_paste(text: String) {
     }
 }
 
+/// The edit box on the screen takes letters past ASCII: the page's input has
+/// the keys for it on a computer too, where an accent or a word can be put
+/// together (main.js).
+#[wasm_bindgen]
+pub fn field_letters() -> bool {
+    crate::editbox::field_takes_letters()
+}
+
+/// Where the edit box's caret is on the canvas, in its pixels: left, top,
+/// width, height (`ime::caret_window` as last drawn); empty with none.
+#[wasm_bindgen]
+pub fn field_caret() -> Vec<i32> {
+    crate::ime::last_window().map_or_else(Vec::new, |v| v.to_vec())
+}
+
+/// What the page's input is putting together, for the edit box to show
+/// (`ime`); nothing, none is.
+#[wasm_bindgen]
+pub fn field_compose(text: String) {
+    crate::ime::compose(if crate::editbox::field_takes_letters() { &text } else { "" }, None);
+}
+
 /// What the Copy key takes with no edit box up: the chat lines selected, or the
 /// newest (`chat::copy_text`).
 #[wasm_bindgen]
@@ -757,15 +779,21 @@ pub fn page_port(var: &str) -> Option<u16> {
 fn rate(what: &'static str) {
     wasm_bindgen_futures::spawn_local(async move {
         let mut last = viewer::FRAMES.load(std::sync::atomic::Ordering::Relaxed);
+        let mut since = web_time::Instant::now();
         loop {
             sleep(1000).await;
             let n = viewer::FRAMES.load(std::sync::atomic::Ordering::Relaxed);
+            // over the time that really passed: a hidden tab's timers are slowed (once a
+            // minute after a while) while its frames go on (`hidden_tick`), so the first
+            // reading after it comes back covers all of that (petition 7125: "1000+ fps")
+            let secs = since.elapsed().as_secs_f64();
+            since = web_time::Instant::now();
             let mem = wasm_bindgen::memory().dyn_into::<js_sys::WebAssembly::Memory>().map_or(0.0, |m| m.buffer().dyn_into::<js_sys::ArrayBuffer>().map_or(0.0, |b| b.byte_length() as f64));
             let [lead, dry] = &crate::audio::PAGE_SOUND;
             let lead = lead.load(std::sync::atomic::Ordering::Relaxed);
             let sound = if lead > 0 { format!(" · sound +{lead} ms, dry {}", dry.load(std::sync::atomic::Ordering::Relaxed)) } else { String::new() };
             let fps = if crate::settings::client().show_fps {
-                format!(" · {} fps", n.wrapping_sub(last))
+                format!(" · {} fps", (f64::from(n.wrapping_sub(last)) / secs.max(0.001)).round())
             } else {
                 String::new()
             };
@@ -891,7 +919,7 @@ async fn gfx_on(canvas: web_sys::HtmlCanvasElement, again: Option<wgpu::Backend>
     // what the renderer asks the device (`render::device_info`): Edge and
     // Chrome 131's GPUDevice has no adapterInfo (Heirloom crash report 3125)
     render::set_adapter_info(info.clone());
-    crate::bugnote::set_graphics(&info.name, &format!("{:?}", info.backend));
+    crate::bugnote::set_graphics(&info);
     if let Some(ua) = web_sys::window().and_then(|w| w.navigator().user_agent().ok()) {
         crate::bugnote::set_browser(&ua);
     }
@@ -1595,7 +1623,7 @@ fn world_loader(disc: &WebDisc) -> crate::pregame::host::WorldLoader {
                 crate::discart::add(&mut lib, &art);
                 // the 2002 disc's art while it is the art drawn (`era`, F9):
                 // its files in place of their namesakes, read with the world's
-                if crate::era::current() == esf::Era::Y2002
+                if crate::era::reads_2002()
                     && let Some(d2) = disc_2002_copy()
                 {
                     status("reading the 2002 disc's art");
@@ -1606,7 +1634,8 @@ fn world_loader(disc: &WebDisc) -> crate::pregame::host::WorldLoader {
                         .map(|(n, b)| esf::Container::open(b).map(|c| (n.clone(), c)).map_err(|e| format!("{n}: {e}")))
                         .collect::<Result<_, _>>()?;
                     let k = crate::era::install(&mut lib, art);
-                    lib.set_view(esf::Era::Y2002);
+                    lib.set_view(crate::era::current());
+                    crate::era::dress(&mut lib, crate::era::items());
                     log(&format!("art: {k} of the 2002 disc's files stand in for Frontiers'"));
                 }
                 // the 2002 disc's Tunaria with Frontiers' as its twin, for its

@@ -11,8 +11,8 @@
 //! same. The client reads those through XInput, and gilrs's own reading of
 //! them is passed over, matched by USB vendor and product (Windows.Gaming.Input
 //! lays out a DualShock 4 as it does an Xbox controller, so the layout alone
-//! does not tell them apart); every other controller (a DualShock 4, a
-//! DualSense, a Switch pad) stays gilrs's, and reaches only the window in
+//! does not tell them apart; [`twins`]); every other controller (a DualShock 4,
+//! a DualSense, a Switch pad) stays gilrs's, and reaches only the window in
 //! front.
 
 use crate::input::{Report, bit};
@@ -96,7 +96,57 @@ type GetCapabilitiesEx = unsafe extern "system" fn(u32, u32, u32, *mut Capabilit
 pub struct Found {
     pub index: u32,
     pub pad: XPad,
-    pub ids: Option<(u16, u16)>,
+    pub ids: Option<Ids>,
+}
+
+/// The USB vendor and product a controller says it has.
+pub type Ids = (u16, u16);
+
+/// What XInput says of an Xbox One or Series pad on a cable or Microsoft's own
+/// dongle, whoever made it: the driver's product, the same for each, where
+/// Windows.Gaming.Input says the pad's own (045E:02EA, 045E:0B12, ...). SDL's
+/// `USB_PRODUCT_XBOX_ONE_XBOXGIP_CONTROLLER`.
+const GIP: Ids = (0x045E, 0x02FF);
+
+/// Which of gilrs's controllers are ones XInput reads. `pads` are XInput's USB
+/// ids (none where it does not say), `listed` gilrs's, in its order: whether
+/// Windows.Gaming.Input calls it a Gamepad (gilrs gives a Gamepad no uuid), and
+/// its ids.
+///
+/// A Gamepad is one with an XInput pad's ids, then Microsoft's where XInput
+/// says only the driver's ([`GIP`]), then any there, then any where XInput does
+/// not say; one for each XInput pad. A raw controller is one with an XInput
+/// pad's very ids, or Microsoft's where the driver's pad is still nobody's.
+///
+/// Raw, as Windows.Gaming.Input lists an XInput pad at times: a Logitech one
+/// with its switch on X (Slagbreath ticket 7497's F310, 6466's F710). gilrs lays
+/// it out by SDL's table, whose axes are DirectInput's (left X, left Y, L2, right
+/// X, right Y, R2); a raw Xbox pad's come left Y, left X, right Y, right X, L2,
+/// R2 (SDL's own layout of one, `SDL_CreateMappingForWGIController`). So the left
+/// stick pushed up went to the side as well, and L2 at rest, which is that
+/// axis's end, held the camera's stick over once it had been pulled: the two
+/// readings merged, the player drifted, and no dead zone helped. A Gamepad read
+/// twice counts as two controllers, so a second window took the first one's.
+pub fn twins(pads: &[Option<Ids>], listed: &[(bool, Option<Ids>)]) -> Vec<bool> {
+    let mut left = pads.to_vec();
+    let mut out: Vec<bool> = listed.iter().map(|&(gamepad, ids)| !gamepad && ids.is_some() && pads.contains(&ids)).collect();
+    let ms = |ids: Option<Ids>| ids.is_some_and(|i| i.0 == GIP.0);
+    let passes: [&dyn Fn(bool, Option<Ids>, Option<Ids>) -> bool; 5] = [
+        &|gamepad, ids, pad| gamepad && ids.is_some() && ids == pad,
+        &|gamepad, ids, pad| gamepad && ms(ids) && pad == Some(GIP),
+        &|gamepad, _, pad| gamepad && pad == Some(GIP),
+        &|gamepad, ids, pad| !gamepad && ms(ids) && pad == Some(GIP),
+        &|gamepad, _, pad| gamepad && pad.is_none(),
+    ];
+    for same in passes {
+        for (t, &(gamepad, ids)) in out.iter_mut().zip(listed) {
+            if !*t && let Some(k) = left.iter().position(|&pad| same(gamepad, ids, pad)) {
+                left.remove(k);
+                *t = true;
+            }
+        }
+    }
+    out
 }
 
 /// XInput's four user indices.
@@ -106,7 +156,7 @@ pub struct XInput {
     connected: [bool; 4],
     asked: [Option<std::time::Instant>; 4],
     /// each one's USB vendor and product, when XInput says
-    ids: [Option<(u16, u16)>; 4],
+    ids: [Option<Ids>; 4],
     capabilities_ex: Option<GetCapabilitiesEx>,
     /// the motors this window set going on each, and until when
     running: [Option<std::time::Instant>; 4],
@@ -159,7 +209,8 @@ impl XInput {
             {
                 let mut c = CapabilitiesEx::default();
                 // SAFETY: `c` is the XINPUT_CAPABILITIES_EX it fills
-                self.ids[k] = (unsafe { f(1, i, 0, &mut c) } == 0).then_some((c.vendor, c.product));
+                // (a wireless 360 pad's receiver says product 0)
+                self.ids[k] = (unsafe { f(1, i, 0, &mut c) } == 0 && c.product != 0).then_some((c.vendor, c.product));
             }
             self.connected[k] = true;
             let g = s.Gamepad;
@@ -219,5 +270,39 @@ mod tests {
         assert!((r.sticks[0] - 0.5).abs() < 0.001 && (r.sticks[1] - 0.5).abs() < 0.001, "{:?}", r.sticks);
         // through the game's own pad path, as gilrs's reading of it went
         assert_eq!(XPad::default().report(), Report::default());
+    }
+
+    /// A controller XInput reads is passed over in gilrs's list, however
+    /// Windows.Gaming.Input lists it: raw beside XInput's (ticket 7497), under
+    /// its own product where XInput says the driver's (6776), or once each way.
+    /// The controls: everything XInput does not read stays gilrs's.
+    #[test]
+    fn a_controller_xinput_reads_is_read_once() {
+        const F310: Option<Ids> = Some((0x046D, 0xC21D));
+        const F310_D: Option<Ids> = Some((0x046D, 0xC216));
+        const ONE_S: Option<Ids> = Some((0x045E, 0x02EA));
+        const POWERA: Option<Ids> = Some((0x20D6, 0x2001));
+        const X360: Option<Ids> = Some((0x045E, 0x028E));
+        const HORI: Option<Ids> = Some((0x0F0D, 0x0066));
+        const SIDEWINDER: Option<Ids> = Some((0x045E, 0x001B));
+        let (raw, pad, gip) = (false, true, Some(GIP));
+        // the reports' own: the F310 raw; an Xbox One pad on a cable
+        assert_eq!(twins(&[F310], &[(raw, F310)]), [true]);
+        assert_eq!(twins(&[gip], &[(pad, ONE_S)]), [true]);
+        // both ways at once, two alike, and in any order
+        assert_eq!(twins(&[F310], &[(pad, F310), (raw, F310)]), [true, true]);
+        assert_eq!(twins(&[F310, F310], &[(raw, F310), (raw, F310)]), [true, true]);
+        assert_eq!(twins(&[X360, gip], &[(pad, ONE_S), (pad, X360)]), [true, true]);
+        // another maker's Xbox One pad, raw too, and one XInput says nothing of
+        assert_eq!(twins(&[gip], &[(pad, POWERA)]), [true]);
+        assert_eq!(twins(&[gip], &[(raw, ONE_S)]), [true]);
+        assert_eq!(twins(&[None], &[(pad, X360)]), [true]);
+        // the controls: with its switch on D XInput has no F310; a controller
+        // beside an Xbox one stays, whichever is listed first
+        assert_eq!(twins(&[], &[(raw, F310_D), (pad, HORI)]), [false, false]);
+        assert_eq!(twins(&[X360], &[(raw, F310_D), (pad, X360)]), [false, true]);
+        assert_eq!(twins(&[gip], &[(pad, HORI), (raw, SIDEWINDER), (pad, ONE_S)]), [false, false, true]);
+        assert_eq!(twins(&[None], &[(pad, HORI), (pad, X360)]), [true, false], "as before: XInput does not say which");
+        assert_eq!(twins(&[X360], &[(pad, X360), (pad, X360)]), [true, false], "one for each of XInput's");
     }
 }

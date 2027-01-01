@@ -12,9 +12,12 @@
 //! chose the shadows' casters before), takes actors behind the walls the walk
 //! leaves out. From outdoors on the docks, every actor of the camera's own
 //! room in view and within the distance is rastered. Twice over, the same
-//! list (the stamps let go).
+//! list (the stamps let go). And from every closed room with a doorway, the
+//! walk against the console's own (`Console`, into every room by every way):
+//! the same actors in view, where a camera in a doorway's plane can have the
+//! console's go through millions of rooms.
 
-use vi::clipstack::{Camera, Frustum};
+use vi::clipstack::{Camera, ClipStack, Frustum};
 use vi::fpu::{F, Ieee};
 use vi::geom::Sphere;
 use vi::vect::Vect3;
@@ -185,4 +188,145 @@ fn the_walk_from_outdoors() {
     }
     eprintln!("{checked} of the camera's own room's actors in view, every one rastered");
     assert!(checked > 100, "own-room actors checked: {checked}");
+}
+
+/// `VIZone::RenderRoom` and `RenderThroughPortals` as the decomp has them, in
+/// closed rooms: into a room again by every way there is, but through no portal
+/// that is open. What it rasters, and how many rooms it went through.
+struct Console<'a> {
+    w: &'a World<M>,
+    cam: &'a Camera<M>,
+    clip: ClipStack<M>,
+    open: std::collections::HashSet<(usize, usize)>,
+    got: std::collections::BTreeSet<usize>,
+    rooms: usize,
+    /// a portal to the outside reached, whose world this does not walk
+    outside: bool,
+}
+
+impl Console<'_> {
+    /// Give up past this many rooms.
+    const MOST: usize = 3_000;
+
+    /// The walk from the camera's room; None from no closed room, through the
+    /// outside, or given up (its rooms then `MOST`).
+    fn walk(w: &World<M>, cam: &Camera<M>) -> (Option<std::collections::BTreeSet<usize>>, usize) {
+        let Some((z, leaf)) = w.find_leaf(&cam.position) else { return (None, 0) };
+        let Some(r) = usize::try_from(w.zones[z].leaves[leaf].0).ok().filter(|&r| w.zones[z].rooms[r].flags & 1 == 0) else { return (None, 0) };
+        let mut c = Console { w, cam, clip: ClipStack::new(), open: Default::default(), got: Default::default(), rooms: 0, outside: false };
+        c.clip.push_frustum(cam);
+        c.room(z, r);
+        ((!c.outside && c.rooms < Self::MOST).then_some(c.got), c.rooms)
+    }
+
+    fn room(&mut self, z: usize, r: usize) {
+        let room = &self.w.zones[z].rooms[r];
+        if self.rooms >= Self::MOST || self.clip.cull_bbox(&room.bbox) {
+            return;
+        }
+        self.rooms += 1;
+        for (i, p) in room.portal_list.iter().enumerate() {
+            let d = p.plane.distance(&self.cam.position).0;
+            if self.open.contains(&(r, i)) || d < 0.0 {
+                continue;
+            }
+            let inside = d < 0.02;
+            let clipped = if inside { None } else { self.clip.clip_by_top(&p.verts) };
+            if !inside && clipped.is_none() {
+                continue;
+            }
+            if self.w.zones[z].rooms[p.dest as usize].flags & 1 != 0 {
+                self.outside = true;
+                continue;
+            }
+            if let Some(out) = &clipped {
+                self.clip.push_portal(self.cam, out);
+            }
+            self.open.insert((r, i));
+            self.room(z, p.dest as usize);
+            self.open.remove(&(r, i));
+            if clipped.is_some() {
+                self.clip.pop();
+            }
+        }
+        for &a in room.actors.iter().chain(room.moving.iter()) {
+            let ac = &self.w.actors[a];
+            if ac.flags & 5 == 0 && ac.location.distance(&self.cam.position).0 < 500.0 && !self.clip.cull_sphere(&ac.bound) {
+                self.got.insert(a);
+            }
+        }
+    }
+}
+
+#[test]
+fn the_walk_takes_what_the_consoles_does() {
+    let Some(mut w) = world() else { return };
+    let all = |_: usize| Some(F::<M>::new(500.0));
+    // (the first pass rasters nothing: an actor's stamp begins as its)
+    w.raster_actors(&camera([0.0; 3], 0.0, 0.0, 300.0), &Vect3::default(), &all);
+    let (mut same, mut out_of_view, mut given_up, mut taken) = (0, 0, 0, 0);
+    let mut check = |w: &mut World<M>, eye: [f32; 3], yaw: f32, pitch: f32| {
+        let cam = camera(eye, yaw, pitch, 1000.0);
+        let (console, rooms) = Console::walk(w, &cam);
+        given_up += (rooms >= Console::MOST) as usize;
+        let Some(console) = console else { return };
+        let got: std::collections::BTreeSet<usize> = w.raster_actors(&cam, &cam.position, &all).into_iter().collect();
+        assert!(got.is_subset(&console), "at {eye:?}, {yaw} {pitch}: actors the console's walk has not");
+        for &a in console.difference(&got) {
+            assert!(!in_view(&cam, &w.actors[a].bound), "at {eye:?}, {yaw} {pitch}: actor {a} in view, left out");
+            out_of_view += 1;
+        }
+        same += 1;
+        taken += got.len();
+    };
+    let closed: Vec<(usize, usize)> = w.zones.iter().enumerate().flat_map(|(z, zone)| zone.rooms.iter().enumerate().filter(|(_, r)| r.flags & 1 == 0 && !r.portal_list.is_empty()).map(move |(r, _)| (z, r))).collect();
+    assert_eq!(closed.len(), 595, "closed rooms with a doorway");
+    for (n, &(z, r)) in closed.iter().enumerate() {
+        // its middle, and in its doorways' planes: in the doorway and beside it
+        let room = &w.zones[z].rooms[r];
+        let mid = |a: F<M>, b: F<M>| (a.0 + b.0) / 2.0;
+        let middle = [mid(room.bbox.min.x, room.bbox.max.x), mid(room.bbox.min.y, room.bbox.max.y), mid(room.bbox.min.z, room.bbox.max.z)];
+        let mut eyes = vec![middle];
+        for p in room.portal_list.iter().take(4) {
+            let k = p.verts.len() as f32;
+            let door = p.verts.iter().fold([0.0f32; 3], |a, v| [a[0] + v.x.0 / k, a[1] + v.y.0 / k, a[2] + v.z.0 / k]);
+            for (from, off) in [(door, 0.0), (door, 0.01), (middle, 0.01)] {
+                let d = p.plane.distance(&Vect3::of(from[0], from[1], from[2])).0 - off;
+                eyes.push([from[0] - p.plane.n.x.0 * d, from[1] - p.plane.n.y.0 * d, from[2] - p.plane.n.z.0 * d]);
+            }
+        }
+        for (k, eye) in eyes.into_iter().enumerate() {
+            let yaw = (n + k) as f32 * 0.7;
+            check(&mut w, eye, yaw, -0.1);
+            check(&mut w, eye, yaw + 1.6, 0.2);
+        }
+    }
+    eprintln!("{same} views the same ({taken} actors; {out_of_view} out of view left out); the console's walk given up in {given_up}");
+    assert!(same > 3000 && taken > 10_000, "views compared: {same}, actors {taken}");
+    assert!(given_up > 0, "the control: a walk of the console's past {} rooms", Console::MOST);
+}
+
+/// Slagbreath 7694 and 7603: a camera in the plane of one of Neriak's
+/// doorways, looking along it. The control: the console's walk has not ended
+/// there after `MOST` rooms (nor after three million).
+#[test]
+fn a_camera_in_a_doorways_plane_ends_its_walk() {
+    let Some(mut w) = world() else { return };
+    // the actors looked at, a measure of the rooms walked
+    let looked = std::cell::Cell::new(0usize);
+    let each = |_: usize| {
+        looked.set(looked.get() + 1);
+        None
+    };
+    let mut endless = 0;
+    for (eye, yaw, pitch) in [([25012.123f32, 11.432701, 8887.0], 5.0324736f32, -0.6219573f32), ([25008.07, 9.426989, 8886.999], 4.800569, 0.25658423), ([25384.998, 16.10491, 8769.874], 4.6800547, 0.36771244)] {
+        let cam = camera(eye, yaw, pitch, 1000.0);
+        endless += (Console::walk(&w, &cam).1 >= Console::MOST) as usize;
+        for _ in 0..10 {
+            w.raster_actors(&cam, &cam.position, &each);
+        }
+    }
+    assert!(looked.get() < 200_000, "actors looked at in 30 walks: {}", looked.get());
+    assert!(endless > 0, "the control");
+    eprintln!("{} actors looked at in 30 walks; the console's does not end in {endless} of 3", looked.get());
 }

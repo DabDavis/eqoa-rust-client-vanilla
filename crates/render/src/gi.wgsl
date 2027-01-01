@@ -76,15 +76,24 @@ fn gi_fetch(i: LitOut) -> vec4<f32> {
     return gi_taps(i, gi_facing(i), false).light;
 }
 
+// Whether the fragment is a blade's of the grown grass (Procedural Grass,
+// layer kind -3). Its normal is mostly the ground's, for both its sides, and
+// stays so wherever the eye is, as `shade` has it: turned toward the eye, or to
+// the triangle's own, a blade went from sunlit to dark as the camera went round
+// it, and the grass flickered (Live petition 8214).
+fn gi_blade() -> bool {
+    return layer.flags.w < -2.5;
+}
+
 // The way the fragment faces, toward the eye, for the light round it: its
-// normal; a plant's or none, up.
+// normal; a plant's or none, up; a blade's its own (`gi_blade`).
 fn gi_facing(i: LitOut) -> vec3<f32> {
     let len = length(i.nrm);
     if (layer.flags.w > 0.5 || len <= 0.0) {
         return vec3<f32>(0.0, 1.0, 0.0);
     }
     let n = i.nrm / len;
-    return select(n, -n, dot(n, -i.rel) < 0.0);
+    return select(n, -n, !gi_blade() && dot(n, -i.rel) < 0.0);
 }
 
 // Last frame's light round the eye for a surface facing `n` (`rtgi.wgsl`'s
@@ -182,7 +191,8 @@ fn gi_taps(i: LitOut, n: vec3<f32>, both: bool) -> GiTaps {
         let o = vec2<i32>(k & 1, k >> 1u);
         let at = clamp(vec2<i32>(b) + o, vec2<i32>(0), last);
         let v = textureLoad(gi_irr, at, 0);
-        if (v.w <= 0.0) {
+        // Negative depth marks a posed body in the previous frame.
+        if (v.w == 0.0 || (v.w < 0.0) != gi_posed(i)) {
             continue;
         }
         var s = vec3<f32>(0.0);
@@ -194,7 +204,7 @@ fn gi_taps(i: LitOut, n: vec3<f32>, both: bool) -> GiTaps {
         any_ += v.rgb * wb;
         any_s += s * wb;
         any_w += wb;
-        let e = abs(v.w - q.w) / tolerance;
+        let e = abs(abs(v.w) - q.w) / tolerance;
         let wd = wb * max(1.0 - e, 0.0);
         own += v.rgb * wd;
         own_s += s * wd;
@@ -497,7 +507,8 @@ fn gi_colour(i: LitOut, texel: vec3<f32>, baked: bool, gn_raw: vec3<f32>, surfac
         n = i.nrm / len;
     }
     let v = -normalize(i.rel);
-    if (!plant && dot(n, v) < 0.0) {
+    let blade = gi_blade();
+    if (!plant && !blade && dot(n, v) < 0.0) {
         n = -n;
     }
     var gn = n;
@@ -507,7 +518,7 @@ fn gi_colour(i: LitOut, texel: vec3<f32>, baked: bool, gn_raw: vec3<f32>, surfac
             gn = -gn;
         }
     }
-    if (layer.flags.w < 0.5 && dot(n, gn) < 0.5) {
+    if (layer.flags.w < 0.5 && !blade && dot(n, gn) < 0.5) {
         n = gn;
     }
     let dist = i.misc.y;

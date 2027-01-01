@@ -151,3 +151,27 @@ fn smooth_mixes_texels_and_only_a_fonts() {
     assert_ne!(row(&smooth, size, 103.0), row(&sharp, size, 103.0), "the control: the font's are not");
     ui::set_text_filter(TextFilter::Sharp);
 }
+
+/// The layer draws and measures a string in the player's language, looked up
+/// whole; under a `keep` (a player's name) and with no language (the controls)
+/// as it is.
+#[test]
+fn a_string_is_drawn_in_the_language() {
+    let Some((device, queue)) = device() else { return };
+    let glyphs = "Bancok?".bytes().map(|c| esf::font::Glyph { code: c as u16, width: 4, rgba: vec![255; 4 * 21 * 4] }).collect();
+    let mut u = Ui::new(&device, render::TARGET_FORMAT, render::DEPTH_FORMAT);
+    let f = u.add_font(&device, &queue, &esf::font::Font { id: 1, height: 21, glyphs });
+    u.begin((640, 448));
+    let bank: Vec<u16> = "Bank".encode_utf16().collect();
+    let mut drawn = |u: &mut Ui| {
+        let from = u.quads.len();
+        u.text(f, 10, 10, [1.0; 4], &bank);
+        let plain = u.quads.len() - from;
+        u.text_scaled(f, 10.0, 10.0, 1.5, [1.0; 4], &bank);
+        (plain, u.quads.len() - from - plain, u.fonts[f].string_width(&bank))
+    };
+    assert_eq!(drawn(&mut u), (4, 4, 20));
+    let _l = lang::testing("xx", "u\tBank\tBancoo\n");
+    assert_eq!(drawn(&mut u), (6, 6, 30));
+    assert_eq!(lang::plain(|| drawn(&mut u)), (4, 4, 20));
+}

@@ -66,6 +66,37 @@ impl Frames {
     }
 }
 
+/// Something the game moves a step a frame of its own, shown on a faster
+/// display's frames between two steps: how far to draw it from the step
+/// before to the last. The console's 30 a second is a judder beside a scene
+/// drawn at 60 or 165 (live petitions 8360, 8364).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Between {
+    /// when it last stepped (ms), and whether the frame drawn before that
+    /// step was one too
+    at: Option<i64>,
+    every: bool,
+    /// the last frame drawn was a step
+    was: bool,
+}
+
+impl Between {
+    /// A frame drawn at `now` (ms), one of the game's (`step`) or not: 0 as
+    /// it steps, going to 1 as the next is due. A display no faster than the
+    /// game, whose every frame is a step, shows each as it is made (1).
+    pub fn part(&mut self, now: i64, step: bool) -> f32 {
+        if step {
+            self.every = self.was || self.at.is_none();
+            self.at = Some(now);
+        }
+        self.was = step;
+        if self.every {
+            return 1.0;
+        }
+        self.at.map_or(1.0, |at| ((now - at) as f64 / FRAME_MS).clamp(0.0, 1.0) as f32)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -119,6 +150,35 @@ mod tests {
             always += (t >= 0.0) as usize;
         }
         assert!(always > 160);
+    }
+
+    /// Between two steps the part grows evenly, a new step starting it over;
+    /// a display at 30 Hz or under, whose every frame is a step, has the last
+    /// step whole; and so has the first.
+    #[test]
+    fn the_part_of_a_frame_gone_by() {
+        for hz in [60.0, 144.0, 165.0, 240.0] {
+            let mut b = Between::default();
+            let mut drawn = Vec::new();
+            let mut steps = 0i64;
+            for (t, due) in frames_at(hz, 0.0, 2000.0) {
+                steps += due as i64;
+                let p = b.part(t.round() as i64, due);
+                assert!((0.0..=1.0).contains(&p));
+                // where a thing moving one a step is drawn
+                drawn.push((steps - 1) as f64 + p as f64 - 1.0);
+            }
+            // past the first step it moves by its share of a step every frame
+            let share = 30.0 / hz;
+            for w in drawn[8..].windows(2) {
+                let d = w[1] - w[0];
+                assert!(d > 0.0 && (d - share).abs() < 0.2, "{hz} Hz: moved {d:.2} of a step, {share:.2} a frame");
+            }
+        }
+        for hz in [20.0, 30.0] {
+            let mut b = Between::default();
+            assert!(frames_at(hz, 0.0, 2000.0).iter().all(|&(t, due)| b.part(t.round() as i64, due) == 1.0), "{hz} Hz");
+        }
     }
 
     /// After a stall the next is a frame from now: no burst.

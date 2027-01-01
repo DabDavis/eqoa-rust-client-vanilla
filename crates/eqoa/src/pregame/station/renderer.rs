@@ -1385,7 +1385,10 @@ impl Renderer {
                 let start = b.iter().position(|&c| c != b'\t' && c != b'\n').unwrap_or(b.len());
                 let text: String = b[start..].iter().take_while(|&&c| c != 0).map(|&c| c as char).collect();
                 self.open(if EXPANSION & 2 != 0 { 1804 } else { 1260 }, Some("REALLYPlayEQOA"));
-                self.dialog.set_text8(&text);
+                match crate::language::notes(&text) {
+                    Some(t) => self.dialog.set_text(&wide(&t)),
+                    None => self.dialog.set_text8(&text),
+                }
                 self.news_active = false;
                 self.dialog.confirm = false;
                 self.news = None;
@@ -1534,6 +1537,7 @@ impl Renderer {
                     // `VIGUIText::OnKeyDown`: the editor on the text, the keys its
                     self.editor.password = password;
                     self.editor.set_max_length(max_len);
+                    self.editor.set_letters(false);
                     self.editor.title = wide(&title);
                     // A password box opens empty (the client's own; the game
                     // opens it on what it holds): under its stars a saved
@@ -2275,7 +2279,7 @@ mod tests {
     fn forgot_password_opens_our_page_on_our_server() {
         let Some(d) = disc() else { return };
         crate::settings::testing::reset(false);
-        for server in ["eqoaclassic.com", "217.77.4.245", "209.145.51.219", "104.238.144.159"] {
+        for server in ["eqoaclassic.com", "64.177.230.214", "64.177.230.128", "217.77.4.245", "209.145.51.219", "104.238.144.159"] {
             crate::openurl::testing::take();
             let mut t = T::at(&d, ("", "", false), server);
             t.down(5);

@@ -1089,7 +1089,7 @@ impl Trade {
             }
             .unwrap_or_default();
             self.window.text_box(vui, r, &wide(&desc), 295, -1, 170, 14, white, 3);
-            let legend = wide(&format!("|x{}  |s{}  |t{}  |(Chat", vui.words.get(212, vui.language), vui.words.get(478, vui.language), vui.words.get(213, vui.language)));
+            let legend = wide(&format!("|x{}  |s{}  |t{}  |({}", vui.words.get(212, vui.language), vui.words.get(478, vui.language), vui.words.get(213, vui.language), vui.words.get(424, vui.language)));
             let w2 = vui.string_width(r, &legend);
             vui.blit_bar(r, &[], white, [165, 290], 25, 26, w2 + 64, 0, 1.0, 0, true);
             self.window.text_box(vui, r, &legend, 25, 14, w2 + 34, 1, vi::ui::UI_COLORS[0], 0);

@@ -837,9 +837,9 @@ impl SearchWnd {
                                     out.push(SearchOut::Red(1775));
                                 } else if let Some(l) = auction.results.get(self.menu.list.sel.max(0) as usize) {
                                     let text = if self.cursor == 1 {
-                                        format!("{}: {}\n{}: {} {}\n{}", w(1723), l.item.name, w(1728), self.bid, w(479), w(1791))
+                                        format!("{}: {}\n{}: {} {}\n{}", w(1723), lang::server(&l.item.name), w(1728), self.bid, w(479), w(1791))
                                     } else {
-                                        format!("{}: {}\n{}: {} {}\n{}", w(1723), l.item.name, w(1697), l.p2f8, w(479), w(1791))
+                                        format!("{}: {}\n{}: {} {}\n{}", w(1723), lang::server(&l.item.name), w(1697), l.p2f8, w(479), w(1791))
                                     };
                                     self.show_message(&text, self.cursor - 1, now);
                                 }
@@ -922,7 +922,7 @@ impl SearchWnd {
                 }
                 let qty = if crate::live::features().has(crate::live::Features::STACKS) { format!("{}: {}\n", w(1853), self.bid_qty) } else { String::new() };
                 let (word, price) = if c == 2 { (1728, self.bid as i64) } else { (1697, l.p2f8) };
-                let text = format!("{}: {}\n{qty}{}: {} {}\n{}", w(1723), l.item.name, w(word), price, w(479), w(1791));
+                let text = format!("{}: {}\n{qty}{}: {} {}\n{}", w(1723), lang::server(&l.item.name), w(word), price, w(479), w(1791));
                 self.show_message(&text, c - 2, now);
             }
             _ => {}
@@ -981,7 +981,7 @@ impl SearchWnd {
         let (high, floor) = (col(1), col(2));
         let left = l.p2fc - auction.get_minutes(v.now);
         let w = |id: i32| vui.words.get(id, vui.language).to_string();
-        let mut t = format!("{}\n{}:\n", l.item.name, w(1856));
+        let mut t = format!("{}\n{}:\n", lang::server(&l.item.name), w(1856));
         if high == -1 {
             t += &format!("{}\n", w(1708));
         } else {
@@ -1041,7 +1041,7 @@ impl SearchWnd {
         while i < n && row < 8 {
             let b = &auction.bidders[i as usize];
             let qty = if stacks { wide(&b.x28.to_string()) } else { Vec::new() };
-            Self::draw_row3(&self.list, vui, r, row, [&wide(&b.name), &qty, &wide(&b.x24.to_string())], x, i == self.cursor);
+            lang::plain(|| Self::draw_row3(&self.list, vui, r, row, [&wide(&b.name), &qty, &wide(&b.x24.to_string())], x, i == self.cursor));
             self.list_hits.push(rows_rect(&self.list, vui, r, 22, row, lw - 55, 1), i);
             i += 1;
             row += 1;
@@ -1117,7 +1117,7 @@ impl SearchWnd {
             let own = self.state == 0;
             let ww = w.size[0];
             Self::draw_row(w, vui, r, 0, Some(&wd(1679)), None, cols[0], ww - 20, false, false, true);
-            Self::draw_row(w, vui, r, 1, Some(&wd(1680)), Some(&wide(&self.name)), cols[0], cols[1], f == 0, own, true);
+            lang::plain(|| Self::draw_row(w, vui, r, 1, Some(&wd(1680)), Some(&wide(&self.name)), cols[0], cols[1], f == 0, own, true));
             // the pickers' values: "any" (471), the race's "none" (302), else
             // the name (413 for a wear slot or attack type with none)
             self.class = self.class.clamp(-1, 15);
@@ -1144,7 +1144,7 @@ impl SearchWnd {
             self.max_price = self.min_price.max(self.max_price).min(999_999_999);
             Self::draw_row(w, vui, r, 9, Some(&wd(1686)), Some(&wide(&self.max_price.to_string())), cols[0], cols[1], f == 8, own, true);
             Self::draw_row(w, vui, r, 10, Some(&wd(803)), Some(&wd(if self.x4f4 != 0 { 1688 } else { 1689 })), cols[0], cols[1], f == 9, own, true);
-            Self::draw_row(w, vui, r, 11, Some(&wd(1690)), Some(&wide(&self.seller)), cols[0], cols[1], f == 10, own, true);
+            lang::plain(|| Self::draw_row(w, vui, r, 11, Some(&wd(1690)), Some(&wide(&self.seller)), cols[0], cols[1], f == 10, own, true));
             Self::draw_row(w, vui, r, 12, Some(&wd(509)), None, cols[0], cols[1], f == 10, false, true);
             Self::draw_row(w, vui, r, 13, Some(&wd(1673)), None, cols[0], cols[1], f == 11, own, true);
             // the fields' rows: field k on row k + 1, the seller's two, Search on 13
@@ -1227,7 +1227,7 @@ impl SearchWnd {
         let (owner, bid, bids) = (col(0), col(1), col(2));
         let left = l.p2fc - auction.get_minutes(v.now);
         let w = |id: i32| vui.words.get(id, vui.language).to_string();
-        let mut t = format!("{}\n", l.item.name);
+        let mut t = format!("{}\n", lang::server(&l.item.name));
         t += &format!("{}:\n", w(if left <= 0 { 1706 } else { 1707 }));
         if bid == -1 {
             t += &format!("{}\n", w(1708));
@@ -1260,7 +1260,7 @@ impl SearchWnd {
             self.list.draw(vui, r);
         }
         let w = |id: i32| vui.words.get(id, vui.language).to_string();
-        let mut t = format!("{}\n", l.item.name);
+        let mut t = format!("{}\n", lang::server(&l.item.name));
         t += &format!("{}: {}\n", w(1777), l.seller);
         t += &format!("{}: {}/{}\n", w(233), l.cur_hp, l.item.max_hp);
         t += &format!("{}: {}\n", w(1685), l.p2f4);

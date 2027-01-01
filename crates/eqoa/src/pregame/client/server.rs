@@ -14,6 +14,16 @@ use crate::pointer::{Hits, key};
 use crate::textlist::{Message, PROMPT_OK};
 use vi::ui::{UI_COLORS, Window, wide};
 
+/// A test server's list name ends in "Test Server", drawn in red (the owner,
+/// 2026-12-31); the game's own list has one colour a row.
+const TEST_SERVER_RED: [f32; 4] = [0.72, 0.0, 0.0, 1.0];
+
+/// Where "Test Server" starts in a list name that ends with it.
+fn test_server_at(name: &[u16]) -> Option<usize> {
+    let tail = wide("Test Server");
+    name.ends_with(&tail).then(|| name.len() - tail.len())
+}
+
 /// What a message box up over the list is about (`m_invalid`, `m_empty`,
 /// the failures).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -275,7 +285,17 @@ impl ServerSelect {
                 let s = &shards[self.order[i as usize]];
                 let row = i - self.top + 2;
                 let c = UI_COLORS[(self.sel == i) as usize];
-                self.window.text_box(vui, r, &s.name, cols[0], row, cols[1] - cols[0] - 16, 1, c, 2);
+                lang::plain(|| {
+                    let (x, w) = (cols[0], cols[1] - cols[0] - 16);
+                    let Some(at) = test_server_at(&s.name) else {
+                        self.window.text_box(vui, r, &s.name, x, row, w, 1, c, 2);
+                        return;
+                    };
+                    let (head, tail) = s.name.split_at(at);
+                    self.window.text_box(vui, r, head, x, row, w, 1, c, 2);
+                    let past = self.window.text_width(vui, r, head);
+                    self.window.text_box(vui, r, tail, x + past, row, w - past, 1, TEST_SERVER_RED, 2);
+                });
                 let state = if !s.valid {
                     words(1605)
                 } else if !self.home.is_empty() && self.home == s.name {
@@ -445,6 +465,14 @@ mod tests {
 
     fn shard(name: &str, recommended: bool, valid: bool) -> ShardEntry {
         ShardEntry { name: wide(name), recommended, valid, endpoint: 7 }
+    }
+
+    #[test]
+    fn only_a_name_ending_in_test_server_is_part_red() {
+        assert_eq!(test_server_at(&wide("Heirloom Test Server")), Some(9));
+        assert_eq!(test_server_at(&wide("Test Server")), Some(0));
+        assert_eq!(test_server_at(&wide("Slagbreath")), None);
+        assert_eq!(test_server_at(&wide("Test Server 2")), None);
     }
 
     /// `Sort` keeps the selection on its shard's name, comparing only the

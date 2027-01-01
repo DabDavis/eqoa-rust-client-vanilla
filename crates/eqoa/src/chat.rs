@@ -32,14 +32,23 @@
 //! certain type of chat to that tab. The tab should be nameable as well, up to
 //! 8 characters"): each kind of line (`Kind`, told by `kind_of` from its words
 //! and its colour, as the server sends them) goes to Main, the box's own, or to
-//! one of three tabs (Extended > UI > Chat Tabs, `settings::ClientOptions::
+//! one of four tabs (Extended > UI > Chat Tabs, `settings::ClientOptions::
 //! chat_tabs`); a tab is there while a kind goes to it, each its own ring of
 //! lines (`Tabs`), named by `/tabname` or after its first kind. With a tab the
 //! box's open view shows the tabs' names over it, the one shown lit and one
 //! with lines unread green, and a red dot on one with someone's tell unread
 //! (the client's own: a tell was hard to see come in); a click shows another
-//! (`click_tab`), as `/tab` does, and puts its dot out. With every kind Main's, as by default, nothing is drawn or kept apart:
+//! (`click_tab`), as `/tab` does, and puts its dot out. With every kind Main's nothing is drawn or kept apart:
 //! the game's box.
+//!
+//! LFG (jibrish, 2026-12-25: "create a new chat channel and expand chat tabs to
+//! 4 instead of 3") is a channel heard as widely as a shout, spoken in with
+//! `/l`, in the fourth tab by default. The tab always starts with `LFG_HINT`.
+//! It closes by its [Close LFG], its Chat Tabs row or `/l off` (`LFG_CLOSED`
+//! for its tab): its lines are then dropped, until `/l on` or the row opens it.
+//! Plain text may go to it by default, as to Say or Shout (`LFG_MODE`): `/l`
+//! alone, Community > Chat Modes, a quick chat choice's or a macro gem's
+//! command, R2 Changes Channel.
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -54,7 +63,7 @@ const LINES: usize = 1001;
 /// The game's short forms use /s for Shout and /sa for Say.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Channel {
-    Say, Group, Shout, Guild, Tell, Reply,
+    Say, Group, Shout, Guild, Tell, Reply, Lfg,
 }
 
 impl Channel {
@@ -66,6 +75,7 @@ impl Channel {
             "/gu" | "/guild" => Some(Self::Guild),
             "/t" | "/tell" => Some(Self::Tell),
             "/r" | "/reply" => Some(Self::Reply),
+            "/l" => Some(Self::Lfg),
             _ => None,
         }
     }
@@ -73,7 +83,7 @@ impl Channel {
     pub fn mode(self) -> Option<u8> {
         match self {
             Self::Say => Some(0), Self::Group => Some(2), Self::Shout => Some(3), Self::Guild => Some(4),
-            Self::Tell | Self::Reply => None,
+            Self::Lfg => Some(LFG_MODE), Self::Tell | Self::Reply => None,
         }
     }
 
@@ -81,6 +91,7 @@ impl Channel {
         match self {
             Self::Say => "Say", Self::Group => "Group", Self::Shout => "Shout",
             Self::Guild => "Guild", Self::Tell => "Tell", Self::Reply => "Reply",
+            Self::Lfg => "LFG",
         }
     }
 }
@@ -306,7 +317,19 @@ impl ChatText {
         removed
     }
 
+    /// `LFG_HINT` the first line kept (`on`), or gone.
+    fn set_hint(&mut self, on: bool, now: u32, measure: &impl Fn(&[u16]) -> i32) {
+        let hint = crate::ui::wide(&lang::text(LFG_HINT));
+        self.messages.retain(|m| m.channel != Kind::Lfg || m.text != hint);
+        if on {
+            let time = self.messages.front().map_or(now, |m| m.time);
+            self.messages.push_front(Message { text: hint, color: LFG_COLOR, time, links: Vec::new(), name: None, channel: Kind::Lfg, end_seq: 0 });
+        }
+        self.rewrap(self.width + 30, measure);
+    }
+
     fn wrap(&mut self, s: &[u16], c: [f32; 4], now: u32, width: impl Fn(&[u16]) -> i32, links: &[net::itemlink::ChatLink], name: Option<(u16, u16)>, channel: Kind) {
+        let _keep = lang::keep();
         self.src.clear();
         self.name = name;
         self.spans = links
@@ -346,7 +369,16 @@ impl ChatText {
             if at(s, pos) == 0 {
                 break;
             }
-            if self.lines[self.tail].text.get(n - 1) != Some(&(b' ' as u16)) && space > 0 {
+            // (the client's: text that has no spaces, Japanese's and Chinese's,
+            // breaks between its letters, not back at the last space before it;
+            // no other line has such a place)
+            let row = &self.lines[self.tail].text;
+            let letter = (space + 1..=n.min(row.len())).rev().find(|&k| k > 1 && lang::breaks(row[k - 1], row.get(k).copied().unwrap_or(at(s, pos))));
+            if let Some(k) = letter {
+                self.lines[self.tail].text.truncate(k);
+                self.src.truncate(k);
+                pos -= n - k;
+            } else if self.lines[self.tail].text.get(n - 1) != Some(&(b' ' as u16)) && space > 0 {
                 self.lines[self.tail].text.truncate(space);
                 self.src.truncate(space);
                 pos -= n - space - 1;
@@ -560,11 +592,31 @@ pub fn is_shout(text: &str, color: [f32; 4], own: &str) -> bool {
 }
 
 /// The chat tabs besides Main (ticket 1951).
-pub const TABS: usize = 3;
+pub const TABS: usize = 4;
 /// A tab's name's most characters.
 pub const TAB_NAME_MOST: usize = 8;
 /// How many kinds of line there are (`Kind`).
-pub const KINDS: usize = 11;
+pub const KINDS: usize = 12;
+/// LFG's tab while the channel is closed (`settings::ClientOptions::chat_tabs`).
+pub const LFG_CLOSED: u8 = u8::MAX;
+/// The tab LFG opens in.
+pub const LFG_TAB: u8 = 4;
+/// Each kind's tab by default: LFG its own, the rest Main.
+pub const ROUTES: [u8; KINDS] = {
+    let mut r = [0; KINDS];
+    r[Kind::Lfg as usize] = LFG_TAB;
+    r
+};
+/// LFG as the channel plain text goes to (0x000E), after the game's five: the
+/// server's `ChatModeLFG`.
+pub const LFG_MODE: u8 = 5;
+/// The menus' message for it (`Play::do_action`), beside the game's Say,
+/// Group, Shout and Guild.
+pub const MSG_LFG: u32 = 0x7E1F_0001;
+/// The first line of LFG's tab.
+pub const LFG_HINT: &str = "use /L or /l to type here";
+/// LFG's colour, (120, 200, 255), as go-eqoa-server's `lfgRGB`.
+pub const LFG_COLOR: [f32; 4] = [120.0 / 255.0, 200.0 / 255.0, 1.0, 1.0];
 
 /// What a line in the chat box is, for the tabs (ticket 1951).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -586,6 +638,8 @@ pub enum Kind {
     /// the rest: the server's notices, the client's own lines
     System,
     Raid,
+    /// the LFG channel's (`/l`)
+    Lfg,
 }
 
 impl Kind {
@@ -595,12 +649,13 @@ impl Kind {
             Self::Say => b'S', Self::Tells => b'T', Self::Group => b'G',
             Self::Guild => b'U', Self::Shouts => b'!', Self::Combat => b'C',
             Self::Loot => b'L', Self::Rolls => b'#', Self::Experience => b'X',
-            Self::System => b'*', Self::Raid => b'R',
+            Self::System => b'*', Self::Raid => b'R', Self::Lfg => b'F',
         }.into()
     }
     pub const ALL: [Kind; KINDS] = [
         Kind::Say, Kind::Tells, Kind::Group, Kind::Guild, Kind::Shouts, Kind::Combat,
         Kind::Loot, Kind::Rolls, Kind::Experience, Kind::System, Kind::Raid,
+        Kind::Lfg,
     ];
 
     /// Its name in client.opt (`chat_tab.<key>`).
@@ -617,6 +672,7 @@ impl Kind {
             Kind::Experience => "experience",
             Kind::System => "system",
             Kind::Raid => "raid",
+            Kind::Lfg => "lfg",
         }
     }
 
@@ -634,6 +690,7 @@ impl Kind {
             Kind::Experience => "Experience",
             Kind::System => "System",
             Kind::Raid => "Raid",
+            Kind::Lfg => "LFG",
         }
     }
 
@@ -669,16 +726,23 @@ fn rgb(c: [f32; 4]) -> [u8; 3] {
 /// say "<name>: "). A raid line starts with its speaker and " tells the raid: ".
 pub fn kind_of(text: &str, color: [f32; 4]) -> Kind {
     let low = text.to_lowercase();
-    if low.split_once(RAID_SPEECH).is_some_and(|(name, _)| {
+    let spoken = |line: &str, says: &str| line.split_once(says).is_some_and(|(name, _)| {
         // The server can mask a speaker's name through its profanity filter.
         let name = plain_name(name);
         !name.is_empty() && !name.contains(|ch: char| ch == ':' || ch.is_whitespace())
-    }) {
+    });
+    if spoken(&low, RAID_SPEECH) {
         return Kind::Raid;
+    }
+    if spoken(text, LFG_SPEECH) {
+        return Kind::Lfg;
     }
     let c = rgb(color);
     let has = |words: &[&str]| words.iter().any(|w| low.contains(w));
-    if c == [255, 127, 255] || has(&[" tells you, '", " whispers, '"]) || low.starts_with("you told ") || low.starts_with("you whisper to ") {
+    // "Ann tells you: hi" and "You tell Ann: hi" as the original's servers
+    // worded a tell (Live petition 7750), the quoted forms as ours did before
+    let told = spoken(&low, TELL_SPEECH) || low.strip_prefix(OWN_TELL).is_some_and(|line| spoken(line, SAID));
+    if c == [255, 127, 255] || told || has(&[" tells you, '", " whispers, '"]) || low.starts_with("you told ") || low.starts_with("you whisper to ") {
         return Kind::Tells;
     }
     if c == [128, 128, 255] || has(&[" tells the group"]) {
@@ -732,12 +796,12 @@ pub fn rolls_older(arg: &str) -> Option<Option<u32>> {
 
 /// Whether a Tells line (`Kind::Tells`) is someone's tell or whisper to the
 /// player, what lights its tab's red dot: not the player's own as the server
-/// echoes it ("You told Ann, '...'", "You whisper to Ann, '...'") nor its
-/// automatic answer to one ("Automated reply: Ann has flagged themselves
-/// AFK."), go-eqoa-server's `handlers/chat.go` and `afk.go`.
+/// echoes it ("You tell Ann: ...", before it "You told Ann, '...'", "You whisper
+/// to Ann, '...'") nor its automatic answer to one ("Automated reply: Ann has
+/// flagged themselves AFK."), go-eqoa-server's `handlers/chat.go` and `afk.go`.
 fn tell_to_player(text: &str) -> bool {
     let low = text.trim_start().to_lowercase();
-    !["you told ", "you whisper to ", "automated reply: "].iter().any(|own| low.starts_with(own))
+    ![OWN_TELL, "you told ", "you whisper to ", "automated reply: "].iter().any(|own| low.starts_with(own))
 }
 
 /// The tags a drawn name may carry before it (go-eqoa-server's
@@ -751,7 +815,14 @@ const NAME_TAGS: [&str; 8] = ["[GM]", "[Test]", "[OG]", "[HC]", "[Banner]", "[AF
 /// "Name: " (`SAID`, which is held to more, as the server's own notices are
 /// worded so too).
 const RAID_SPEECH: &str = " tells the raid: ";
-const SPEECH: [&str; 8] = [" tells you, '", " whispers, '", " tells the group: ", RAID_SPEECH, " tells the guild: ", " shouts: ", " says, '", " says out of character, '"];
+/// The LFG channel's (go-eqoa-server's `handlers/lfgchannel.go`).
+const LFG_SPEECH: &str = " tells LFG: ";
+/// A tell's, as the original's servers worded it (Live petition 7750: a player's
+/// picture of one); " tells you, '" is ours from before.
+const TELL_SPEECH: &str = " tells you: ";
+/// What the player's own tell starts with there, in lower case ("You tell Ann: hi").
+const OWN_TELL: &str = "you tell ";
+const SPEECH: [&str; 10] = [LFG_SPEECH, TELL_SPEECH, " tells you, '", " whispers, '", " tells the group: ", RAID_SPEECH, " tells the guild: ", " shouts: ", " says, '", " says out of character, '"];
 const SAID: &str = ": ";
 
 /// Words a server's notice starts with as a say starts with its speaker's name
@@ -791,7 +862,7 @@ fn untagged(s: &str) -> usize {
 /// Whether `name` could be a player's: an optional other shard's mark ("v.",
 /// `shardchat.Realm.Name`) and 3 to 15 letters (the server's creation rule,
 /// `isValidName`).
-fn player_name(name: &str) -> bool {
+pub fn player_name(name: &str) -> bool {
     let own = match name.split_once('.') {
         Some((realm, own)) => {
             if realm.is_empty() || realm.len() > 7 || !realm.bytes().all(|b| b.is_ascii_lowercase()) {
@@ -907,6 +978,39 @@ fn octagon(x: f32, y: f32, d: f32) -> [[[f32; 2]; 4]; 3] {
         [[x, y + c], [x + d, y + c], [x + d, y + d - c], [x, y + d - c]],
         [[x, y + d - c], [x + d, y + d - c], [x + d - c, y + d], [x + c, y + d]],
     ]
+}
+
+/// The step between the tabs' names and the most a name has, `room` from the
+/// first name to the box's right edge: 14 and whole while they fit; else the
+/// tabs side by side (8, their own margins), and if that is not enough the
+/// longest names cut to one width, the shorter ones left whole.
+fn tab_room(widths: &[i32], room: i32) -> (i32, i32) {
+    let steps = widths.len().saturating_sub(1) as i32;
+    if widths.iter().sum::<i32>() + 14 * steps <= room - 20 {
+        return (14, i32::MAX);
+    }
+    let (mut left, mut n) = (room - 6 - 8 * steps, widths.len() as i32);
+    let mut sorted = widths.to_vec();
+    sorted.sort_unstable();
+    for w in sorted {
+        if w * n > left {
+            return (8, (left / n).max(0));
+        }
+        left -= w;
+        n -= 1;
+    }
+    (8, i32::MAX)
+}
+
+/// The dividers between the chat tabs' names: a light grey none of them has.
+const TAB_DIVIDER: [f32; 4] = [0.85, 0.85, 0.85, 1.0];
+
+/// The left and right edges of the divider before a tab's name at `x`, `gap`
+/// after the last one: a pixel wide in the middle, clear of the last tab's red
+/// dot, which ends 4 past its name.
+fn tab_divider(x: i32, gap: i32) -> [i32; 2] {
+    let l = x - gap / 2;
+    [l, l + 1]
 }
 
 /// The red dot on a tab with a tell unread (the client's own: tells were hard
@@ -1045,6 +1149,12 @@ pub struct WndChat {
     panes: [Option<Box<WndChat>>; TABS],
     pane_title: Option<String>,
     control_hit: Option<[i32; 4]>,
+    /// [Close LFG], beside the pane control while LFG's tab is shown.
+    close_hit: Option<[i32; 4]>,
+    /// A detached pane that is LFG's (the main box knows by its tab).
+    lfg_pane: bool,
+    /// The tab that has `LFG_HINT`, 0 none.
+    hinted: usize,
     last_activity: Option<u32>,
     hovered: bool,
     wake_on_message: bool,
@@ -1077,7 +1187,7 @@ impl WndChat {
     /// `Init`: the window is 462 wide and lines wrap at its width less 45.
     pub fn new() -> Self {
         let size = ChatSize::ORIGINAL;
-        WndChat { mode: 0, height: 0, target: 0, lines: 0, text: ChatText::new(size.wrap_width()), window: Window::default(), scroll: 0, top: 0, bottom: 0, history_held: false, held: 0, repeat: 0.0, cues: Vec::new(), shown: Vec::new(), sel: None, drag: None, bar: None, bar_grip: None, told: None, wheel: 0.0, following: false, arrived: 0, down_gap: f32::INFINITY, link_hits: Vec::new(), show_links: true, walk: None, name_hits: Vec::new(), click_names: false, pointer: None, always: false, size, opacity: 75, typing: false, row_height: 17, text_size: crate::settings::CHAT_TEXT_GAME, tabs: Tabs::default(), panes: std::array::from_fn(|_| None), pane_title: None, control_hit: None, last_activity: None, hovered: false, wake_on_message: false, wake_any_tab: false, pc_tabs: false }
+        WndChat { mode: 0, height: 0, target: 0, lines: 0, text: ChatText::new(size.wrap_width()), window: Window::default(), scroll: 0, top: 0, bottom: 0, history_held: false, held: 0, repeat: 0.0, cues: Vec::new(), shown: Vec::new(), sel: None, drag: None, bar: None, bar_grip: None, told: None, wheel: 0.0, following: false, arrived: 0, down_gap: f32::INFINITY, link_hits: Vec::new(), show_links: true, walk: None, name_hits: Vec::new(), click_names: false, pointer: None, always: false, size, opacity: 75, typing: false, row_height: 17, text_size: crate::settings::CHAT_TEXT_GAME, tabs: Tabs::default(), panes: std::array::from_fn(|_| None), pane_title: None, control_hit: None, close_hit: None, lfg_pane: false, hinted: 0, last_activity: None, hovered: false, wake_on_message: false, wake_any_tab: false, pc_tabs: false }
     }
 
     /// A pointer action or active interaction restores this pane without
@@ -1093,7 +1203,7 @@ impl WndChat {
     /// Hover includes the pane's tab and detach/dock controls, even when its
     /// quads are fully transparent; hit testing is never removed by fading.
     pub fn hover(&mut self, p: Option<[f32; 2]>, now: u32) -> bool {
-        let hovered = p.is_some_and(|p| self.contains(p) || self.control_at(p)
+        let hovered = p.is_some_and(|p| self.contains(p) || self.control_at(p) || self.close_at(p)
             || self.tabs.hits.iter().any(|(r, _)| p[0] >= r[0] as f32 && p[0] < r[2] as f32 && p[1] >= r[1] as f32 && p[1] < r[3] as f32));
         if hovered || self.hovered { self.activity(now); }
         self.hovered = hovered;
@@ -1161,13 +1271,48 @@ impl WndChat {
             // Its saved detach preference can take effect again when rerouted.
             if !self.tabs.exists(t) { self.set_detached(t, false); }
             let name = self.tabs.name(t);
+            let lfg = self.tabs.routes[Kind::Lfg.index()] as usize == t;
             if let Some(pane) = self.panes[t - 1].as_mut() {
                 pane.pane_title = Some(name);
+                pane.lfg_pane = lfg;
             }
         }
         if !self.tabs.exists(self.tabs.active) {
             self.show_tab(0);
         }
+    }
+
+    /// `LFG_HINT` kept the first line of LFG's tab: put there when the tab
+    /// comes, and taken from the tab LFG leaves (moved or closed), which another
+    /// kind may hold. It marks nothing unread and wakes nothing.
+    pub fn lfg_hint(&mut self, now: u32, width: impl Fn(&[u16]) -> i32) {
+        let t = self.tabs.routes[Kind::Lfg.index()] as usize;
+        let from = std::mem::replace(&mut self.hinted, t);
+        if from == t {
+            return;
+        }
+        for (tab, on) in [(from, false), (t, true)] {
+            if tab == 0 {
+                continue;
+            }
+            if let Some(pane) = self.panes[tab - 1].as_mut() {
+                pane.set_hint(on, now, &width);
+            } else if tab == self.tabs.active {
+                self.set_hint(on, now, &width);
+            } else {
+                self.tabs.parked[tab].get_or_insert_with(|| ChatText::new(self.size.wrap_width())).set_hint(on, now, &width);
+            }
+        }
+    }
+
+    /// The hint in the ring shown: its rows move, so a selection lets go and a
+    /// scrolled view goes to the newest lines, as on a resize.
+    fn set_hint(&mut self, on: bool, now: u32, width: &impl Fn(&[u16]) -> i32) {
+        self.text.set_hint(on, now, width);
+        self.sel = None;
+        self.drag = None;
+        self.told = None;
+        self.set_scroll(self.scroll);
     }
 
     /// A line for the box (`add_text_linked`), into the tab its kind goes to;
@@ -1179,8 +1324,17 @@ impl WndChat {
 
     /// `add_line` with the line's speaker's name (`speaker`), a click on which
     /// opens a tell to it.
+    #[cfg(test)]
     pub fn add_line_named(&mut self, text: &str, c: [f32; 4], now: u32, width: impl Fn(&[u16]) -> i32, links: &[net::itemlink::ChatLink], name: Option<(u16, u16)>) {
-        let kind = kind_of(text, c);
+        self.add_line_as(text, text, c, now, width, links, name);
+    }
+
+    /// `add_line_named` for a line shown as `text` and told by `english`, the
+    /// client's own before it was put in the player's language: its kind, and
+    /// so its tab, is the English one's (`kind_of` reads English).
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_line_as(&mut self, text: &str, english: &str, c: [f32; 4], now: u32, width: impl Fn(&[u16]) -> i32, links: &[net::itemlink::ChatLink], name: Option<(u16, u16)>) {
+        let kind = kind_of(english, c);
         let t = self.tabs.routes[kind.index()] as usize;
         let wide: Vec<u16> = text.encode_utf16().collect();
         if t > 0 && let Some(pane) = self.panes[t - 1].as_mut() {
@@ -1202,7 +1356,7 @@ impl WndChat {
             let ring = self.tabs.parked[t].get_or_insert_with(|| ChatText::new(self.size.wrap_width()));
             ring.add_channel(&wide, c, now, width, links, name, kind);
             self.tabs.unread[t] = true;
-            if kind == Kind::Tells && tell_to_player(text) {
+            if kind == Kind::Tells && tell_to_player(english) {
                 self.tabs.told[t] = true;
             }
         }
@@ -1217,13 +1371,20 @@ impl WndChat {
     /// (`Play::group_changed`, Heirloom petition 4282: R2 Channel Switch did
     /// "nothing" with tabs on, its word sent to Say's tab, and under R2's
     /// held view out of sight until R2 was let go).
+    #[cfg(test)]
     pub fn add_line_here(&mut self, text: &str, c: [f32; 4], now: u32, width: impl Fn(&[u16]) -> i32, links: &[net::itemlink::ChatLink], name: Option<(u16, u16)>) {
+        self.add_line_here_as(text, text, c, now, width, links, name);
+    }
+
+    /// `add_line_here`, its kind `english`'s (`add_line_as`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_line_here_as(&mut self, text: &str, english: &str, c: [f32; 4], now: u32, width: impl Fn(&[u16]) -> i32, links: &[net::itemlink::ChatLink], name: Option<(u16, u16)>) {
         let wide: Vec<u16> = text.encode_utf16().collect();
         let here = self.history_mut();
         here.activity(now);
         let follow = here.scroll == 1 && here.rows_below() <= here.arrived;
         let seq = here.text.seq;
-        here.text.add_channel(&wide, c, now, width, links, name, kind_of(text, c));
+        here.text.add_channel(&wide, c, now, width, links, name, kind_of(english, c));
         if follow && !here.selecting() {
             here.set_scroll(1);
         } else if here.scroll == 1 {
@@ -1274,6 +1435,18 @@ impl WndChat {
     /// The tab shown (0 Main).
     pub fn tab(&self) -> usize {
         self.tabs.active
+    }
+
+    /// The lines tab `t` holds, as wrapped.
+    #[cfg(test)]
+    pub fn testing_lines(&self, t: usize) -> Vec<String> {
+        let Some(ring) = (if t == self.tabs.active { Some(&self.text) } else { self.tabs.parked[t].as_ref() }) else { return Vec::new() };
+        let (mut out, mut i) = (Vec::new(), ring.first());
+        while i != ring.end() {
+            out.push(ring.line(i).map_or_else(String::new, |l| String::from_utf16_lossy(&l.text).trim_end_matches('\0').to_string()));
+            i = ChatText::next(i);
+        }
+        out
     }
 
     /// The tabs there and their names, Main first, and whether each has lines unread.
@@ -1404,6 +1577,11 @@ impl WndChat {
         self.control_hit.is_some_and(|r| p[0] >= r[0] as f32 && p[0] < r[2] as f32 && p[1] >= r[1] as f32 && p[1] < r[3] as f32)
     }
 
+    /// Whether point `p` is on [Close LFG].
+    pub fn close_at(&self, p: [f32; 2]) -> bool {
+        self.close_hit.is_some_and(|r| p[0] >= r[0] as f32 && p[0] < r[2] as f32 && p[1] >= r[1] as f32 && p[1] < r[3] as f32)
+    }
+
     /// A click at point `p` (as `contains` takes one): on a tab's name, that
     /// tab shown (sound 11).
     pub fn click_tab(&mut self, p: [f32; 2]) -> bool {
@@ -1418,7 +1596,8 @@ impl WndChat {
     /// the one shown light yellow and underlined, one with lines unread green,
     /// the rest grey, each noted for a click (`click_tab`); one with someone's
     /// tell unread (`Tabs::told`) has a red dot in its top right corner
-    /// besides (`draw_tell_dot`).
+    /// besides (`draw_tell_dot`). A divider stands midway between two names
+    /// (`tab_divider`), on the names' own backdrop.
     fn draw_tabs(&mut self, vui: &Vui, ui: &mut dyn crate::ui::Layout) {
         self.tabs.hits.clear();
         let shown: Vec<_> = self.tabs.shown().into_iter().filter(|&t| t == 0 || self.panes[t - 1].is_none()).collect();
@@ -1430,15 +1609,28 @@ impl WndChat {
         // The chat uses frame set 3, painted from logical top-left + 10: the
         // PC strip meets it; Controller keeps its tabs as they were.
         let (mut x, y) = if self.pc_tabs { (tl[0] + 14, tl[1] + 13 - h) } else { (tl[0] + 25, tl[1] - h + 2) };
-        let count = shown.len();
-        for (i, t) in shown.into_iter().enumerate() {
-            let mut name = crate::ui::wide(&self.tabs.name(t));
-            let mut w = vui.string_width(ui, &name);
-            if self.size.width < ChatSize::BASE_WIDTH {
-                let remaining = (count - i) as i32;
-                let room = (self.window.bottom_right()[0] - 20 - x - 14 * (remaining - 1)) / remaining;
-                if w > room {
-                    name = crate::startmenu::fit_label(vui, ui, &name, &[], room);
+        let mut names: Vec<_> = shown.iter().map(|&t| crate::ui::wide(&self.tabs.name(t))).collect();
+        let mut widths: Vec<i32> = names.iter().map(|n| vui.string_width(ui, n)).collect();
+        let room = self.window.bottom_right()[0] - x;
+        // a language's names as they are drawn, so that a cut one is a piece
+        // of the translation; its short ones where the whole do not fit
+        let _keep = lang::on().then(|| {
+            let short = tab_room(&widths, room).1 != i32::MAX;
+            for n in &mut names {
+                let name = String::from_utf16_lossy(n);
+                let cut = short.then(|| lang::exact(&format!("{name} (tab)"))).flatten();
+                *n = crate::ui::wide(&cut.unwrap_or_else(|| lang::text(&name).into_owned()));
+            }
+            let keep = lang::keep();
+            widths = names.iter().map(|n| vui.string_width(ui, n)).collect();
+            keep
+        });
+        let (gap, most) = tab_room(&widths, room);
+        for ((t, mut name), mut w) in shown.into_iter().zip(names).zip(widths) {
+            if w > most {
+                // letters alone: three dots would take the room of two
+                while w > most && name.len() > 1 {
+                    name.pop();
                     w = vui.string_width(ui, &name);
                 }
             }
@@ -1449,11 +1641,18 @@ impl WndChat {
             } else {
                 [0.7, 0.7, 0.7, 1.0]
             };
-            let tab_rect = [[x - 4, y - 1], [x + w + 4, y - 1], [x + w + 4, y + h - 3], [x - 4, y + h - 3]];
+            // from where the last one's ends, so the divider has it all round
+            let first = self.tabs.hits.is_empty();
+            let left = if first { x - 4 } else { x + 4 - gap };
+            let tab_rect = [[left, y - 1], [x + w + 4, y - 1], [x + w + 4, y + h - 3], [left, y + h - 3]];
             if self.opacity == 75 {
                 ui.fill_fan([0.0, 0.0, 0.0, 0.5], tab_rect);
             } else {
                 ui.fill_blended([0.0, 0.0, 0.0, self.opacity as f32 / 100.0], tab_rect);
+            }
+            if !first {
+                let [l, r] = tab_divider(x, gap);
+                ui.fill_fan(TAB_DIVIDER, [[l, y + 2], [r, y + 2], [r, y + h - 5], [l, y + h - 5]]);
             }
             vui.draw_string_ex(ui, &name, x, y, color, true);
             if t == self.tabs.active {
@@ -1466,13 +1665,14 @@ impl WndChat {
                 draw_tell_dot(ui, x + w + 3 - d, y, d);
             }
             self.tabs.hits.push(([x - 4, y - 1, x + w + 4, y + h - 3], t));
-            x += w + 14;
+            x += w + gap;
         }
     }
 
     /// PC pane control, in its own header above the window.
     pub fn draw_pane_control(&mut self, vui: &Vui, ui: &mut dyn crate::ui::Layout, pc: bool) {
         self.control_hit = None;
+        self.close_hit = None;
         if !pc || !(self.window.is_open() || self.window.is_opening()) { return; }
         let label = if let Some(title) = &self.pane_title {
             format!("{title}  [Dock]")
@@ -1495,6 +1695,22 @@ impl WndChat {
             ui.fill_fan(color, [[x, y+h-5], [x+w, y+h-5], [x+w, y+h-4], [x, y+h-4]]);
         }
         self.control_hit = Some([x-4,y-1,x+w+4,y+h-3]);
+        let lfg = if self.pane_title.is_some() { self.lfg_pane } else { self.tabs.routes[Kind::Lfg.index()] as usize == self.tabs.active };
+        if lfg {
+            let x = x + w + 14;
+            // shorter in a narrow box, never past its edge while one fits
+            let room = self.window.bottom_right()[0] - 8 - x;
+            let mut labels = ["[Close LFG]", "[Close]", "[X]"].map(crate::ui::wide).into_iter();
+            let mut text = labels.next().unwrap();
+            for shorter in labels {
+                if vui.string_width(ui, &text) <= room { break; }
+                text = shorter;
+            }
+            let w = vui.string_width(ui, &text);
+            ui.fill_fan([0.0, 0.0, 0.0, self.opacity as f32 / 100.0], [[x-4,y-1],[x+w+4,y-1],[x+w+4,y+h-3],[x-4,y+h-3]]);
+            vui.draw_string_ex(ui, &text, x, y, color, true);
+            self.close_hit = Some([x-4,y-1,x+w+4,y+h-3]);
+        }
     }
 
     /// The number of fresh rows visible, or all configured rows while fixed.
@@ -1686,6 +1902,8 @@ impl WndChat {
         let vision = crate::accessibility::current();
         let mut row = (self.lines - 1).max(0);
         let mut i = ChatText::prev(it);
+        // the lines are what was said: never translated, nor measured so
+        let keep = lang::keep();
         let stop = ChatText::prev(self.text.first());
         while i != stop && row >= 0 {
             if let Some(l) = self.text.line(i)
@@ -1727,6 +1945,7 @@ impl WndChat {
             }
             i = ChatText::prev(i);
         }
+        drop(keep);
         self.draw_tabs(vui, ui);
         self.drag_on(dt);
         self.tell_copy();
@@ -2243,6 +2462,8 @@ mod tests {
         for (text, color, want) in [
             ("Ann tells you, 'hi'", rgb(255, 127, 255), Kind::Tells),
             ("You told Ann, 'hi'", rgb(255, 127, 255), Kind::Tells),
+            ("Ann tells you: hi", rgb(255, 127, 255), Kind::Tells),
+            ("You tell Ann: hi", rgb(255, 127, 255), Kind::Tells),
             ("Ann whispers, 'psst'", rgb(255, 127, 255), Kind::Tells),
             ("Ann tells the group: pull", rgb(128, 128, 255), Kind::Group),
             ("Ann tells the raid: pull", rgb(255, 140, 0), Kind::Raid),
@@ -2250,6 +2471,7 @@ mod tests {
             ("[H] Ann tells the raid: hold", rgb(255, 170, 110), Kind::Raid),
             ("**** tells the raid: ready", rgb(255, 140, 0), Kind::Raid),
             ("Ann: the guild's line", rgb(64, 255, 204), Kind::Guild),
+            ("Ann tells the guild: hi", rgb(64, 255, 204), Kind::Guild),
             ("Powerbrick shouts: yrs?", rgb(63, 255, 63), Kind::Shouts),
             ("Ann rolls 42 (1 to 100).", rgb(255, 215, 64), Kind::Rolls),
             ("Ann rolls 42 (1 to 100).", rgb(255, 140, 0), Kind::Rolls),
@@ -2271,6 +2493,14 @@ mod tests {
         assert_eq!(kind_of("Bob: Ann tells the raid: hi", white), Kind::Say);
         assert_eq!(kind_of("Bob tells the group: Ann tells the raid: hi", rgb(128, 128, 255)), Kind::Group);
         assert_eq!(kind_of("Ann tells you, 'hi'", white), Kind::Tells);
+        assert_eq!(kind_of("Ann tells you: hi", white), Kind::Tells);
+        assert_eq!(kind_of("[GM] Ann tells you: hi", white), Kind::Tells);
+        assert_eq!(kind_of("You tell Ann: hi", white), Kind::Tells);
+        // and the same words said, or in a line of no speaker, are no tell
+        assert_eq!(kind_of("Bob: Ann tells you: hi", white), Kind::Say);
+        assert_eq!(kind_of("Bob: you tell Ann: hi", white), Kind::Say);
+        assert_eq!(kind_of("Bob tells the group: Ann tells you: hi", rgb(128, 128, 255)), Kind::Group);
+        assert_eq!(kind_of("You tell the captain your name.", white), Kind::System);
         // petitions 2271 and 5262: a say (or a quick chat's line said) with
         // a combat, loot or experience word in it is a say; the controls:
         // the same words in a line of no speaker are what they were
@@ -2280,6 +2510,143 @@ mod tests {
         assert_eq!(kind_of("Your Mesmerize was resisted.", white), Kind::Combat);
         assert_eq!(kind_of("You have looted a Rusty Sword.", white), Kind::Loot);
         assert_eq!(kind_of("You roll 12 (1 to 100).", white), Kind::Rolls);
+    }
+
+    /// LFG (jibrish, 2026-12-25): by default its own tab, the fourth, named LFG,
+    /// with its hint the first line, once, and read; the channel's lines go
+    /// there and a line that quotes one does not. Closed, the tab is gone, and
+    /// opened again it still starts with the hint. The control: LFG in Main has
+    /// neither.
+    #[test]
+    fn lfg_has_its_own_tab_and_hint() {
+        let w = |s: &[u16]| s.len() as i32 * 8;
+        let rows = |t: &ChatText| {
+            let (mut out, mut i) = (Vec::new(), t.first());
+            while i != t.end() {
+                out.push(plain(&t.line(i).unwrap().text));
+                i = ChatText::next(i);
+            }
+            out
+        };
+        assert_eq!(kind_of("Ann tells LFG: tank for Guk?", LFG_COLOR), Kind::Lfg);
+        assert_eq!(kind_of("[GM] v.Ann tells LFG: hi", LFG_COLOR), Kind::Lfg);
+        assert_eq!(kind_of("Bob: Ann tells LFG: hi", [1.0; 4]), Kind::Say, "a say quoting it");
+        assert_eq!(kind_of("Bob shouts: Ann tells LFG: hi", [63.0 / 255.0, 1.0, 63.0 / 255.0, 1.0]), Kind::Shouts, "a shout quoting it");
+        assert_eq!(speaker("Ann tells LFG: hi", LFG_COLOR), Some((0, 3)), "a click on the name opens a tell");
+        assert!(Channel::command("/L") == Some(Channel::Lfg) && Channel::command("/lfg").is_none(), "/lfg stays the group search's");
+        assert_eq!(ROUTES[Kind::Lfg.index()], LFG_TAB);
+        let names = [['\0'; TAB_NAME_MOST]; TABS];
+        let mut c = WndChat::new();
+        c.set_tabs(ROUTES, names);
+        for _ in 0..3 {
+            c.lfg_hint(0, w);
+        }
+        assert_eq!(c.tab_names(), vec![(0, "Main".to_string(), false), (4, "LFG".to_string(), false)]);
+        c.add_line("Ann tells LFG: tank for Guk?", LFG_COLOR, 0, w, &[]);
+        assert!(rows(&c.text).is_empty(), "nothing of it in Main");
+        assert!(c.tab_names()[1].2, "a line marks it unread");
+        assert!(c.show_tab(4));
+        assert_eq!(rows(&c.text), ["use /L or /l to type here", "Ann tells LFG: tank for Guk?"]);
+        let mut closed = ROUTES;
+        closed[Kind::Lfg.index()] = LFG_CLOSED;
+        c.set_tabs(closed, names);
+        c.lfg_hint(0, w);
+        assert_eq!((c.tab(), c.tab_names().len()), (0, 1), "closed: Main alone");
+        c.set_tabs(ROUTES, names);
+        c.lfg_hint(0, w);
+        assert!(c.show_tab(4));
+        assert_eq!(rows(&c.text), ["use /L or /l to type here", "Ann tells LFG: tank for Guk?"], "first again, and once");
+        // moved through the other tabs, as its row in Options moves it: the
+        // hint goes with it and stays in none it passed
+        for t in [1, 2, 3, 4, 2] {
+            let mut r = ROUTES;
+            r[Kind::Lfg.index()] = t;
+            r[Kind::Tells.index()] = 1;
+            r[Kind::Loot.index()] = 4;
+            c.set_tabs(r, names);
+            c.lfg_hint(0, w);
+        }
+        for (t, want) in [(1, 0), (2, 1), (4, 0)] {
+            assert!(c.show_tab(t));
+            assert_eq!(rows(&c.text).iter().filter(|l| *l == LFG_HINT).count(), want, "tab {t}");
+        }
+        let mut main = WndChat::new();
+        main.set_tabs([0; KINDS], names);
+        main.lfg_hint(0, w);
+        assert!(rows(&main.text).is_empty());
+    }
+
+    /// The tabs' names in the room there is: whole and 14 apart while they fit,
+    /// then side by side, then the long ones alone cut, never past the room.
+    #[test]
+    fn tab_names_share_the_room() {
+        assert_eq!(tab_room(&[40, 40, 60], 200), (14, i32::MAX));
+        assert_eq!(tab_room(&[40, 40, 60], 180), (8, i32::MAX));
+        let widths = [41, 42, 67, 64, 35];
+        for room in 120..320 {
+            let (gap, most) = tab_room(&widths, room);
+            let total: i32 = widths.iter().map(|&w| w.min(most)).sum::<i32>() + gap * 4;
+            assert!(total <= room - 6, "{room}: {total}");
+        }
+        let (_, most) = tab_room(&widths, 260);
+        assert!((42..64).contains(&most), "the short names whole, the long ones cut: {most}");
+    }
+
+    /// A divider is clear of both names and of the last one's red dot, at
+    /// either gap.
+    #[test]
+    fn tab_dividers_are_clear_of_the_names() {
+        for gap in [8, 14] {
+            let [l, r] = tab_divider(100, gap);
+            assert!(l >= 100 - gap + 4 && r <= 100 - 3 && r - l == 1, "{gap}: {l}-{r}");
+        }
+    }
+
+    /// [Close LFG] stands beside the pane control on LFG's tab in the PC
+    /// interface alone, and apart from it; another tab has none.
+    #[test]
+    fn close_lfg_is_on_its_tab_alone() {
+        let vui = crate::pointer::testing::vui();
+        let mut r = crate::pointer::testing::NullRaster;
+        let mut routes = ROUTES;
+        routes[Kind::Tells.index()] = 1;
+        let mut c = WndChat::new();
+        c.always = true;
+        c.set_tabs(routes, [['\0'; TAB_NAME_MOST]; TABS]);
+        let mut at = |c: &mut WndChat, pc: bool| {
+            c.draw(&vui, &mut r, 0, 1.0);
+            c.draw_pane_control(&vui, &mut r, pc);
+            c.close_hit
+        };
+        assert!(at(&mut c, true).is_none(), "Main");
+        c.show_tab(1);
+        assert!(at(&mut c, true).is_none(), "Tells");
+        c.show_tab(4);
+        assert!(at(&mut c, false).is_none(), "the Controller interface");
+        let hit = at(&mut c, true).expect("LFG's tab");
+        let p = [hit[0] as f32 + 2.0, hit[1] as f32 + 2.0];
+        assert!(c.close_at(p) && !c.control_at(p));
+        assert!(c.hover(Some(p), 0), "the pointer on it keeps the box from fading");
+        c.hover(None, 0);
+        assert!(c.set_detached(4, true));
+        c.set_tabs(routes, [['\0'; TAB_NAME_MOST]; TABS]);
+        assert!(at(c.pane_mut(4).unwrap(), true).is_some(), "its detached pane");
+    }
+
+    /// Text without spaces fills its rows, and no row starts with what ends a
+    /// phrase; a line with spaces alone (the control, and Korean) breaks at
+    /// its last one as the game does. Nothing is lost.
+    #[test]
+    fn chinese_breaks_between_its_letters() {
+        let rows = |line: &str| {
+            let mut t = ChatText::new(30 + 100);
+            t.add_text(&crate::ui::wide(line), [1.0; 4], 0, |s| s.len() as i32 * 10);
+            (0..t.count()).map(|i| String::from_utf16_lossy(&t.line(i).unwrap().text)).collect::<Vec<_>>()
+        };
+        let line = "Wei: \u{4f60}\u{597d}\u{8c01}\u{60f3}\u{4e00}\u{3002}\u{8d77}\u{53bb}";
+        assert_eq!(rows(line), ["Wei: \u{4f60}\u{597d}\u{8c01}\u{60f3}", " \u{4e00}\u{3002}\u{8d77}\u{53bb}"]);
+        assert_eq!(rows("Bob: hello there you"), ["Bob:", " hello", " there you"]);
+        assert_eq!(rows("Min: \u{c548}\u{b155}\u{d558}\u{c138}\u{c694}\u{c548}\u{b155}"), ["Min:", " \u{c548}\u{b155}\u{d558}\u{c138}\u{c694}\u{c548}\u{b155}"]);
     }
 
     /// Ticket 1951: a kind sent to a tab goes there and not to Main; the tab
@@ -2460,6 +2827,7 @@ mod tests {
         routes[Kind::Combat.index()] = 2;
         c.set_tabs(routes, [['\0'; TAB_NAME_MOST]; TABS]);
         c.add_line("You told Ann, 'hi'", tell, 0, width, &[]);
+        c.add_line("You tell Ann: hi", tell, 0, width, &[]);
         c.add_line("Automated reply: Ann has flagged themselves AFK.", tell, 0, width, &[]);
         c.add_line("You hit a rat for 4 damage.", [1.0; 4], 0, width, &[]);
         assert!(c.tabs.unread[1] && c.tabs.unread[2], "both tabs green");
@@ -2468,7 +2836,7 @@ mod tests {
 
         c.add_line("Bob tells you, 'invite me'", tell, 0, width, &[]);
         c.add_line("Cid whispers, 'over here'", tell, 0, width, &[]);
-        assert_eq!(c.tabs.told, [false, true, false, false], "Tells' tab alone");
+        assert_eq!(c.tabs.told, [false, true, false, false, false], "Tells' tab alone");
         let dot = dots(&mut c);
         assert_eq!(dot.len(), 6, "one dot: an octagon's three quads over its rim's three");
         let tab = c.tabs.hits.iter().find(|(_, t)| *t == 1).unwrap().0;
@@ -2484,7 +2852,7 @@ mod tests {
 
         // `/tab` shows a tab by `show_tab`: the same
         assert!(c.show_tab(0));
-        c.add_line("Bob tells you, 'one more'", tell, 0, width, &[]);
+        c.add_line("Bob tells you: one more", tell, 0, width, &[]);
         assert!(c.tabs.told[1]);
         assert!(c.show_tab(1) && !c.tabs.told[1], "/tab puts it out");
 
@@ -2501,7 +2869,7 @@ mod tests {
         c.set_tabs(routes, [['\0'; TAB_NAME_MOST]; TABS]);
         assert!(c.show_tab(2));
         c.add_line("Dee tells you, 'hey'", tell, 0, width, &[]);
-        assert_eq!(c.tabs.told, [true, false, false, false]);
+        assert_eq!(c.tabs.told, [true, false, false, false, false]);
         let dot = dots(&mut c);
         let main = c.tabs.hits.iter().find(|(_, t)| *t == 0).unwrap().0;
         assert_eq!(dot.len(), 6);
@@ -2933,7 +3301,7 @@ mod tests {
         let mut c = WndChat::new();
         let mut routes = [0; KINDS];
         routes[..3].copy_from_slice(&[1, 2, 3]);
-        c.set_tabs(routes, ["Whispers", "Guildies", "Treasure"].map(tab_name));
+        c.set_tabs(routes, ["Whispers", "Guildies", "Treasure", ""].map(tab_name));
         c.resize(ChatSize { width: 231, rows: 3 }, width);
         c.always = true;
         frame(&mut c, 0.1);
@@ -3710,6 +4078,8 @@ mod tests {
         assert_eq!(who("Ann: hello there", W).as_deref(), Some("Ann"), "a say");
         assert_eq!(who("Ann shouts: LFG Highpass", shout).as_deref(), Some("Ann"), "a shout");
         assert_eq!(who("Ann tells you, 'hi'", tell).as_deref(), Some("Ann"), "a tell");
+        assert_eq!(who("Ann tells you: hi", tell).as_deref(), Some("Ann"), "a tell as the original worded it");
+        assert_eq!(who("[HC]Ann tells you: hi", tell).as_deref(), Some("Ann"), "its tag left out");
         assert_eq!(who("Ann whispers, 'hi'", tell).as_deref(), Some("Ann"), "a whisper");
         assert_eq!(who("Ann tells the group: pull", group).as_deref(), Some("Ann"), "the group");
         assert_eq!(who("Ann tells the raid: pull", raid).as_deref(), Some("Ann"), "the raid");
@@ -3729,6 +4099,7 @@ mod tests {
         assert_eq!(who("Usage: /tell <name> <text>", W), None, "a notice's word");
         assert_eq!(who("Note: the ferry is late", W), None, "a notice's word");
         assert_eq!(who("You told Ann, 'hi'", tell), None, "the player's own tell");
+        assert_eq!(who("You tell Ann: hi", tell), None, "the player's own tell as the original worded it");
         assert_eq!(who("You: hi", W), None);
         assert_eq!(who("Ann: hello", [1.0, 0.0, 0.0, 1.0]), None, "a say's form in an error's red");
         assert_eq!(who("ann: hello", W), None, "a say's lower-case head");

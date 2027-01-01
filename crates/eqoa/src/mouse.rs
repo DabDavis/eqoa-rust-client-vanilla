@@ -196,15 +196,35 @@ pub fn zoom_step(cam: &WalkCamera<Ee>, lines: f32) -> Zoom {
 /// to the default whenever the orbit is clear at it, and to the alternate
 /// pitch near a wall (`move_camera`'s flags 8), so there the DEFAULT is what
 /// moves (`SetDefOrbitPitchAngle`), and the camera with it when it rests
-/// there; at the alternate pitch or on its way somewhere it is left to its
-/// snaps, which go to the new default once the orbit is clear. Mode 1 has no
+/// there; on its way back there it is left to its snap, which goes to the
+/// new default. Held up by the ground (at the alternate pitch, or on its way
+/// there: `camreach::lift`) it moves from where it is seen, at once; lower
+/// than the ground lets it, it stays, and the default with it. Mode 1 has no
 /// snaps: its pitch moves. The game has no tilt; this is the client's mouse.
 pub fn tilt(cam: &mut WalkCamera<Ee>, d: F<Ee>) {
+    // a stick at rest (`Walker::fly_look`, every frame) is no tilt
+    if d == F::ZERO {
+        return;
+    }
     let (lo, hi) = (F::new(MIN_TILT), F::new(MAX_TILT));
     match cam.camera_mode {
         3 => {
-            let resting = cam.cur.flags & 8 == 0 && cam.cur.orbit.y == cam.def_orbit_pitch;
-            let p = vi::fpu::clamp(cam.def_orbit_pitch + d, lo, hi);
+            let def = cam.def_orbit_pitch;
+            let snapping = cam.cur.flags & 8 != 0;
+            let resting = !snapping && cam.cur.orbit.y == def;
+            let held = if snapping { cam.cur.snap_pitch != def } else { !resting };
+            if held && def < cam.cur.orbit.y {
+                // at the game's own pitch the lift is the game's 60 degrees,
+                // with room under it; at a tilt it is as low as it goes
+                if F::ZERO < d || def == F::new(crate::camreach::GAME_PITCH) {
+                    let p = vi::fpu::clamp(cam.cur.orbit.y + d, lo, hi);
+                    cam.set_def_orbit_pitch_angle(p);
+                    cam.cur.flags &= !8;
+                    cam.last.flags &= !8;
+                }
+                return;
+            }
+            let p = vi::fpu::clamp(def + d, lo, hi);
             if resting {
                 cam.set_def_orbit_pitch_angle(p);
             } else {
@@ -244,6 +264,48 @@ pub fn set_heading(cam: &mut WalkCamera<Ee>, h: F<Ee>) {
         p.angular_vel.x = F::ZERO;
     }
     w.update_directions();
+}
+
+/// The camera stick's push that turns the view to the right in camera `mode`:
+/// 1, or -1 in the orbits, where the game's push to the right swings the
+/// camera that way round and so the view to the left (the Camera Pitch Axis
+/// turned round, `inverted`, turns that round too).
+pub fn rightward(mode: i32, inverted: bool) -> f32 {
+    if matches!(mode, 1 | 3) && !inverted { -1.0 } else { 1.0 }
+}
+
+/// Whether the pad's camera stick turns the view to its own side in every
+/// camera (`pad_turn`): in a headset, unless Turn Direction (Extended >
+/// System > VR Controls) says As in the Game (Live petition 8348).
+pub fn right_is_right() -> bool {
+    crate::vr::on() && !crate::settings::client().vr_turn_game
+}
+
+/// The pad's camera stick, `x` to the side, as the camera takes it: `right`
+/// (`right_is_right`), right is right in every camera (`rightward`; Jibrish,
+/// December 26, 2026), a gamepad's and the motion controllers' alike. Else it
+/// is the game's, as on a screen, and so is the look of the manual camera and Freecam (`looks`),
+/// which goes to the right already.
+pub fn pad_turn(x: f32, right: bool, looks: bool, mode: i32, inverted: bool) -> f32 {
+    if right && !looks { x * rightward(mode, inverted) } else { x }
+}
+
+/// A turn to the right by `angle` at once, for a step of the headset's Snap
+/// Turn (`vr::snap`): what the right stick or its keys turn, their way
+/// (`UpdateControls`), set as the mouse's look sets it: the orbits swing
+/// round, first person and the follow camera turn the body.
+pub fn turn_right(cam: &mut WalkCamera<Ee>, angle: F<Ee>, inverted: bool) {
+    match cam.camera_mode {
+        1 | 3 => {
+            let a = cam.cur.orbit.x;
+            cam.set_orbit_angle(if inverted { a - angle } else { a + angle });
+        }
+        0 | 2 => {
+            let h = cam.walk.phys.angles.x;
+            set_heading(cam, h - angle);
+        }
+        _ => {}
+    }
 }
 
 /// The level axes a body facing `h` (rolled `r`) walks along, as
@@ -338,6 +400,8 @@ pub struct Mouse {
     press: Option<Press>,
     /// the left and the right button held
     held: [bool; 2],
+    /// the right button is as if held (`steer_lock`)
+    locked: bool,
     last_click: Option<((f64, f64), Instant)>,
     /// the look since the last frame (pixels of motion)
     look: (f64, f64),
@@ -482,6 +546,13 @@ impl Mouse {
     /// held) undragged. The other button pressed meanwhile makes it no click
     /// (both: a run), and letting go of one of two goes on with the other.
     pub fn button(&mut self, right: bool, down: bool, now: Instant) -> Option<Click> {
+        // the right button itself ends the lock, clicking nothing
+        if self.locked && right {
+            if down {
+                self.release_all();
+            }
+            return None;
+        }
         self.held[right as usize] = down;
         if down {
             match self.press.as_mut() {
@@ -508,6 +579,28 @@ impl Mouse {
         }
         self.last_click = Some(((x, y), now));
         Some(Click::Target(x, y))
+    }
+
+    /// Steering Lock (`onehand`): the mouse steers as with the right button
+    /// held, with nothing held, until this is asked again or whatever lets
+    /// go of a held button (Escape, a window, the focus lost). A left button
+    /// then runs, as both do. True when it is on.
+    pub fn steer_lock(&mut self, now: Instant) -> bool {
+        if self.locked {
+            self.release_all();
+        } else {
+            let _ = self.button(true, true, now);
+            if let Some(p) = self.press.as_mut() {
+                // no click when it ends, and the pointer is taken at once
+                p.dragged = true;
+            }
+            self.locked = true;
+        }
+        self.locked
+    }
+
+    pub fn steer_locked(&self) -> bool {
+        self.locked
     }
 
     /// Both buttons held: the client's run forward.
@@ -599,6 +692,7 @@ impl Mouse {
     /// come), clicking nothing.
     pub fn release_all(&mut self) {
         self.held = [false; 2];
+        self.locked = false;
         self.press = None;
     }
 
@@ -1149,6 +1243,33 @@ pub fn to_segment(p: glam::Vec2, a: glam::Vec2, b: glam::Vec2) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Steering Lock (`onehand`): the mouse looks and steers with nothing
+    /// held, a click of the right button or asking again ends it, and
+    /// neither clicks on anything. The control: with no lock a move is a move.
+    #[test]
+    fn a_steering_lock_steers_with_nothing_held() {
+        let t0 = Instant::now();
+        let mut m = Mouse::default();
+        m.moved(100.0, 100.0);
+        m.moved(140.0, 90.0);
+        assert_eq!(m.look, (0.0, 0.0));
+        assert!(m.steer_lock(t0));
+        m.moved(170.0, 80.0);
+        assert_eq!(m.look, (30.0, -10.0));
+        assert!(m.steer_locked() && m.dragging());
+        assert_eq!(m.button(true, true, t0 + Duration::from_millis(500)), None);
+        assert!(!m.steer_locked() && !m.dragging());
+        assert_eq!(m.button(true, false, t0 + Duration::from_millis(550)), None, "no right click");
+        assert!(m.steer_lock(t0 + Duration::from_millis(600)));
+        assert!(!m.steer_lock(t0 + Duration::from_millis(700)), "asked again");
+        // whatever lets go of a held button ends it
+        m.steer_lock(t0 + Duration::from_millis(800));
+        m.release_all();
+        assert!(!m.steer_locked());
+        assert_eq!(m.button(true, true, t0 + Duration::from_millis(900)), None);
+        assert_eq!(m.button(true, false, t0 + Duration::from_millis(950)), Some(Click::Right(170.0, 80.0)), "a right click again");
+    }
 
     #[test]
     fn a_still_press_clicks_a_moved_one_drags() {

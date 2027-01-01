@@ -79,6 +79,9 @@ pub struct HudState {
     /// The minimap is up (`map::mini`, drawn by the map's own layer under
     /// the HUD): its place noted for a pointer, which opens the map there.
     pub minimap: bool,
+    /// The group finder's icon at the minimap's corner (`groupfinder`), while the
+    /// server has one: a pointer on it opens the finder.
+    pub finder: Option<crate::groupfinder::Icon>,
     /// The quest tracker's quests (`tracker`), none while it is not up: drawn
     /// under the minimap, a pointer on it opens the quest journal.
     pub tracker: Vec<net::session::TrackedQuest>,
@@ -92,6 +95,8 @@ pub struct HudState {
     /// The player has mail, or the HUD is being moved: the mail icon at the
     /// bottom right (`mailicon`).
     pub mail: bool,
+    /// One-Handed Mode's buttons (`onehand`)
+    pub one_hand: Option<crate::onehand::View>,
     /// `m_selfId` and `m_target`.
     pub self_id: Option<u32>,
     pub target: u32,
@@ -692,11 +697,15 @@ pub enum Pick {
     RaidGroup(u8),
     /// the minimap (`map::mini`): the map opened
     Minimap,
+    /// the icon at the minimap's corner (`groupfinder`): the group finder opened
+    GroupFinder,
     /// the quest tracker (`tracker`): the quest journal opened
     Quests,
     Settings,
     /// the DPS meter (`dpsmeter`): its title's view or Reset, or its rows
     Meter(crate::dpsmeter::Hit),
+    /// one of One-Handed Mode's buttons
+    OneHand(crate::onehand::Press),
 }
 
 /// Where `DrawGroup` starts the group's bars and `DrawTarget` the target's.
@@ -731,6 +740,8 @@ pub(crate) fn draw_target_of_target(vui: &Vui, ui: &mut UiRaster, health: Option
 
     let (name, hp) = health.unwrap_or(("", 0));
     let mut name = wide(name);
+    // (a name, not a word of the client's: `lang`)
+    let _keep = lang::keep();
     while !name.is_empty() && vui.string_width(ui, &name) > TARGET_NAMEPLATE_WIDTH - 16 {
         name.pop();
     }
@@ -934,6 +945,10 @@ impl Hud {
             // drawn on the map's own layer: noted where it lies
             let (a, b) = (ui.ui.placed([f[0] as f32, f[1] as f32]), ui.ui.placed([f[2] as f32, f[3] as f32]));
             crate::hudlayout::note(Piece::Minimap, [a[0], a[1], b[0], b[1]], ui.ui.shift);
+            if let Some(icon) = s.finder {
+                crate::groupfinder::draw_icon(vui, ui, icon);
+                self.note(ui, crate::groupfinder::icon_rect(crate::settings::minimap_scroll()), Pick::GroupFinder);
+            }
             crate::hudlayout::end(ui.ui, m);
             // The tooltip has a variable size and an automatic starting
             // position. Measure its offset from the screen's top left.
@@ -996,13 +1011,19 @@ impl Hud {
             ui.ui.anchor = Anchor::Right;
             ui.ui.vertical = Vertical::Bottom;
             let mark = crate::hudlayout::begin(ui.ui, Piece::Settings);
-            let at = [536, 414];
-            vui.blit_bar(ui, &wide("Settings"), [1.0; 4], at, 25, 26, 94, 3, 1.0, 0, true);
-            self.note(ui, [at[0], at[1], at[0] + 94, at[1] + 25], Pick::Settings);
+            // as wide as a language's word for it asks, its right end kept
+            let word = wide("Settings");
+            let w = if lang::on() { (vui.string_width(ui, &word) + 20).max(94) } else { 94 };
+            let at = [630 - w, 414];
+            vui.blit_bar(ui, &word, [1.0; 4], at, 25, 26, w, 3, 1.0, 0, true);
+            self.note(ui, [at[0], at[1], at[0] + w, at[1] + 25], Pick::Settings);
             crate::hudlayout::end(ui.ui, mark);
         }
         if s.mail {
             crate::mailicon::draw(vui, ui);
+        }
+        if let Some(v) = &s.one_hand {
+            self.draw_one_hand(vui, ui, v);
         }
         // the member's icon under the mouse named, over the rest of the HUD,
         // at the group's place (or the target box's) but not counted in it
@@ -1013,6 +1034,121 @@ impl Hud {
             draw_effect_tooltip(ui, piece, |ui, screen| draw_member_fx_name(vui, ui, cell, &name, left, screen));
             (ui.ui.anchor, ui.ui.vertical) = (anchor, vertical);
         }
+    }
+
+    /// One of One-Handed Mode's buttons over `r` (x, y, w, h): a dark field,
+    /// an edge that is thick when it is on, and its words, cut to fit.
+    fn draw_hand_tile(&mut self, vui: &Vui, ui: &mut UiRaster, r: [i32; 4], t: &crate::onehand::Tile, sel: bool) {
+        let [x, y, w, h] = r;
+        let a = if t.ready { 1.0 } else { 0.55 };
+        vui.fill_rectangle(ui, [[x, y], [x + w, y + h]], [0.04, 0.06, 0.12, 0.82]);
+        let edge = if sel { [1.0, 1.0, 1.0, 1.0] } else if t.on { [0.35, 1.0, 0.95, 1.0] } else { [0.55, 0.62, 0.75, a] };
+        let thick = if sel || t.on { 2 } else { 1 };
+        for [ax, ay, bx, by] in [[x, y, x + w, y + thick], [x, y + h - thick, x + w, y + h], [x, y, x + thick, y + h], [x + w - thick, y, x + w, y + h]] {
+            vui.fill_rectangle(ui, [[ax, ay], [bx, by]], edge);
+        }
+        let line = vui.font_height(ui);
+        // in the language before it is parted and cut, and drawn as it is then
+        let label = lang::text(&t.label);
+        let fits = |ui: &mut UiRaster, s: &str| lang::plain(|| vui.string_width(ui, &wide(s))) <= w - 6;
+        // whole on one line, else over two where there is room for them
+        let mut lines = vec![label.to_string()];
+        if h >= 2 * line && !fits(ui, &label)
+            && let Some((a, b)) = label.match_indices(' ').map(|(i, _)| (&label[..i], &label[i + 1..])).min_by_key(|(a, b)| a.len().max(b.len()))
+        {
+            lines = vec![a.to_string(), b.to_string()];
+        }
+        let n = lines.len() as i32;
+        for (i, l) in lines.iter().enumerate() {
+            // one still too long says so
+            let mut s = l.clone();
+            while s.chars().count() > 1 && !fits(ui, &s) {
+                s = s.trim_end_matches('.').to_string();
+                s.pop();
+                s = format!("{}..", s.trim_end());
+                if s.len() <= 3 { break; }
+            }
+            let at = y + h / 2 - (n - 1) * line / 2 + i as i32 * line;
+            lang::plain(|| vui.draw_centered_string_ex(ui, &wide(&s), x + w / 2, at, [1.0, 1.0, 1.0, a], 0, true));
+        }
+        self.note(ui, [x, y, x + w, y + h], Pick::OneHand(t.press));
+    }
+
+    /// One-Handed Mode (`onehand`): the button strip at the hand's side, and
+    /// the Action Menu over the middle.
+    fn draw_one_hand(&mut self, vui: &Vui, ui: &mut UiRaster, v: &crate::onehand::View) {
+        use crate::onehand::{ACROSS, Cue, FOOT, Press, TILES, Tile, WAYS};
+        let (anchor, vertical) = (ui.ui.anchor, ui.ui.vertical);
+        let left = crate::onehand::current().layout.left();
+        if !v.strip.is_empty() || v.cue.is_some() {
+            ui.ui.anchor = if left { Anchor::Left } else { Anchor::Right };
+            ui.ui.vertical = Vertical::Middle;
+            let mark = crate::hudlayout::begin(ui.ui, Piece::OneHand);
+            const W: i32 = 74;
+            const H: i32 = 20;
+            const GAP: i32 = 3;
+            let x = if left { 8 } else { 640 - 8 - 2 * W - GAP };
+            // its foot stands just over the chat box and the target at every
+            // On-Screen Button Size (the piece grows about the screen's
+            // middle, 224): a larger one grows up, never under the chat
+            const TALL: i32 = H + 8 + 4 * (H + GAP);
+            let mut y = 224 + (10300 / i32::from(crate::onehand::current().size.max(1))) - TALL;
+            if let Some(cue) = v.cue {
+                // beside the strip, toward the middle
+                let (x, y) = (if left { x + 2 * W + GAP + 8 } else { x - 2 * W - GAP - 8 }, y + 50);
+                let say = |vui: &Vui, ui: &mut UiRaster, s: &str| {
+                    vui.fill_rectangle(ui, [[x, y - 50], [x + 2 * W + GAP, y - 28]], [0.0, 0.0, 0.0, 0.85]);
+                    vui.draw_centered_string_ex(ui, &wide(s), x + W + GAP / 2, y - 39, [1.0, 1.0, 1.0, 1.0], 0, true);
+                };
+                match cue {
+                    Cue::Walk => say(vui, ui, "Take a few steps"),
+                    Cue::Way(asked) => {
+                        say(vui, ui, &format!("Press {}", WAYS[asked]));
+                        let w = (2 * W + GAP - 3 * GAP) / 4;
+                        for (i, name) in ["^", "v", "<", ">"].into_iter().enumerate() {
+                            let t = Tile::new(name, Press::Way(i as u8)).lit(i == asked);
+                            self.draw_hand_tile(vui, ui, [x + i as i32 * (w + GAP), y - 26, w, H - 1], &t, false);
+                        }
+                    }
+                }
+            }
+            if let Some((first, rest)) = v.strip.split_first() {
+                self.draw_hand_tile(vui, ui, [x, y, 2 * W + GAP, H + 8], first, false);
+                if v.wait > 0.0 {
+                    let w = ((2 * W + GAP - 8) as f32 * v.wait) as i32;
+                    vui.fill_rectangle(ui, [[x + 4, y + H + 2], [x + 4 + w, y + H + 5]], [1.0, 0.85, 0.3, 1.0]);
+                }
+                y += H + 8 + GAP;
+                for (i, t) in rest.iter().enumerate() {
+                    let (col, row) = (i as i32 % 2, i as i32 / 2);
+                    self.draw_hand_tile(vui, ui, [x + col * (W + GAP), y + row * (H + GAP), W, H], t, false);
+                }
+            }
+            crate::hudlayout::end(ui.ui, mark);
+        }
+        if let Some(m) = &v.menu {
+            ui.ui.anchor = Anchor::Middle;
+            ui.ui.vertical = Vertical::Middle;
+            const W: i32 = 116;
+            const H: i32 = 46;
+            const GAP: i32 = 6;
+            let wide_all = ACROSS as i32 * (W + GAP) - GAP;
+            let (x, y) = (320 - wide_all / 2, 130);
+            vui.fill_rectangle(ui, [[x - 8, y - 30], [x + wide_all + 8, y + 3 * (H + GAP) + 2]], [0.0, 0.0, 0.0, 0.7]);
+            lang::plain(|| vui.draw_centered_string_ex(ui, &wide(&m.title), 320, y - 14, [1.0, 1.0, 1.0, 1.0], 0, true));
+            for (i, t) in m.tiles.iter().enumerate() {
+                let r = [x + (i % ACROSS) as i32 * (W + GAP), y + (i / ACROSS) as i32 * (H + GAP), W, H];
+                match t {
+                    Some(t) => self.draw_hand_tile(vui, ui, r, t, m.sel == i),
+                    None => self.draw_hand_tile(vui, ui, r, &Tile::new("", Press::Way(0)).ready(false), m.sel == i),
+                }
+            }
+            let w = (wide_all - 2 * GAP) / 3;
+            for (i, (name, press)) in FOOT.iter().enumerate() {
+                self.draw_hand_tile(vui, ui, [x + i as i32 * (w + GAP), y + 2 * (H + GAP), w, H], &Tile::new(*name, *press), m.sel == TILES + i);
+            }
+        }
+        (ui.ui.anchor, ui.ui.vertical) = (anchor, vertical);
     }
 
     /// `DrawGroup`: a bar for each other active member, 48 apart: its name,
@@ -1029,7 +1165,7 @@ impl Hud {
             let mut w = vi::ui::Window::default();
             w.init(vui, ui, [p[0] + 87, p[1] + 12], 160, 1, 0);
             w.open(true);
-            w.text_box(vui, ui, &wide(&m.name), 0, 0, 160, 1, [0.0, 0.0, 0.0, glow], 10);
+            lang::plain(|| w.text_box(vui, ui, &wide(&m.name), 0, 0, 160, 1, [0.0, 0.0, 0.0, glow], 10));
             if m.marks != 0 {
                 crate::raidlist::draw_marks(ui, p[0] + 168, p[1] + 5, m.marks);
             }
@@ -1087,7 +1223,7 @@ impl Hud {
         let mut w = vi::ui::Window::default();
         w.init(vui, ui, [p[0] + 87, p[1] + 12], 160, 1, 0);
         w.open(true);
-        w.text_box(vui, ui, &wide(&pet.name), 0, 0, 160, 1, [0.0, 0.0, 0.0, g], 10);
+        lang::plain(|| w.text_box(vui, ui, &wide(&pet.name), 0, 0, 160, 1, [0.0, 0.0, 0.0, g], 10));
         draw_pet_effects(vui, ui, p, fx);
         if let Some(v) = pet.power {
             draw_gauge(vui, ui, 9, 136, power_at(p), pet.is_target, v as f32 / 255.0);
@@ -1122,12 +1258,12 @@ impl Hud {
         let con = vision.con_label(s.target_con.filter(|_| has));
         if let Some(label) = con {
             let target = vui.words.get(408, vui.language);
-            let mut title = wide(&format!("{target} [{label}]"));
+            let mut title = wide(&format!("{target} [{}]", lang::text(label)));
             if let Some(level) = s.target_level {
                 let level = wide(&target_level_text(vui.words.get(503, vui.language), level));
                 let available = TARGET_NAMEPLATE_WIDTH - vui.string_width(ui, &level) - 4;
                 if vui.string_width(ui, &title) > available {
-                    title = wide(&format!("[{label}]"));
+                    title = wide(&format!("[{}]", lang::text(label)));
                     if vui.string_width(ui, &title) > available { title = wide(label); }
                 }
             }
@@ -1153,7 +1289,7 @@ impl Hud {
         if name.is_empty() {
             self.scroll.reset();
         }
-        self.scroll.text_scroll(vui, ui, &name, [0.0, 0.0, 0.0, self.glow0], 8);
+        lang::plain(|| self.scroll.text_scroll(vui, ui, &name, [0.0, 0.0, 0.0, self.glow0], 8));
         p = [p[0] + GAUGE_IN[0], p[1] + GAUGE_IN[1]];
         draw_gauge(vui, ui, 7, 136, p, has, s.target_hp as f32 / 255.0);
         if let Some(n) = target_number(at, s) {

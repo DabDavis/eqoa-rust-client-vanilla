@@ -25,12 +25,32 @@ fn err(e: JsValue) -> String {
     crate::discs::read_error(e.as_string().unwrap_or_else(|| format!("{e:?}")))
 }
 
-/// `len` bytes at `off` of the image.
+/// The most of a read that is in the page's own memory at once (`read_blob`).
+const PIECE: u64 = 16 << 20;
+
+/// `len` bytes at `off` of the image. The game's memory for them is taken first and
+/// filled a piece at a time, so a large file (CHAR.ESF, 148 MB) is not also whole in
+/// the page's memory while it is copied; a browser that refuses the memory is said so
+/// (petition 7131: an allocation refused at world entry, which stopped the game with
+/// no word but "unreachable").
 pub(super) async fn read_blob(file: &web_sys::File, off: u64, len: usize) -> Result<Vec<u8>, String> {
     let end = (off + len as u64).min(file.size() as u64);
-    let blob = file.slice_with_f64_and_f64(off as f64, end as f64).map_err(err)?;
-    let buf = JsFuture::from(blob.array_buffer()).await.map_err(err)?;
-    Ok(Uint8Array::new(&buf).to_vec())
+    let mut out = Vec::new();
+    out.try_reserve_exact(end.saturating_sub(off) as usize).map_err(|_| {
+        format!("the browser refused {} MB of memory: close other tabs, then reload the page", (end - off) >> 20)
+    })?;
+    let mut at = off;
+    while at < end {
+        let to = (at + PIECE).min(end);
+        let blob = file.slice_with_f64_and_f64(at as f64, to as f64).map_err(err)?;
+        let buf = JsFuture::from(blob.array_buffer()).await.map_err(err)?;
+        let piece = Uint8Array::new(&buf);
+        let start = out.len();
+        out.resize(start + piece.length() as usize, 0);
+        piece.copy_to(&mut out[start..]);
+        at = to;
+    }
+    Ok(out)
 }
 
 /// A file's extent in the image, as `esf::ReadAt`, over the cache: a read

@@ -272,6 +272,8 @@ pub fn draw_w(vui: &vi::ui::Vui, r: &mut dyn vi::ui::Raster, c: &Compare, inv: &
         r.draw_string([px - width, py], colour, &w);
     };
     let clip = |r: &dyn vi::ui::Raster, s: &str, room: i32| -> String {
+        let s = &*lang::text(s);
+        let _keep = lang::keep();
         let mut out = s.to_string();
         while !out.is_empty() && r.string_width(&wide(&out)) > room {
             out.pop();
@@ -293,14 +295,18 @@ pub fn draw_w(vui: &vi::ui::Vui, r: &mut dyn vi::ui::Raster, c: &Compare, inv: &
     } else {
         for (n, &k) in c.replaced.iter().enumerate() {
             let worn = inv.items.get(k).map_or("", |it| it.item.name.as_str());
-            let lead = if n == 0 { "Replaces " } else { "and " };
-            let s = clip(r, &format!("{lead}{worn}"), width - 10);
+            let lead = if n == 0 { lang::text("Replaces ").into_owned() } else { format!("{} ", lang::text(" and ").trim()) };
+            let s = clip(r, &format!("{lead}{}", lang::server(worn)), width - 10);
             text(r, &s, x + 5, py, gold);
             py += ROW;
         }
     }
-    right(r, "New", x + col_new, py, grey);
-    right(r, "Worn", x + col_worn, py, grey);
+    // (a language's longer words end short of the next, the numbers staying)
+    let short = |r: &dyn vi::ui::Raster, next: &str, end: i32| end - r.string_width(&wide(next)) - 6;
+    let worn_at = col_worn.min(short(r, "+/-", col_diff));
+    let new_at = col_new.min(short(r, "Worn", worn_at));
+    right(r, "New", x + new_at, py, grey);
+    right(r, "Worn", x + worn_at, py, grey);
     right(r, "+/-", x + col_diff, py, grey);
     py += ROW;
     if c.lines.is_empty() {

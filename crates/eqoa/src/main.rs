@@ -44,6 +44,10 @@
 // terminal beside it. Run from a terminal it writes there (`attach_console`).
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
+#[cfg(target_os = "android")]
+#[macro_use]
+extern crate locals;
+
 mod audio;
 mod era;
 #[cfg(target_os = "macos")]
@@ -115,11 +119,24 @@ mod mailattach;
 mod mailicon;
 mod hideui;
 mod freecam;
+// the game's thread gone into a call and not come back, kept as a report
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+mod freeze;
+// a program that ends where no panic is, kept as a report
+#[cfg(not(target_arch = "wasm32"))]
+mod lastwords;
 #[cfg(not(target_arch = "wasm32"))]
 mod fpsmeter;
 mod feet;
 mod footprints;
 mod jump;
+mod language;
+mod late;
+// text a system's input method puts together, and letters drawn as they are met
+mod ime;
+mod letgo;
+mod letters;
+mod langpack;
 mod livewords;
 mod hud;
 mod raidlist;
@@ -134,9 +151,12 @@ mod numcolor;
 mod numsize;
 mod minimapcolor;
 mod autocast;
+mod onehand;
 mod dpsmeter;
 #[cfg(not(target_arch = "wasm32"))]
 mod decorfit;
+mod newyear;
+mod craps;
 mod decorlights;
 mod cinderpool;
 mod cutscene;
@@ -190,9 +210,9 @@ mod loot;
 mod map;
 // the memory the log carries (F3 crash 20261026-220031)
 mod mem;
-/// A page's allocator: the system's, an allocation it refuses remembered
-/// for the crash report (`mem::Watched`, petition 5666).
-#[cfg(target_arch = "wasm32")]
+/// The system's allocator, an allocation it refuses remembered for the crash
+/// report (`mem::Watched`): a page's (petition 5666), Windows' (`lastwords`).
+#[cfg(any(target_arch = "wasm32", windows))]
 #[global_allocator]
 static ALLOCATOR: mem::Watched = mem::Watched;
 mod merchant;
@@ -218,6 +238,9 @@ mod toys;
 mod record;
 mod bestiary;
 mod memoryboard;
+mod groupfinder;
+mod chess;
+mod guildfinder;
 mod memoryform;
 mod alarm;
 mod startmenu;
@@ -281,20 +304,21 @@ mod update;
 #[cfg(not(target_arch = "wasm32"))]
 mod updatewnd;
 mod viewer;
+mod vr;
 mod wndlist;
 mod walker;
 mod water_surfaces;
 mod weather;
 mod weather_zones;
 mod sanddust;
+mod tempest;
 mod winplace;
 // Windows' Xbox controllers, read in the background (its mapping checked
 // natively by its tests)
 #[cfg(any(windows, test))]
 mod xinput;
-// Windows' PlayStation and Switch Pro controllers, read over HID in the background, and
-// their motors there and on a Mac (`hidpad::mac`, IOKit; its reports checked
-// natively by its tests)
+// Windows' PlayStation and Switch Pro controllers and a Mac's PlayStation ones, read over HID
+// in the background, and their motors (their reports checked natively by its tests)
 #[cfg(any(windows, target_os = "macos", test))]
 mod hidpad;
 
@@ -713,7 +737,7 @@ fn run(args: &[String]) -> Result<()> {
         // in a look, standing, from four sides (`dressview`)
         #[cfg(not(target_arch = "wasm32"))]
         Some("dress") => {
-            let usage = "usage: eqoa dress <body DictID> <out.png> [set=N armor=a,b,c,d,e tint=T robe=R rtint=T dye=RRGGBB hair=c,l,s face=F helm=N helmfit=0 main=ID off=ID shield=ID race=1 action=N at=ms size=WxH cape=N capecolor=RRGGBB maincolor=RRGGBB offcolor=RRGGBB shieldcolor=RRGGBB trim=RRGGBB night=1 era=2002 npctint=RRGGBBAA npcglow=RRGGBBAA petdye=RRGGBBAA,RRGGBBAA petmask=0,2 petareas=1 aura=default|none|shell|particles|both aurasrc=DictID auranodes=N pieceaura=slot:RRGGBBAA[:kind[:DictID[:nodes]]]]";
+            let usage = "usage: eqoa dress <body DictID> <out.png> [set=N armor=a,b,c,d,e tint=T robe=R rtint=T dye=RRGGBB hair=c,l,s face=F helm=N helmfit=0 main=ID off=ID shield=ID race=1 action=N at=ms size=WxH cape=N capecolor=RRGGBB maincolor=RRGGBB offcolor=RRGGBB shieldcolor=RRGGBB trim=RRGGBB night=1 era=2002 items=2002|frontiers npctint=RRGGBBAA npcglow=RRGGBBAA petdye=RRGGBBAA,RRGGBBAA petmask=0,2 petareas=1 aura=default|none|shell|particles|both aurasrc=DictID auranodes=N pieceaura=slot:RRGGBBAA[:kind[:DictID[:nodes]]]]";
             let model = args.get(1).and_then(|m| fxview::parse_visual(m)).ok_or(usage)? as i32;
             let out = args.get(2).filter(|o| o.ends_with(".png")).ok_or(usage)?;
             let words = dressview::parse(&args[3..])?;
@@ -725,7 +749,7 @@ fn run(args: &[String]) -> Result<()> {
             // set 9's art (go-eqoa-server's armour, the reference server's S2)
             s2::get().register_art(&mut lib);
             // the 2002 disc's copies standing in, as the world has them with F9
-            if words.y2002 {
+            if words.y2002 || words.item_art == Some(esf::Era::Y2002) {
                 let path = era::disc().ok_or("era=2002 needs the 2002 disc (EQOA_2002_ISO)")?;
                 let mut d = iso::Iso::open(&path).map_err(|e| format!("{path}: {e}"))?;
                 let mut art = Vec::new();
@@ -733,7 +757,11 @@ fn run(args: &[String]) -> Result<()> {
                     art.push((f.to_string(), esf::Container::open(d.read(f)?)?));
                 }
                 era::install(&mut lib, art);
+                for (f, name) in dressview::FILES.iter().enumerate() {
+                    println!("{name}: {}", if lib.stand_in_of(f).is_some() { "the 2002 disc's is other art" } else { "the same on both discs" });
+                }
             }
+            era::dress(&mut lib, words.item_art);
             dressview::shot(&lib, model, &words, out)?;
         }
         // `eqoa petclothes`: every body of CHAR.ESF that wears clothing by the
@@ -825,7 +853,11 @@ fn run(args: &[String]) -> Result<()> {
                 settings::keep_in_user_dir();
                 // a crash kept for the server, as the game's own run keeps one
                 #[cfg(not(target_arch = "wasm32"))]
-                logfile::keep_crashes();
+                {
+                    logfile::keep_crashes();
+                    freeze::start();
+                    lastwords::start();
+                }
             }
             // the disc: `$EQOA_ISO`, the one picked last, `run/eqoa.iso`
             discs::boot_disc(None).ok_or("no disc image: start eqoa once to choose it, or set EQOA_ISO")?;
@@ -881,6 +913,10 @@ fn boot(image: Option<&str>, server: Option<String>) -> Result<()> {
         logfile::start();
         // the crashes kept from earlier runs, to the report server
         crashfile::post_to_board();
+        // and a call the game does not come back from, and an end with no
+        // panic before it, kept as one
+        freeze::start();
+        lastwords::start();
         gpulost::begin();
         // a window in the back kept at its pace by the system too (multiboxing)
         nothrottle::keep_pace();
@@ -963,11 +999,12 @@ pub fn world_library(player: &net::session::Player) -> Result<(esf::Library, vie
     // the 2002 disc's art while it is the art drawn (`era`, F9): its files in
     // place of their namesakes, read with the world's
     #[cfg(not(target_arch = "wasm32"))]
-    if era::current() == esf::Era::Y2002 && era::available() {
+    if era::reads_2002() && era::available() {
         match era::read_now(&era::names_of(&lib)) {
             Ok(art) => {
                 let n = era::install(&mut lib, art);
-                lib.set_view(esf::Era::Y2002);
+                lib.set_view(era::current());
+                era::dress(&mut lib, era::items());
                 say(&format!("art: {n} of the 2002 disc's files stand in for Frontiers'"));
             }
             Err(e) => say(&format!("art: the 2002 disc could not be read: {e}")),

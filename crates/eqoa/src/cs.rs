@@ -425,6 +425,11 @@ pub const FEATURE_REQUEST: i32 = 100;
 /// `SetMaxLength(512)`): 511 characters and the end.
 pub const TEXT_DISC: usize = 512;
 
+/// Said on the form of a server that takes bug reports (`Request::ai_note`),
+/// under Submit: its tickets may be read by AI first (the user, 2026-12-31).
+/// Not the game's.
+pub const AI_NOTE: &str = "Tickets may be read by AI first.";
+
 /// `VIWndCSRequest`: Category, Subcategory, the text and Submit, each picked
 /// from the client's lists (the hidden ones left out); a reply starts on the
 /// text and keeps the message's category.
@@ -448,6 +453,8 @@ pub struct Request {
     /// where the server says it takes more (`Session::petition_text`, set
     /// by `support`). Not the game's past 512.
     pub most: usize,
+    /// [`AI_NOTE`] shown (`Session::bug_reports`, set by `support`).
+    pub ai_note: bool,
     /// The category to start on once the lists are in (`preset`), not the
     /// game's: F3's Bug Report.
     preset: Option<i32>,
@@ -497,6 +504,7 @@ impl Request {
             subcategory_id: 0,
             reply_to: -1,
             most: TEXT_DISC,
+            ai_note: false,
             preset: None,
             preset_sub: None,
             cat_ids: Vec::new(),
@@ -932,8 +940,11 @@ impl Request {
         self.window.text(vui, r, &wide(&format!("{}:", word(vui, 863))), 40, 3, c(self.sel == 1), 0);
         self.window.text_box(vui, r, &self.subcategory, 140, 3, w - 180, 1, c(false), 6);
         self.window.text(vui, r, &wide(&format!("{}:", word(vui, 522))), 40, 5, c(self.sel == 2), 0);
-        self.window.text_box(vui, r, &self.text, 140, 5, w - 180, 5, c(false), 6);
+        lang::plain(|| self.window.text_box(vui, r, &self.text, 140, 5, w - 180, 5, c(false), 6));
         self.window.text(vui, r, &wide(&word(vui, 218)), 40, 11, c(self.sel == 3), 0);
+        if self.ai_note {
+            self.window.text(vui, r, &wide(AI_NOTE), 40, 12, c(false), 0);
+        }
         let picking = self.picking || self.picking_sub;
         let legend = if picking { format!("|-|x{}   |-|t{}", word(vui, 212), word(vui, 161)) } else { format!("|x{}   |t{}", word(vui, 212), word(vui, 161)) };
         self.window.text(vui, r, &wide(&legend), 40, 13, c(false), 0);
@@ -1324,7 +1335,7 @@ impl Read {
                 String::from_utf16_lossy(&self.text)
             );
             self.full = wide(&s).into_iter().take(8703).collect();
-            let mut measure = |s: &[u16]| vui.string_width(r, s);
+            let mut measure = |s: &[u16]| lang::plain(|| vui.string_width(r, s));
             let n = self.full.len();
             self.lines = wrap(&mut self.full, 8704.min(n + 1), 1024, w - 90, &mut measure);
             self.rows = self.lines.len() as i32;
@@ -1337,7 +1348,7 @@ impl Read {
             for i in 0..8 {
                 if let Some(l) = self.lines.get((i + self.top) as usize) {
                     let row = &self.full[l.start..l.start + l.len];
-                    self.window.text_box(vui, r, row, 40, i + 1, w - 80, 1, UI_COLORS[0], 0);
+                    lang::plain(|| self.window.text_box(vui, r, row, 40, i + 1, w - 80, 1, UI_COLORS[0], 0));
                 }
             }
         }

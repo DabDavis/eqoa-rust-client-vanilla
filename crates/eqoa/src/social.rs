@@ -18,7 +18,7 @@
 //! between the game's side arrows and the legend has the d-pad's arms and
 //! Sort, as there. A sort leaves the selection at its place in the list
 //! (the buddy there now another). The menu and its box act on the buddy
-//! shown.
+//! the menu was opened for, wherever the list has moved it since.
 //!
 //! Not the game's: the buddy list's rows in a scrolling frame, as the who
 //! list's and the guild's roster's are (`ROWS_FRAME`).
@@ -358,7 +358,7 @@ impl IgnoreList {
                 self.window.tick_r(vui, r, 45, row, focus);
             }
             let name = wide(&ignore.list[n as usize].name);
-            self.window.text_box(vui, r, &name, 50, row, width - 95, 1, UI_COLORS[(n == self.sel) as usize], 2);
+            lang::plain(|| self.window.text_box(vui, r, &name, 50, row, width - 95, 1, UI_COLORS[(n == self.sel) as usize], 2));
             self.hits.push(rows_rect(&self.window, vui, r, 50, row, width - 95, 1), n);
             row += 1;
             n += 1;
@@ -455,6 +455,11 @@ impl Buddies {
         let mut w = Writer::op(873);
         w.signed(b.id as i64);
         Some(w.data)
+    }
+
+    /// `remove` for the buddy of this id, wherever the map has it now.
+    pub fn remove_id(&self, id: i32) -> Option<Vec<u8>> {
+        self.remove(self.map.keys().position(|&k| k == id)? as i32)
     }
 
     /// `Msg076F`'s reads: the request's id and name.
@@ -561,7 +566,7 @@ pub enum BuddyUp {
     Tell(String),
     /// Mail: the gram window (not ported)
     Mail(String),
-    /// the box's yes to Remove: `RequestBuddy(sel)`
+    /// the box's yes to Remove: `RequestBuddy` for the buddy of this id
     Remove(i32),
     /// the request's box: yes (`AnswerBuddyRequest`), no or timed out
     /// (`RejectBuddyRequest`)
@@ -596,8 +601,9 @@ pub struct BuddyList {
     pub sort: Sort,
     /// the buddies' ids in the order shown, as last drawn (`order`)
     view: Vec<i32>,
-    /// the place in the game's (id) order of the buddy Remove's box asks
-    /// about
+    /// the buddy whose menu is up (its title), by id
+    menu_buddy: i32,
+    /// the id of the buddy Remove's box asks about
     removing: i32,
 }
 
@@ -631,7 +637,7 @@ impl BuddyList {
     }
 
     pub fn new(menu: usize) -> Self {
-        BuddyList { shown: false, sel: 0, top: 0, count: 0, window: Window::default(), mbox: MBox::default(), mbox_visible: false, menu: MiniMenu::titled(menu), flash: KeyFlash::default(), hits: Hits::default(), now: 0, sort: Sort::default(), view: Vec::new(), removing: 0 }
+        BuddyList { shown: false, sel: 0, top: 0, count: 0, window: Window::default(), mbox: MBox::default(), mbox_visible: false, menu: MiniMenu::titled(menu), flash: KeyFlash::default(), hits: Hits::default(), now: 0, sort: Sort::default(), view: Vec::new(), menu_buddy: -1, removing: -1 }
     }
 
     /// The buddy shown at `n` (the game's `GetBuddy(n)`, in the client's
@@ -700,14 +706,15 @@ impl BuddyList {
                     // 261: the mini menu's choice
                     self.menu.visible = false;
                     cues.push(13);
-                    let shown = self.buddy(buddies, self.sel);
-                    let name = shown.map(|b| b.name.clone()).unwrap_or_default();
+                    // the buddy the menu was opened for, wherever the list
+                    // has moved it since
+                    let shown = buddies.map.get(&self.menu_buddy)?;
+                    let name = shown.name.clone();
                     match msg {
                         0x0B05_0001 => return Some(BuddyUp::Tell(name)),
                         0x0B05_0002 => return Some(BuddyUp::Mail(name)),
                         0x0B05_0003 => {
-                            // RequestBuddy(n) takes its place in the game's order
-                            self.removing = shown.and_then(|b| buddies.map.keys().position(|&id| id == b.id)).map_or(-1, |n| n as i32);
+                            self.removing = shown.id;
                             self.mbox.prompt(&wide(&words(518)), 1, 1, 0, now);
                             self.mbox_visible = true;
                         }
@@ -738,6 +745,7 @@ impl BuddyList {
                     // ShowMenu(name)
                     self.menu.list.pos = [170, 50];
                     self.menu.title = wide(&b.name);
+                    self.menu_buddy = b.id;
                     self.menu.reset_scroll();
                     self.menu.visible = true;
                     self.menu.focus(now);
@@ -841,7 +849,8 @@ impl BuddyList {
         // who list's legend has them on the reference server), centred on the words'
         let half = r.point_size() >> 1;
         let sort = wide(&format!("|v|V{}", crate::wholist::SORT));
-        self.window.draw_text_internal(vui, r, &sort, p[0] + 100, p[1] - 10 + half, black, 0);
+        let sort_x = if lang::on() { (20 + r.string_width(&word(161)) + 12).max(100) } else { 100 };
+        self.window.draw_text_internal(vui, r, &sort, p[0] + sort_x, p[1] - 10 + half, black, 0);
         let y0 = self.window.row_center(vui, r, 0)[1] - 4;
         let width = self.window.size[0];
         // the headings, each a pointer's sort, out to the next; the one
@@ -874,7 +883,7 @@ impl BuddyList {
             };
             let Some(b) = self.buddy(buddies, k) else { break };
             self.hits.push(rows_rect(&self.window, vui, r, 40, i + 2, width - 80, 1), k);
-            r.draw_string([left + 40, y], c, &wide(&b.name));
+            lang::plain(|| r.draw_string([left + 40, y], c, &wide(&b.name)));
             r.draw_string([left + 170, y], c, &word(if b.online { 21 } else { 22 }));
             let Some(race) = race_short(b.race) else { continue };
             r.draw_string([left + 240, y], c, &crate::racelabel::short(&b.name).map_or_else(|| word(race), |s| wide(&s)));
@@ -883,7 +892,7 @@ impl BuddyList {
             r.draw_string([left + 364, y], c, &wide(&(b.level as u32).to_string()));
             // the world: a text box placed off the window's corner twice over,
             // as shipped
-            self.window.text_box(vui, r, &wide(&b.world), left + 406, i + 2, width - 446, 1, c, 2);
+            lang::plain(|| self.window.text_box(vui, r, &wide(&b.world), left + 406, i + 2, width - 446, 1, c, 2));
         }
         if self.flash.pulse(138) {
             self.step(-1, n, now, cues);
@@ -980,7 +989,7 @@ mod tests {
         // the answer a timeout gives is the box's No
         assert_eq!(l.answered(BoxAnswer::No(0, 0)), Some(BuddyUp::Reject));
         assert_eq!(l.answered(BoxAnswer::No(1, 0)), None, "a removal box's no only closes it");
-        assert_eq!(l.answered(BoxAnswer::Yes(1, 0)), Some(BuddyUp::Remove(0)));
+        assert_eq!(l.answered(BoxAnswer::Yes(1, 0)), Some(BuddyUp::Remove(-1)), "no buddy asked about");
     }
 
     /// The first point of the frame (on a 4-pixel grid) a pointer finds a
@@ -1073,6 +1082,46 @@ mod tests {
         l.hide();
         l.draw(&vui, &mut r, &menus, &b, 48, &mut cues);
         assert!(find_button(&mut |p| l.point(p)).is_none());
+    }
+
+    /// The buddy menu acts on the buddy it was opened for, and the box's yes
+    /// on the buddy it asked about, though the list's order changes while they
+    /// are up (buddies who sort first by name move the rows down).
+    #[test]
+    fn the_buddy_menu_keeps_its_buddy_when_the_list_moves() {
+        use crate::pointer::testing::{NullRaster, vui};
+        let vui = vui();
+        let mut r = NullRaster;
+        let (menus, m) = one_menu();
+        let mut b = Buddies::default();
+        b.recv(0x03D5, &buddy(7, "Bob", true, "W"));
+        b.recv(0x03D5, &buddy(8, "Cal", true, "W"));
+        let words = |_: i32| String::new();
+        let mut cues = Vec::new();
+        let mut l = BuddyList::new(m);
+        l.open(&vui, &r);
+        l.draw(&vui, &mut r, &menus, &b, 0, &mut cues);
+        l.sel = 1;
+        l.key(&menus, &b, &words, 134, true, 0, &mut cues);
+        assert!(l.menu.visible, "Cal's menu");
+        // Amy arrives, sorting first: the second row is Bob now
+        b.recv(0x03D5, &buddy(3, "Amy", true, "W"));
+        l.draw(&vui, &mut r, &menus, &b, 16, &mut cues);
+        assert_eq!(l.buddy(&b, l.sel).map(|x| x.name.as_str()), Some("Bob"));
+        assert_eq!(l.key(&menus, &b, &words, 134, true, 16, &mut cues), Some(BuddyUp::Tell("Cal".into())));
+        // Cal's menu again (the third row), its third entry: Remove
+        l.sel = 2;
+        l.key(&menus, &b, &words, 134, true, 32, &mut cues);
+        l.draw(&vui, &mut r, &menus, &b, 32, &mut cues);
+        l.menu.list.sel = 2;
+        assert_eq!(l.key(&menus, &b, &words, 134, true, 32, &mut cues), None);
+        assert!(l.mbox_visible, "Remove asks");
+        // another arrives while it asks: the yes still removes Cal
+        b.recv(0x03D5, &buddy(1, "Abe", true, "W"));
+        l.draw(&vui, &mut r, &menus, &b, 48, &mut cues);
+        assert_eq!(l.answered(BoxAnswer::Yes(1, 0)), Some(BuddyUp::Remove(8)));
+        assert_eq!(b.remove_id(8), Some(vec![0x69, 0x03, 16]));
+        assert_eq!(b.remove_id(99), None, "not on the list: nothing sent");
     }
 
     /// The ignore list: twelve names a page; a name selected, then its menu
@@ -1222,7 +1271,7 @@ mod tests {
         assert_eq!(l.point([(at[0] + 60) as f32, (at[1] + 48 + 2 * 19) as f32]), vec![key::CROSS]);
         l.key(&menus, &b, &words, 134, true, 0, &mut cues);
         assert!(l.mbox_visible, "Remove asks");
-        assert_eq!(l.answered(BoxAnswer::Yes(1, 0)), Some(BuddyUp::Remove(0)), "Zed's place in the game's order");
+        assert_eq!(l.answered(BoxAnswer::Yes(1, 0)), Some(BuddyUp::Remove(1)), "Zed's id");
         // opened again: by name
         l.open(&vui, &r);
         l.draw(&vui, &mut r, &menus, &b, 80, &mut cues);

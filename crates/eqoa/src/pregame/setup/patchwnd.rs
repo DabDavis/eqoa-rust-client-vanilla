@@ -107,9 +107,13 @@ impl PatchWnd {
         self.state = crate::patcher::state::CANCELLED;
     }
 
-    /// `AppendMessage`: the release notes.
+    /// `AppendMessage`: the release notes, in the player's language where they
+    /// have entries (`language::notes`), to be broken into rows anew.
     pub fn append_message(&mut self, s: &[u16]) {
-        self.notes.text.extend_from_slice(s);
+        match crate::language::notes(&String::from_utf16_lossy(s)) {
+            Some(t) => self.notes.text.extend(wide(&t)),
+            None => self.notes.text.extend_from_slice(s),
+        }
         self.notes.dirty = true;
     }
 
@@ -392,13 +396,14 @@ impl Notes {
         self.window.draw(vui, r);
         let w = self.window.size[0];
         if self.dirty {
-            self.rows = self.window.count_lines(vui, r, &self.text, 360);
+            self.rows = lang::plain(|| self.window.count_lines(vui, r, &self.text, 360));
             self.top = 0;
             self.dirty = false;
         }
         let t = if self.rows < 8 { -1.0 } else { self.top as f32 / (self.rows - 7) as f32 };
         self.window.draw_frame_vscroll(vui, r, 40, 1, w - 80, 7, t);
-        self.window.text_box(vui, r, &self.text, 40, 1, w - 80, 7, UI_COLORS[0], (self.top as u32) << 24);
+        // (in the language already: `append_message`)
+        lang::plain(|| self.window.text_box(vui, r, &self.text, 40, 1, w - 80, 7, UI_COLORS[0], (self.top as u32) << 24));
         let mut s = wide("|t ");
         s.extend(word(vui, 750));
         self.window.text(vui, r, &s, 40, 9, UI_COLORS[0], 0);

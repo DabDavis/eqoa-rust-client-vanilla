@@ -60,6 +60,25 @@ impl DeathCam {
     }
 }
 
+/// The death camera on a frame of the display's between two of its steps:
+/// `part` of the way from the step before (`was`) to the last (1: the last).
+pub fn between(was: (Vect3<Ee>, Vect3<Ee>), last: (Vect3<Ee>, Vect3<Ee>), part: f32) -> (Vect3<Ee>, Vect3<Ee>) {
+    if part >= 1.0 {
+        return last;
+    }
+    let mix = |a: Vect3<Ee>, b: Vect3<Ee>| {
+        let (a, b) = (a.to_array(), b.to_array());
+        std::array::from_fn::<f32, 3, _>(|k| a[k] + (b[k] - a[k]) * part)
+    };
+    let (eye, d) = (mix(was.0, last.0), mix(was.1, last.1));
+    let m = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+    if !(m > 0.0) {
+        return last;
+    }
+    let v = |a: [f32; 3]| Vect3::new(F::new(a[0]), F::new(a[1]), F::new(a[2]));
+    (v(eye), v([d[0] / m, d[1] / m, d[2] / m]))
+}
+
 /// `SetFade` / `DrawFade`: the screen's fade to black.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Fade {
@@ -120,5 +139,34 @@ mod tests {
         assert_eq!(a[0], 1.0 / 30.0 * 0.25, "a second-long frame counts as a thirtieth");
         fade.set(0.0, 0.0);
         assert_eq!(fade.step(0.016), 0.0);
+    }
+
+    /// On a display faster than the game the death camera moves on every
+    /// frame it draws, not once in eight (live petition 8364): evenly, its
+    /// look always a direction, and where the game's own steps have it as
+    /// each is done.
+    #[test]
+    fn the_death_camera_moves_on_every_frame_of_the_display() {
+        let body = [10.0, 0.0, 0.0];
+        let mut c = DeathCam::new([0.0, 2.0, 0.0], [1.0, 0.0, 0.0], body);
+        let mut steps = Vec::new();
+        for _ in 0..90 {
+            let (e, d, _) = c.step(body, 1.0 / 30.0);
+            steps.push((e, d));
+        }
+        // three seconds in, at 240 Hz: eight frames a step
+        let mut drawn = Vec::new();
+        for w in steps[60..].windows(2) {
+            for k in 0..8 {
+                let (e, d) = between(w[0], w[1], k as f32 / 8.0);
+                let d = d.to_array();
+                assert!((d.iter().map(|v| v * v).sum::<f32>().sqrt() - 1.0).abs() < 1e-5);
+                drawn.push(e.to_array());
+            }
+            assert_eq!(between(w[0], w[1], 1.0).0.to_array(), w[1].0.to_array());
+        }
+        let moved: Vec<f32> = drawn.windows(2).map(|w| (0..3).map(|k| (w[1][k] - w[0][k]).powi(2)).sum::<f32>().sqrt()).collect();
+        let (least, most) = (moved.iter().copied().fold(f32::MAX, f32::min), moved.iter().copied().fold(0.0, f32::max));
+        assert!(least > 0.0 && most < 1.5 * least, "from {least} to {most} a frame");
     }
 }

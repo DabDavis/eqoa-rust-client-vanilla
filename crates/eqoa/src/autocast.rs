@@ -176,12 +176,16 @@ pub struct Mate {
     pub effects: Vec<String>,
 }
 
-/// Below `HEAL_PCT` of 255.
-fn mate_low(hp: u8) -> bool {
-    hp > 0 && i32::from(hp) * 100 < HEAL_PCT * 255
+/// Below `pct` of 255.
+fn mate_low(hp: u8, pct: i32) -> bool {
+    hp > 0 && i32::from(hp) * 100 < pct * 255
 }
 /// The same slot is not tried again sooner than this after it was tried.
 pub const RETRY_MS: i64 = 3000;
+/// At a press (the Smart Button, `onehand`) not sooner than this after its
+/// cast is over: enough for the server to refuse it or start its timer, and
+/// no longer, or one with a single attack would wait on nothing.
+pub const PRESS_RETRY_MS: i64 = 1000;
 /// A buff's effect, or a pet, not seen this long after the cast's time: a
 /// miss.
 pub const SEE_MS: i64 = 8000;
@@ -221,7 +225,7 @@ fn heals(d: &str) -> bool {
 /// Sacrifice of the Combat Masteries. A heal at a friend, so Mouseover
 /// Casting's, and never auto: an auto heal goes to the player for being hurt,
 /// and the price is paid first and can kill.
-fn pays_own_health(a: &Ability) -> bool {
+pub fn pays_own_health(a: &Ability) -> bool {
     let d = a.desc.to_lowercase();
     a.scope == 1 && (has(&d, &["your health to the target", "costs the caster", "heals the target. costs the target"]) || (d.starts_with("target, increase hitpoints by") && d.contains("decrease") && has(&d, &["to self", "self only"])))
 }
@@ -239,11 +243,25 @@ fn an_illusions_form(a: &Ability, d: &str) -> bool {
     d.contains("form of") && (!raises || has(d, &["illusion", "look like", "turns you", "transform"]) || (d.contains("appearance") && !has(d, &["raising your", "raises your"])))
 }
 
+/// A Glamour as the server's records have the line (Live petition 7921: the
+/// enchanter's Glamour: Gnome, "Group member, Gnome form, Faction Change, DEX
+/// 5 to 25, AGI 5 to 25, ... 60min"): a friend's stats raised for an hour,
+/// whatever body comes with it, so a buff kept up like any other. An illusion
+/// stays no kind (`guess`: only a look, wanted when the player wants it), and
+/// so does a Glamour whose words give no length ("CM: Illusion and faction
+/// change.").
+fn glamour(a: &Ability) -> bool {
+    (0..=2).contains(&a.scope) && a.name.to_ascii_lowercase().starts_with("glamour") && length(&a.desc).is_some()
+}
+
 /// Whether the words name a size change ("Grow", "growth"), which is no
 /// kind for auto-cast; a verb's "grows" is not one (Heirloom petition 3824:
-/// the kerran's Claw, "the harder as it grows", could not be made auto).
+/// the kerran's Claw, "the harder as it grows", could not be made auto), nor
+/// a change "growing with your level" (Live petition 8049: the cleric's
+/// Divine Wisdom and Minor Blessing; the Endures, Shadow Tunic), nor a growl
+/// (Growl of Battle).
 fn grows_size(s: &str) -> bool {
-    s.match_indices("grow").any(|(i, _)| !s[i + 4..].starts_with('s'))
+    s.match_indices("grow").any(|(i, _)| !["s", "l", "ing with"].iter().any(|w| s[i + 4..].starts_with(w)))
 }
 
 /// What a self-cast Alchemist recipe puts in the pack. The book gives us
@@ -271,11 +289,21 @@ fn potion_product(a: &Ability) -> Option<String> {
         "severupidus' cocktail of torment" => "severupidus' cocktail",
         _ => {
             // "SELF Summons Acidic Potion", "Summon Acidic Potion X3",
-            // "CM: Creates 1 Major Corrective", "Makes a Frosty Potion."
+            // "CM: Creates 1 Major Corrective", "Creates 3 Minor Tonics."
+            // (Live petition 8092), "Makes a Frosty Potion."
             let line = desc.strip_prefix("ascended (+10%): ").unwrap_or(&desc);
             let line = line.strip_prefix("self ").or_else(|| line.strip_prefix("cm: ")).unwrap_or(line);
-            let product = ["summon ", "summons ", "creates 1 ", "makes a ", "produces a "].iter().find_map(|verb| line.strip_prefix(verb))?;
+            let counted = line.strip_prefix("creates ").and_then(|l| l.split_once(' ')).filter(|(n, _)| n.parse::<u32>().is_ok());
+            let product = match counted {
+                Some((_, made)) => made,
+                None => ["summon ", "summons ", "makes a ", "produces a "].iter().find_map(|verb| line.strip_prefix(verb))?,
+            };
             let product = product.trim_end_matches('.').trim_end_matches(" x3");
+            // several are named together, the pack's record names one
+            let product = match counted {
+                Some((n, _)) if n != "1" => product.strip_suffix('s').unwrap_or(product),
+                _ => product,
+            };
             let product = product.strip_prefix("self ").unwrap_or(product);
             match product.split_ascii_whitespace().last()? {
                 "potion" | "draught" | "tonic" | "corrective" | "restorative" | "cocktail" | "vaccine" | "pill" => product,
@@ -326,6 +354,9 @@ pub fn guess(a: &Ability) -> Option<Kind> {
     if a.scope == 1 && !d.contains("proc") && has(&d, &["slashing attack", "increase hate by"]) {
         return Some(Kind::Attack);
     }
+    if glamour(a) {
+        return Some(Kind::Buff);
+    }
     // a heal paid in the caster's own health: its price ("Decrease Hitpoints
     // 1620 to Self") read as a harm, so a covenant was an attack, cast at the
     // foe
@@ -341,12 +372,16 @@ pub fn guess(a: &Ability) -> Option<Kind> {
     // group spell that names a change: the bard's Dirge of Succor, "Group, Increase AGI by 50
     // and Increase AC by 250, 2min", a group buff, read it and was no auto
     // buff (Live petition 6314)
+    // "track" is a tracking's word, save in a spell that names a change: the
+    // ranger's Tracker's Instinct, "Target, Increase DEX by 25, 5min", and
+    // Tracker's Wisdom, two buffs, read it in their names and were no auto
+    // buffs (Live petition 8188)
     let named_outright = a.scope == 1 && has(&d, &["decrease hitpoints", "decrease hp", "dealing damage", "causing damage", "striking the target", "increase hitpoints by"]);
     // breathing underwater is no kind, a spell merely named for a breath is
     // what its words say (Heirloom petition 5103: the CM's Night Breath +,
     // "Gives your attacks a chance to deal additional damage, and raises INT
     // by 60.", a buff on oneself, could not be made auto)
-    if !named_outright && (has(&d, &["gate", "teleport", "portal", "invis", "conceal", "hide", "illusion", "assume the form", "disguise", "resurrect", "ressurect", "revive", "rez ", "an item", "summon item", "creates", "draught", "charm", "lull", "pacify", "calm", "feign", "camouflage", "levitat", "underwater", "breathe", "conjure's a stone", "shrink", "track", "forage", "bind", "evacuat", "pickpocket", "raiment", "experience", "familiar", "eye of", "mana stone"]) || grows_size(&d) || an_illusions_form(a, &d) || (d.contains("succor") && !(a.scope == 2 && names_a_change(a)))) {
+    if !named_outright && (has(&d, &["gate", "teleport", "portal", "invis", "conceal", "hide", "illusion", "assume the form", "disguise", "resurrect", "ressurect", "revive", "rez ", "an item", "summon item", "creates", "draught", "charm", "lull", "pacify", "calm", "feign", "camouflage", "levitat", "underwater", "breathe", "conjure's a stone", "shrink", "forage", "bind", "evacuat", "pickpocket", "raiment", "experience", "familiar", "eye of", "mana stone"]) || grows_size(&d) || an_illusions_form(a, &d) || (d.contains("succor") && !(a.scope == 2 && names_a_change(a))) || (d.contains("track") && !names_a_change(a))) {
         return None;
     }
     // a buff on the pet (scope 3: the server lands it on the pet whatever is
@@ -451,7 +486,7 @@ pub fn mouseover(a: &Ability) -> bool {
 /// Boons), illusions and glamours, levitation, water breathing, shrink and
 /// grow, movement speed (Spirit of the Wolf), a cure (Antidote, Curative,
 /// Purity), and a "Target, Increase ..." heal or buff a word of `guess`'s
-/// list caught (Bind Wounds, Wild Growth, Forest's Succor, Tracker's Wisdom).
+/// list caught (Bind Wounds, Wild Growth, Forest's Succor).
 /// Never a harm, nor one that acts on a creature (charm, lull, calm, root,
 /// snare, tracking, pickpocketing), on the caster or the group whoever is
 /// targeted (a gate, a teleport, a portal, an evacuation, a "Self" record),
@@ -546,8 +581,11 @@ pub fn names_a_change(a: &Ability) -> bool {
     // "raises"/"lowers" too (Heirloom 5018: the shaman's Deftness, "Raises the
     // target's AGI and DEX by 25 for 30 minutes", cast as a pet came, was made
     // a pet slot and never put back)
-    // "increasing" too (Minor Shielding, Woodskin)
-    has(&a.desc.to_lowercase(), &["increas", "decrease", "raise", "lower", "proc", "regenerat", "absorb", "shield", "per tic", "over time"])
+    // "increasing" too (Minor Shielding, Woodskin), and "raising": the
+    // shaman's forms ("Changes your appearance, raising your STR by 200 and
+    // maximum HP by 650"), Roaring Mask made a pet slot by a pet that changed
+    // as it was cast
+    has(&a.desc.to_lowercase(), &["increas", "decreas", "raise", "raising", "lower", "proc", "regenerat", "absorb", "shield", "per tic", "over time"])
 }
 
 /// A buff's length as its description gives it ("Pet, Increase STR & DEX by
@@ -678,6 +716,10 @@ pub struct Now<'a> {
     /// attacks take turns, the one sent longest ago first; off, the bars'
     /// order, the first ready slot first
     pub take_turns: bool,
+    /// The Smart Button's choice (`onehand`), made at a press: a friend is
+    /// healed below this percent, and the wait between two auto casts is the
+    /// player's own. None: auto-cast's.
+    pub pressed: Option<i32>,
 }
 
 /// An auto cast to send: the ability (its id), and whether at the player
@@ -733,7 +775,7 @@ pub struct Seen {
 }
 
 /// The auto slots of the character played, and what they need between frames.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct AutoCast {
     /// by the ability's id
     pub on: BTreeMap<i64, Kind>,
@@ -1059,7 +1101,7 @@ impl AutoCast {
         if now.dead || stale || now.casting || now.window || now.invisible || self.on.is_empty() {
             return None;
         }
-        if self.last.is_some_and(|t| now.ms - t < GAP_MS) {
+        if now.pressed.is_none() && self.last.is_some_and(|t| now.ms - t < GAP_MS) {
             return None;
         }
         let fighting = now.attacking || now.foe.is_some() && self.fights.values().any(|f| [f.on_me, f.on_friend, f.by_us].into_iter().flatten().any(|t| now.ms - t < FIGHT_MS));
@@ -1108,7 +1150,7 @@ impl AutoCast {
         let cast_ms = (a.cast_time.clamp(0, 30) * 1000).max(0);
         let watch = matches!(kind, Kind::Buff | Kind::Pet | Kind::Potion).then_some(now.ms + cast_ms + SEE_MS);
         let misses = self.tries.get(&a.id).map_or(0, |t| t.misses);
-        self.tries.insert(a.id, Try { next: now.ms + RETRY_MS, watch, misses, sent: now.ms, pet: now.pet, ..Default::default() });
+        self.tries.insert(a.id, Try { next: now.ms + if now.pressed.is_some() { cast_ms + PRESS_RETRY_MS } else { RETRY_MS }, watch, misses, sent: now.ms, pet: now.pet, ..Default::default() });
         // a buff cast again before its end begins again
         if kind == Kind::Buff
             && let Some(e) = now.effects.iter().find(|e| effect_is(e, &a.name))
@@ -1127,13 +1169,14 @@ impl AutoCast {
     /// caster alone (scope 0) is the player's; a group heal (scope 2) is cast
     /// at the player when any of them is low.
     fn heal_at(a: &Ability, now: &Now) -> Option<Option<u32>> {
-        let me_low = now.hp_max > 0 && now.hp * 100 < HEAL_PCT * now.hp_max && !now.effects.iter().any(|e| effect_is(e, &a.name));
+        let pct = now.pressed.unwrap_or(HEAL_PCT);
+        let me_low = now.hp_max > 0 && now.hp * 100 < pct * now.hp_max && !now.effects.iter().any(|e| effect_is(e, &a.name));
         if !now.group_heals || a.scope == 0 {
             return me_low.then_some(None);
         }
         // the server's reach at a friend: the range, no allowance (`Foe`)
         let reach = |m: &Mate| a.range <= 0.0 || m.distance <= a.range;
-        let low = now.mates.iter().filter(|m| mate_low(m.hp) && reach(m) && !m.effects.iter().any(|e| effect_is(e, &a.name)));
+        let low = now.mates.iter().filter(|m| mate_low(m.hp, pct) && reach(m) && !m.effects.iter().any(|e| effect_is(e, &a.name)));
         if a.scope == 2 {
             return (me_low || low.count() > 0).then_some(None);
         }
@@ -1389,6 +1432,9 @@ mod tests {
             ("Neriak Cocktail", "SELF Summon Grobb Cocktail", "grobb cocktail"),
             ("Frosty Mixture", "Makes a Frosty Potion.", "frosty potion"),
             ("Major Distillation", "CM: Creates 1 Major Corrective.", "major corrective"),
+            ("Minor Infusion", "Creates 3 Minor Tonics.", "minor tonic"),
+            ("Distillation", "Creates 3 Correctives.", "corrective"),
+            ("Lesser Purification", "Creates 3 Lesser Restoratives.", "lesser restorative"),
             ("Ascended Freezing Mixture", "Ascended (+10%): SELF Summon Freezing Potion", "ascended freezing potion"),
         ] {
             let a = ab(9, 0, name, desc, 0);
@@ -1401,6 +1447,8 @@ mod tests {
             ("Alchemic Condensation", "SELF Summon Aqueous Potion (Breath Underwater)", 1),
             ("Bake", "CM: Creates 1 Halfling Pie.", 0),
             ("Brew", "CM: Creates 1 Dwarven Brew.", 0),
+            ("Bake", "Creates 3 Halfling Pies.", 0),
+            ("Summon: Weak Ale", "Creates drinks that give PoT out of Combat", 0),
             ("Hardening Agent", "Increases the armor class of the caster.", 0),
             ("Clay Golem", "Summons a clay golem to aid you.", 0),
         ] {
@@ -1526,6 +1574,17 @@ mod tests {
         assert_eq!(guess(&ab(1, 0, "Claw", claw, 1)), Some(Kind::Attack));
         assert_eq!(guess(&ab(1, 0, "Grow", "Increases the target's size", 1)), None);
         assert_eq!(guess(&ab(1, 0, "Shaman's Growth", "Makes the target larger", 1)), None);
+        // Live petition 8049: a buff "growing with your level" changes no size
+        for (name, desc, scope) in [
+            ("Divine Wisdom", "Raises your WIS, growing with your level to +30 at level 60. Lasts 30 min.", 0),
+            ("Minor Blessing", "Raises your CHA, growing with your level to +30 at level 60. Lasts 30 min.", 0),
+            ("Shadow Tunic", "Raises your AC and maximum HP by 15 each, growing with your level to 75 at level 60. Lasts 5 min.", 0),
+            ("Endure Fire", "Raises the target's fire resistance by 25, growing with your level to 40 at level 60, plus 5% of your AGI. Lasts 30 min.", 1),
+            ("Growl of Battle", "Your steady growl can be heard over the sounds of battle encouraging your companions to fight with more fervor.", 2),
+        ] {
+            assert_eq!(guess(&ab(1, 0, name, desc, scope)), Some(Kind::Buff), "{name}");
+        }
+        assert_eq!(guess(&ab(1, 0, "Giant's Blood", "Sends the target growing to twice its size", 1)), None);
     }
 
     #[test]
@@ -1553,6 +1612,9 @@ mod tests {
         assert_eq!(g("Group Deftness", "", 2), Some(Kind::Buff));
         assert_eq!(g("Dirge of Succor", "Group, Increase AGI by 50 and Increase AC by 250, 2min", 2), Some(Kind::Buff), "Live 6314: succor in a buff's name");
         assert_eq!(g("Succor", "Group, Evacuate to a safe point", 2), None, "the evacuation stays no kind");
+        assert_eq!(g("Tracker's Instinct", "Target, Increase DEX by 25, 5min", 0), Some(Kind::Buff), "Live 8188: track in a buff's name");
+        assert_eq!(g("Tracker's Wisdom", "Target, Increase DEX by 25, 30min", 1), Some(Kind::Buff));
+        assert_eq!(g("Track", "Lets you track your prey.", 0), None, "a tracking stays no kind");
         assert_eq!(g("Deftness", "", 1), None, "a target's spell of no telling words: the player says");
         assert_eq!(g("Clay Golem", "Tank: Summons a clay golem that taunts enemies and restores its own health during battle.", 0), Some(Kind::Pet));
         // never guessed: travel, forms, invisibility, an item, a pet's own
@@ -1802,6 +1864,32 @@ mod tests {
         assert_eq!(c.choose(&list, &now).map(|x| x.kind), Some(Kind::Pet), "a kept heal mark is put right");
     }
 
+    /// Live petition 7921: the enchanter's Glamours (the server's records), an
+    /// hour of a friend's stats raised with whatever body, are buffs for
+    /// auto-cast without `/autocast`, whatever words their form brings
+    /// ("Dark Elf form", "SoW on the caster only"). The controls: an illusion
+    /// and a Glamour of no length are still no kind, and the same words under
+    /// another name read as they did.
+    #[test]
+    fn a_glamour_is_a_buff() {
+        let line = [
+            ("Glamour: Human", "Group member, Human form, Faction Change, Maximum HP 50 to 250, AC 50 to 150 (grows with the caster's level, 20 to 60), 60min"),
+            ("Glamour: Gnome", "Group member, Gnome form, Faction Change, DEX 5 to 25, AGI 5 to 25, INT 5 to 25, Maximum Power 25 to 125 (grows with the caster's level, 20 to 60), 60min"),
+            ("Glamour: Troll", "Group member, Troll form, Faction Change, STR 15 to 30, HP per tic 15 to 30, PR 30 to 60 (grows with the caster's level, 40 to 60), 60min"),
+            ("Glamour: Iron Golem", "Group member, Iron Golem form, STR 20 to 30, Maximum HP 150 to 350, DR 40 to 60 (grows with the caster's level, 50 to 60), 60min"),
+            ("Glamour: Brownie", "Group member, Brownie form, AGI 70, DEX 70, CHA 70, Maximum Power 250, SoW on the caster only, 60min"),
+        ];
+        for (name, desc) in line {
+            let a = ab(1, 0, name, desc, 1);
+            assert_eq!(guess(&a), Some(Kind::Buff), "{name}");
+            assert!(mouseover(&a), "{name}: the friend's under the mouse, as before");
+        }
+        assert_eq!(length(line[1].1), Some(3_600_000), "kept up by its hour");
+        assert_eq!(guess(&ab(1, 0, "Glamour: Elf", "CM: Illusion and faction change.", 1)), None, "no length: a look");
+        assert_eq!(guess(&ab(1, 0, "Illusion: Dwarf", "Target, Dwarf form, Faction Change, 10min", 1)), None, "the control: an illusion");
+        assert_eq!(guess(&ab(1, 0, "Wisp's Glamour", "CM: The pixie becomes a flicker of light: unseen and quicker for two minutes, until it acts or is touched.", 0)), Some(Kind::Buff), "a change to the caster by its own words, as it was: not of this line");
+    }
+
     /// Petition 3350: a friend's utility spell (the server's records, as
     /// eqoaclassic has them) is Mouseover Casting's, though `guess` still
     /// names it no kind, so auto-cast never starts one. The controls: what
@@ -1828,7 +1916,6 @@ mod tests {
             ("Bind Wounds", "Target, Increase Hitpoints by 250 ; Increase 25% based on CHA"),
             ("Wild Growth", "Target, Increase Hitpoints by 650, HP per tic by 325 ; Increase 25% based on CHA, 24sec"),
             ("Forest's Succor", "Target, Increase HP per tic by 180, 5min"),
-            ("Tracker's Wisdom", "Target, Increase DEX by 25, 30min"),
         ];
         for (name, desc) in yes {
             let a = ab(1, 0, name, desc, 1);
@@ -2325,6 +2412,26 @@ mod tests {
         assert_eq!(c.on[&7], Kind::Buff, "a pet slot made of it before is a buff again");
     }
 
+    /// The shaman's forms say "raising your STR": buffs, never pet slots, and
+    /// one already kept as a pet slot is a buff again.
+    #[test]
+    fn a_form_raising_a_stat_is_never_a_pet_slot() {
+        let list = book(&[ab(7, 0, "Roaring Mask", "Changes your appearance, raising your STR by 200 and maximum HP by 650 for 30 minutes. Heals you 650 HP.", 0)]);
+        assert_eq!(guess(&list[&7]), Some(Kind::Buff));
+        let mut c = auto(&[(7, Kind::Buff)]);
+        let mut now = calm(10_000);
+        now.has_pet = true;
+        now.pet = Some(0x400);
+        assert!(c.choose(&list, &now).is_some());
+        now.ms += 3000;
+        now.pet = Some(0x401);
+        c.choose(&list, &now);
+        assert_eq!(c.on[&7], Kind::Buff, "another pet came, yet its words name a buff");
+        let mut c = auto(&[(7, Kind::Pet)]);
+        c.choose(&list, &now);
+        assert_eq!(c.on[&7], Kind::Buff, "a pet slot made of it before is a buff again");
+    }
+
     #[test]
     fn a_buffs_length_is_read_off_its_description() {
         assert_eq!(length("Pet, Increase STR & DEX by 10, 5min"), Some(300_000));
@@ -2539,4 +2646,3 @@ mod tests {
         assert!(!effect_is("", "x"));
     }
 }
-

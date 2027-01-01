@@ -49,6 +49,9 @@ README.md is the plan, the crate table and what "vanilla" keeps (README "Vanilla
   It is a GUI program (`main.rs`'s `windows_subsystem`; `dev.yml` refuses a console one): no terminal beside the
   game. Run from a terminal it writes there (`attach_console`), but neither cmd's `>` nor PowerShell's capture
   reaches it: capture a command's output with `Start-Process -Wait -NoNewWindow -RedirectStandardOutput`.
+- Android: 128 `pthread` keys a process, and std's `thread_local!` takes one each there. A crate with any starts with
+  `#[cfg(target_os = "android")] #[macro_use] extern crate locals;`, and none is written `std::thread_local!`
+  (`crates/locals/tests/roots.rs` checks both).
 - Toolchain: rustup. If `/tmp` is a small partition, build with `TMPDIR` on a larger disk.
 - A player's disc (`discs.rs`): the game (`eqoa`, `boot`, `eqoa <image>`) takes the named image, `EQOA_ISO`,
   `disc.opt` (the last pick, in the config directory), `run/eqoa.iso`; with none it asks in rfd's native dialog
@@ -166,8 +169,8 @@ README.md is the plan, the crate table and what "vanilla" keeps (README "Vanilla
   page; per window by its place, `multibox.rs`: lock files in the config directory's `windows/`, Web Locks in a
   page; one place a program, never a thread's: a settings read on another thread took a second; let go at the
   loop's end). Windows' Xbox pads are read through XInput (`xinput.rs`) and its DualShock 4s and DualSenses over HID
-  (`hidpad.rs`, which also sets their motors; gilrs's force feedback is off on Windows, and a Mac's PlayStation pads
-  by USB get their motors through IOKit), both of which answer a window behind another; gilrs's
+  (`hidpad.rs`, which also sets their motors; a Mac's the same over IOKit, `hidpad/mac.rs`; gilrs's force feedback
+  is off on Windows), both of which answer a window behind another; gilrs's
   Windows.Gaming.Input answers only the one in front. Test several windows natively with uinput pads
   (python-evdev, `/dev/uinput`) and a shared `EQOA_CONFIG`; Windows on GitHub's runners with ViGEmBus pads.
 - A pointer on the windows (`pointer.rs`, `Play::point`): every button glyph is its button (the HUD's raster notes

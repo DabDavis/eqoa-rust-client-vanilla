@@ -90,7 +90,7 @@ impl Play {
                     {
                         let (label, value) = (f.label.clone(), f.value.clone());
                         self.open_edit(EDIT, 15, -1, false);
-                        self.edit.title = vi::ui::wide(&format!("{} · {label}", menu.name));
+                        self.edit.title = vi::ui::wide(&format!("{} · {}", menu.name, lang::text(&label)));
                         self.edit.set_text(&vi::ui::wide(&value));
                         self.merc.native_edit = Some((menu, field));
                     }

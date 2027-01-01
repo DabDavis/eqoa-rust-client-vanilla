@@ -289,7 +289,7 @@ impl Fans {
                 multisample: Default::default(),
                 fragment: Some(wgpu::FragmentState {
                     module: shader,
-                    entry_point: Some("fs_main"),
+                    entry_point: Some(if matches!(blend, 1 | 2) { "fs_added" } else { "fs_main" }),
                     compilation_options: Default::default(),
                     // colour only: the target's alpha stays 1 (the models' pipelines)
                     targets: &[Some(wgpu::ColorTargetState { format, blend: crate::blend_state(blend), write_mask: wgpu::ColorWrites::COLOR })],
@@ -397,7 +397,7 @@ impl Renderer {
     /// made for (its eye theirs): a fan faces the camera it was made for, so
     /// another view of the same frame (a map's, say) does not draw them.
     pub fn draw_fans(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, depth: &wgpu::TextureView, view: &View) {
-        let (format, sequential) = (self.format, self.ps2_sequential);
+        let (format, sequential, one_view) = (self.format, self.ps2_sequential, self.eye_pass.1 <= 1);
         // the renderer's one copy and sums (the particles' too, `billboard`)
         let fog16 = &mut self.fog16;
         let Some(f) = self.fans.as_mut().filter(|f| !f.pending.is_empty() && f.eye == view.eye) else { return };
@@ -420,13 +420,13 @@ impl Renderer {
             point: view.point.map_or([0.0; 4], |(p, r, _)| (p - view.eye).extend(r).to_array()),
             point_color: view.point.map_or([0.0; 4], |(_, _, c)| c.extend(1.0).to_array()),
         };
-        queue.write_buffer(&f.frame_buf, 0, bytemuck::bytes_of(&u));
+        crate::pieces::write(queue, &f.frame_buf, 0, bytemuck::bytes_of(&u));
         // The PS2 runs (`fog16`) where the target can be copied: the runs
         // before the first drawn as they are, then the PS2 runs' sums and
         // the GS's steps over them, then the other runs after it. Elsewhere
         // every run is drawn as it is.
         let t = target.texture();
-        let copyable = t.usage().contains(wgpu::TextureUsages::COPY_SRC) && t.format() == format && u64::from(t.width()) * u64::from(t.height()) <= crate::fog16::MAX_PIXELS;
+        let copyable = one_view && t.usage().contains(wgpu::TextureUsages::COPY_SRC) && t.format() == format && u64::from(t.width()) * u64::from(t.height()) <= crate::fog16::MAX_PIXELS;
         let first = if copyable { f.pending.iter().position(|p| p.3) } else { None };
         let size = (t.width(), t.height());
         let rect = first.and_then(|_| crate::fog16::rect(&f.ps2_corners, rel, size));

@@ -23,8 +23,16 @@ static BROWSER: Mutex<String> = Mutex::new(String::new());
 static FRAMES: Mutex<(f64, f64)> = Mutex::new((-1.0, 0.0));
 
 /// The adapter the game draws with.
-pub fn set_graphics(name: &str, backend: &str) {
-    *GRAPHICS.lock().unwrap() = format!("{} ({backend})", name.trim());
+pub fn set_graphics(info: &render::wgpu::AdapterInfo) {
+    *GRAPHICS.lock().unwrap() = graphics_line(&info.name, &format!("{:?}", info.backend), &info.driver, &info.driver_info);
+}
+
+/// The adapter, its backend, and its driver where it says one: a freeze or a
+/// crash inside the driver goes with its version.
+fn graphics_line(name: &str, backend: &str, driver: &str, version: &str) -> String {
+    let driver = [driver.trim(), version.trim()].iter().filter(|w| !w.is_empty()).copied().collect::<Vec<_>>().join(" ");
+    let driver = if driver.is_empty() { driver } else { format!(", {driver}") };
+    format!("{} ({backend}{driver})", name.trim())
 }
 
 /// The page's browser.
@@ -139,6 +147,44 @@ pub fn stalls_line(stalls: &[String]) -> String {
     }
 }
 
+/// The keys and buttons the player moved (`Binds::describe`), 300 characters
+/// of them at most: a button that does nothing may be on another row (Live
+/// petition 7663). None with all of them the game's.
+fn controls_line(b: &crate::binds::Binds) -> Option<String> {
+    (!b.is_default()).then(|| format!("controls moved: {}", b.describe()).chars().take(300).collect())
+}
+
+/// The texture pack: how it is set, and the card's memory it takes.
+#[cfg(not(target_arch = "wasm32"))]
+fn pack_line(options: &crate::settings::ClientOptions) -> String {
+    if !options.texture_packs {
+        return "texture pack: off".to_owned();
+    }
+    let memory = render::pack_memory();
+    let precache = if options.pack_precache { "on" } else { "off" };
+    let compression = match options.pack_compress { 1 => "off", 2 => "on", _ => "auto" };
+    let dump = if options.dump_textures { ", dumping" } else { "" };
+    format!("texture pack: on, precache {precache}, compression {compression}{dump}, {}/{} MiB GPU, {} evicted", memory.used >> 20, memory.budget >> 20, memory.evicted)
+}
+
+/// The 2002 disc's art, where it is the art drawn (F9): its bodies are others,
+/// so what a player sees of one is not what Frontiers' shows (Live petition
+/// 8110). None in Frontiers' art, which most play in.
+fn art_line(art: esf::Era) -> Option<String> {
+    (art == esf::Era::Y2002).then(|| "art: the 2002 disc's (F9)".to_owned())
+}
+
+/// What the player has the graphics card at, for a freeze's report: the
+/// preset their rows are, ray tracing, the texture pack, and how many of the
+/// game's windows share the card.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn drawing_line() -> String {
+    let o = crate::settings::client();
+    let preset = crate::presets::Preset::of(&o).map_or("Custom", |p| p.name());
+    let windows = render::pack_sharers();
+    format!("{preset}, ray tracing {}, {}, {windows} window{}", if o.ray_tracing { "on" } else { "off" }, pack_line(&o), if windows == 1 { "" } else { "s" })
+}
+
 /// The note's lines, the client's facts first, then what play adds.
 pub fn compose(play: &[(&str, String)]) -> String {
     let mut lines = vec![format!("build: {}", build()), format!("platform: {}", platform())];
@@ -152,24 +198,22 @@ pub fn compose(play: &[(&str, String)]) -> String {
     // lines, so a thousand bytes keep them: a freeze reported is the client's
     // (where its time went) or, with none, its frames' never were
     lines.push(stalls_line(&crate::stall::lately(web_time::Instant::now())));
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let options = crate::settings::client();
-        if options.texture_packs {
-            let memory = render::pack_memory();
-            let precache = if options.pack_precache { "on" } else { "off" };
-            let compression = match options.pack_compress { 1 => "off", 2 => "on", _ => "auto" };
-            let dump = if options.dump_textures { ", dumping" } else { "" };
-            lines.push(format!("texture pack: on, precache {precache}, compression {compression}{dump}, {}/{} MiB GPU, {} evicted", memory.used >> 20, memory.budget >> 20, memory.evicted));
-        } else {
-            lines.push("texture pack: off".to_owned());
-        }
+    let lost = crate::gpulost::story();
+    if !lost.is_empty() {
+        lines.push(format!("graphics: {lost}"));
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    lines.push(pack_line(&crate::settings::client()));
+    lines.extend(art_line(crate::era::current()));
+    lines.extend(crate::era::items().map(|e| format!("item art: {}", if e == esf::Era::Y2002 { "the 2002 disc's" } else { "Frontiers'" })));
     // the controllers and how each is read (its layout, where its d-pad
     // comes from): what a player's controller sends
     let pads = crate::input::note();
     if !pads.is_empty() {
         lines.push(format!("controllers: {pads}"));
+    }
+    if let Some(moved) = controls_line(&crate::settings::binds()) {
+        lines.push(moved);
     }
     // Android's: every controller connected and what each last sent, read as
     // a controller or not
@@ -215,7 +259,7 @@ mod tests {
         frame_drawn(t + 5000.0); // a pause: not a frame's interval
         let r = frame_rate().unwrap();
         assert!((r - 60.0).abs() < 1.0, "{r}");
-        set_graphics("Test GPU ", "Vulkan");
+        *GRAPHICS.lock().unwrap() = graphics_line("Test GPU ", "Vulkan", "", "");
         let note = compose(&[("place", "world 0 (1.0, 2.0, 3.0)".into())]);
         let lines: Vec<&str> = note.lines().collect();
         assert!(lines[0].starts_with("build: "), "{note}");
@@ -226,6 +270,41 @@ mod tests {
         // the stalls' line right after the frame rate, before the long lines
         let at = lines.iter().position(|l| l.starts_with("stalls: ")).expect("a stalls line");
         assert_eq!(lines[at - 1], "frame rate: 60 a second", "{note}");
+    }
+
+    // The graphics line carries the driver's version where the system says
+    // one: a freeze in the driver is that version's.
+    #[test]
+    fn the_graphics_line_names_the_driver() {
+        assert_eq!(graphics_line("NVIDIA GeForce RTX 3070", "Vulkan", "NVIDIA", "566.36"), "NVIDIA GeForce RTX 3070 (Vulkan, NVIDIA 566.36)");
+        assert_eq!(graphics_line("Intel(R) Graphics", "Dx12", "32.0.101.6078", ""), "Intel(R) Graphics (Dx12, 32.0.101.6078)");
+        assert_eq!(graphics_line("", "BrowserWebGpu", "", ""), " (BrowserWebGpu)", "a page's, as it was");
+    }
+
+    // The controls' line: what the player moved, cut where a macro's list
+    // runs on; none with nothing moved.
+    #[test]
+    fn the_controls_line_says_what_was_moved() {
+        let mut b = crate::binds::Binds::default();
+        assert_eq!(controls_line(&b), None, "the control");
+        b.bind_key_profile(crate::binds::row_named("autorun").unwrap(), "y", true);
+        assert_eq!(controls_line(&b).unwrap(), "controls moved: autorun on y in the PC interface");
+        b = crate::binds::Binds::default();
+        b.bind_row_button(crate::binds::row_named("hide_ui").unwrap(), 9);
+        let line = controls_line(&b).unwrap();
+        assert!(line.starts_with("controls moved: hide_ui on button "), "{line}");
+        for m in &mut b.macros {
+            m.frequency = 4;
+        }
+        assert_eq!(controls_line(&b).unwrap().chars().count(), 300);
+    }
+
+    // The 2002 disc's art is said where it is drawn; Frontiers' is not.
+    #[test]
+    fn a_note_says_the_2002_art() {
+        assert_eq!(art_line(esf::Era::Y2002).as_deref(), Some("art: the 2002 disc's (F9)"));
+        assert_eq!(art_line(esf::Era::Frontiers), None, "the control");
+        assert!(!compose(&[]).contains("art: "), "a test plays in Frontiers' art");
     }
 
     // The stalls' line: the last ones, newest first, or none said so.

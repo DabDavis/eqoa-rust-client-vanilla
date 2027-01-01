@@ -255,6 +255,54 @@ mod decor_tests {
         assert_eq!(bytemuck::cast_slice::<Vert, u8>(&actual), bytemuck::cast_slice::<Vert, u8>(&expected));
         assert_eq!(actual_runs, expected_runs);
     }
+
+    /// Two eyes of one frame (`Renderer::set_eye`) each draw the strips and
+    /// the decorations queued for it, and the last lets them go. The control:
+    /// two frames of one view, the second has neither. Needs a graphics
+    /// adapter; without one it says so and passes.
+    #[test]
+    fn what_is_queued_for_a_frame_is_drawn_for_each_of_its_eyes() {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
+            eprintln!("SKIP: no graphics adapter");
+            return;
+        };
+        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+        let mut r = Renderer::new(&device, &queue, crate::TARGET_FORMAT);
+        let strip = |x: f32| Strips { texture: 0, blend: 0, ztest: true, zwrite: true, color: [1.0; 4], strips: vec![vec![([0.0; 2], [x, -0.5, -2.0]), ([0.0; 2], [x, 0.5, -2.0]), ([0.0; 2], [x + 0.4, -0.5, -2.0])]], colors: vec![] };
+        let proj = glam::camera::rh::proj::directx::perspective(1.0, 1.0, 0.1, 100.0);
+        // the pixels drawn left and right of the middle: a decoration, a strip
+        let mut draw = |eyes: [(u32, u32); 2]| {
+            r.strips = vec![strip(0.2)];
+            r.set_decor(Decorations { cords_and_presents: vec![strip(-0.6)], ..Default::default() });
+            eyes.map(|(k, n)| {
+                r.set_eye(k, n, None);
+                let size = wgpu::Extent3d { width: 64, height: 64, depth_or_array_layers: 1 };
+                let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC;
+                let target = device.create_texture(&wgpu::TextureDescriptor { label: None, size, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format: crate::TARGET_FORMAT, usage, view_formats: &[] });
+                let (color, depth) = (target.create_view(&Default::default()), crate::depth_view(&device, 64, 64));
+                let mut enc = device.create_command_encoder(&Default::default());
+                r.draw(&queue, &mut enc, &color, &depth, &crate::View { clear: Vec3::ZERO, ..crate::View::daylight(proj) }, &[]);
+                r.draw_decor(&device, &queue, &mut enc, &color, &depth, Mat4::IDENTITY, proj, &|_: i32| None);
+                r.draw_queued_strips(&device, &queue, &mut enc, &color, &depth, Mat4::IDENTITY, proj, &|_: i32| None);
+                let buffer = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: 64 * 256, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
+                enc.copy_texture_to_buffer(target.as_image_copy(), wgpu::TexelCopyBufferInfo { buffer: &buffer, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(256), rows_per_image: Some(64) } }, size);
+                queue.submit([enc.finish()]);
+                buffer.slice(..).map_async(wgpu::MapMode::Read, |r| r.expect("map"));
+                device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+                let px = crate::read_mapped(&buffer).expect("mapped");
+                let lit = |right: bool| px.chunks(4).enumerate().filter(|(i, p)| (i % 64 >= 32) == right && p[0] > 0).count();
+                (lit(false), lit(true))
+            })
+        };
+        let [left, right] = draw([(0, 2), (1, 2)]);
+        assert!(left.0 > 50 && left.1 > 50, "{left:?}");
+        assert_eq!(left, right, "the second eye the same");
+        let [first, second] = draw([(0, 1), (0, 1)]);
+        assert_eq!(first, left);
+        assert_eq!(second, (0, 0), "the control: let go by the first");
+        assert!(r.strips.is_empty() && r.decor.is_empty());
+    }
 }
 
 #[repr(C)]
@@ -263,6 +311,8 @@ struct FrameU {
     view_proj: [[f32; 4]; 4],
     proj: [[f32; 4]; 4],
     flags: [f32; 4],
+    fog: [f32; 4],
+    fog_color: [f32; 4],
 }
 
 pub(crate) struct Billboards {
@@ -463,7 +513,7 @@ impl Billboards {
                 multisample: Default::default(),
                 fragment: Some(wgpu::FragmentState {
                     module: &self.shader,
-                    entry_point: Some("fs_main"),
+                    entry_point: Some(if blend == 4 { "fs_dims" } else { "fs_main" }),
                     compilation_options: Default::default(),
                     // colour only: the target's alpha stays 1 (render's model pipelines)
                     targets: &[Some(wgpu::ColorTargetState { format, blend: state, write_mask: wgpu::ColorWrites::COLOR })],
@@ -635,6 +685,9 @@ impl Renderer {
         if !strips.is_empty() {
             self.draw_strips(device, queue, encoder, target, depth, view, proj, &strips, textures);
         }
+        if !self.last_eye() {
+            self.strips = strips;
+        }
     }
 
     /// Queue the world's solid decorations in their original depth-write order.
@@ -672,6 +725,9 @@ impl Renderer {
         let mut draws = Vec::new();
         decor.vertices(&mut verts, &mut draws);
         self.draw_verts(device, queue, encoder, target, depth, view, proj, &verts, &draws, &[], textures, Slot::Decor, None);
+        if !self.last_eye() {
+            self.set_decor(decor);
+        }
     }
 
     /// Triangle strips (lightning), over what `draw` drew, in the order given.
@@ -729,7 +785,7 @@ impl Renderer {
             let key = gs_key(key, tex.is_some());
             draws.push((key, start, end, tex.is_some().then(|| textures.key(texture)), tex, ps2));
         }
-        let (format, sequential) = (self.format, self.ps2_sequential);
+        let (format, sequential, one_view) = (self.format, self.ps2_sequential, self.eye_pass.1 <= 1);
         let white = self.white.clone();
         // the renderer's one copy and sums (the fans' too, `draw_fans`)
         let fog16 = &mut self.fog16;
@@ -753,12 +809,18 @@ impl Renderer {
             *kept = Some(Kept { verts, capacity, frames });
         }
         let Some(kept) = bb.slots[slot as usize].as_ref() else { return };
-        queue.write_buffer(&kept.verts, 0, bytes);
+        crate::pieces::write(queue, &kept.verts, 0, bytes);
+        // the world's particles behind a storm's fog (not the weather's own,
+        // `Late`, nor the sky's)
+        let (fog, fog_color) = match self.storm.get().filter(|_| rect.is_none() && !matches!(slot, Slot::Sky | Slot::Late)) {
+            Some((near, far, share, c)) => ([near, far, share, 0.0], c.extend(1.0).to_array()),
+            None => ([0.0, 1.0, 0.0, 0.0], [0.0; 4]),
+        };
         // an opaque run alpha-tests at 128 (the TEST of an unblended layer)
         for (i, opaque) in [true, false].into_iter().enumerate() {
             if draws.iter().any(|d| (d.0.0 == 0) == opaque) {
-                let u = FrameU { view_proj: rel.to_cols_array_2d(), proj: proj.to_cols_array_2d(), flags: [opaque as i32 as f32, far as i32 as f32, crate::effects_lod_k(), 0.0] };
-                queue.write_buffer(&kept.frames[i].0, 0, bytemuck::bytes_of(&u));
+                let u = FrameU { view_proj: rel.to_cols_array_2d(), proj: proj.to_cols_array_2d(), flags: [opaque as i32 as f32, far as i32 as f32, crate::effects_lod_k(), 0.0], fog, fog_color };
+                crate::pieces::write(queue, &kept.frames[i].0, 0, bytemuck::bytes_of(&u));
             }
         }
         for (_, _, _, id, tex, _) in &draws {
@@ -780,7 +842,7 @@ impl Renderer {
         // The PS2 runs where the target can be copied (`fog16`); elsewhere
         // every run is drawn as it is.
         let t = target.texture();
-        let copyable = t.usage().contains(wgpu::TextureUsages::COPY_SRC) && t.format() == format && u64::from(t.width()) * u64::from(t.height()) <= crate::fog16::MAX_PIXELS;
+        let copyable = one_view && t.usage().contains(wgpu::TextureUsages::COPY_SRC) && t.format() == format && u64::from(t.width()) * u64::from(t.height()) <= crate::fog16::MAX_PIXELS;
         let first = if copyable { draws.iter().position(|d| d.5) } else { None };
         let frame_size = (t.width(), t.height());
         let ps2_rect = first.and_then(|_| crate::fog16::rect_quads(ps2_corners, proj, frame_size));

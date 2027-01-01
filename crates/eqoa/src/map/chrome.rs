@@ -119,10 +119,12 @@ pub fn panel(vui: &Vui, r: &mut dyn Raster, at: [i32; 2], w: i32, h: i32) {
 /// A button drawn: its frame rectangle (x0, y0, x1, y1) and its key.
 pub type Button = ([i32; 4], i32);
 
-/// The cells' names (under the marker, which goes over them).
-pub fn names(r: &mut dyn Raster, vui: &Vui, c: &Chrome) {
+/// The cells' names (under the marker, which goes over them); a town's in its
+/// side's colour, `town_world` the map's world (Town Names on), else None.
+pub fn names(r: &mut dyn Raster, vui: &Vui, c: &Chrome, town_world: Option<i32>) {
     for (at, name) in &c.names {
-        vui.draw_centered_string_ex(r, &wide(name), at[0] as i32, at[1] as i32, NAME, 0, true);
+        let color = town_world.and_then(|w| super::markers::area_color(w, name)).unwrap_or(NAME);
+        vui.draw_centered_string_ex(r, &wide(name), at[0] as i32, at[1] as i32, color, 0, true);
     }
 }
 

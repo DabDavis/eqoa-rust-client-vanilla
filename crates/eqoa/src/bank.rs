@@ -218,9 +218,10 @@ pub fn order(list: &ItemList, sort: Sort) -> Vec<usize> {
 }
 
 /// An item's name holds the search (`search` lowercased and trimmed by
-/// `set_search`; empty holds everything).
+/// `set_search`; empty holds everything), or the name it is shown by in the
+/// player's language does.
 pub fn matches(search: &str, it: &NetItem) -> bool {
-    search.is_empty() || it.item.name.to_lowercase().contains(search)
+    search.is_empty() || it.item.name.to_lowercase().contains(search) || lang::named(&it.item.name).is_some_and(|n| n.to_lowercase().contains(search))
 }
 
 /// The page that has the keys.
@@ -279,8 +280,9 @@ struct BankItem {
     shown: [Vec<usize>; 2],
     grid_hits: Hits,
     /// the pointer over the page (frame points; petition 3903): the item
-    /// under it described and compared in place of the selection's
-    pointer: Option<[f32; 2]>,
+    /// under it described and compared in place of the selection's, until a
+    /// key is pressed (petition 7988)
+    pointer: crate::pointer::Over,
     /// the player's class, race and level (Compare Gear's)
     player: (i64, i64, i64),
     /// the search at Bags (petition 4839, `matches`), lowercased, and its
@@ -310,7 +312,7 @@ impl Default for BankItem {
             filter: crate::bags::Filter::All,
             shown: Default::default(),
             grid_hits: Hits::default(),
-            pointer: None,
+            pointer: Default::default(),
             player: (0, 0, 0),
             search: String::new(),
             edit: EditBox::default(),
@@ -655,6 +657,9 @@ impl Bank {
 
     /// The keys, to the page that has them (`OnKeyDown` / `OnKeyUp`).
     pub fn key(&mut self, vui: &Vui, r: &dyn Raster, v: &View, key: i32, down: bool, now: i64, cues: &mut Vec<i32>, out: &mut Vec<BankOut>) {
+        if down {
+            self.item.pointer.key();
+        }
         match self.page {
             Page::Menu => {
                 if !down {
@@ -783,7 +788,7 @@ impl Bank {
     /// item in the bank reliably brought up the comparison"), as the item
     /// menu's grid does (`itemmenu::hover`).
     pub fn hover(&mut self, p: Option<[f32; 2]>) {
-        self.item.pointer = p;
+        self.item.pointer.moved(p);
     }
 
     /// The player's class, race and level this frame (Compare Gear's).
@@ -1090,7 +1095,7 @@ impl Bank {
         it.shown = orders;
         // the cell under the pointer (last frame's hits; petition 3903), each
         // grid's hover, and the item shown: it, else the selection
-        let hovered = it.pointer.and_then(|p| it.grid_hits.at(p)).filter(|&c| c >= 0).map(|c| ((c >= BANK_CELLS) as usize, c % BANK_CELLS)).filter(|&(s, c)| c < cells[s]);
+        let hovered = it.pointer.at().and_then(|p| it.grid_hits.at(p)).filter(|&c| c >= 0).map(|c| ((c >= BANK_CELLS) as usize, c % BANK_CELLS)).filter(|&(s, c)| c < cells[s]);
         for (s, g) in it.grids.iter_mut().enumerate() {
             g.hover = hovered.filter(|h| h.0 == s).map(|h| h.1);
         }
@@ -1133,7 +1138,7 @@ impl Bank {
         let sides = [(v.inv, "Inventory", crate::inventory::pack_cap(), true), (v.bank, "Bank", crate::inventory::bank_cap(), false)];
         for (s, (list, name, room, worn)) in sides.into_iter().enumerate() {
             let g = &GRIDS[s];
-            let head = if filtered { format!("{name}  {} of {}", it.shown[s].len(), list.items.len()) } else { format!("{name}  {}/{room}", list.items.len()) };
+            let head = if filtered { format!("{}  {}", lang::text(name), lang::fill("{} of {}", &[&it.shown[s].len().to_string(), &list.items.len().to_string()])) } else { format!("{}  {}/{room}", lang::text(name), list.items.len()) };
             let head = wide(&head);
             let x = if s == 0 { g.origin[0] } else { g.rect()[2] - vui.string_width(r, &head) };
             vui.draw_string_ex(r, &head, x, 34, if s == it.side { gold } else { dim }, true);
@@ -1247,6 +1252,21 @@ mod tests {
         b: Bank,
         cues: Vec<i32>,
         out: Vec<BankOut>,
+    }
+
+    /// The search finds an item by its English and by the name it is shown
+    /// by; the order goes by the English in any language. The control: the
+    /// shown name in English.
+    #[test]
+    fn the_search_finds_either_name() {
+        let named = |n: &str| NetItem { item: net::dump::Item { name: n.into(), ..Default::default() }, ..Default::default() };
+        let list = ItemList { items: vec![named("Rusty Sword"), named("Amber")], ..Default::default() };
+        let found = |s: &str| list.items.iter().map(|i| matches(s, i)).collect::<Vec<_>>();
+        assert_eq!((found("rusty"), found("espada")), (vec![true, false], vec![false, false]));
+        let az = order(&list, Sort::AZ);
+        let _l = lang::testing("xx", &format!("g\t{:016x}\tEspada Oxidada\ng\t{:016x}\tZafiro\n", lang::hash("Rusty Sword"), lang::hash("Amber")));
+        assert_eq!((found("rusty"), found("espada"), found("zaf")), (vec![true, false], vec![true, false], vec![false, true]));
+        assert_eq!(order(&list, Sort::AZ), az);
     }
 
     #[test]
@@ -1589,6 +1609,25 @@ mod tests {
         b.hover(Some([320.0, 400.0]));
         b.draw(&vui, &mut TextRaster::default(), &info, &v, &icon, &can_use, 0, &mut cues);
         assert!(!b.item.text.contains("Iron Helm"), "{}", b.item.text);
+        // the mouse left over the bank's helm while the pad goes from cell to
+        // cell: the selection's text, not the helm's (Live petition 7988: "the
+        // tooltip that is displayed stays on whatever the mouse is touching");
+        // the mouse moved, its item's again
+        let helm = crate::pointer::testing::mid(GRIDS[1].cell_rect(0, 0).unwrap());
+        let text = |b: &mut Bank| {
+            b.draw(&vui, &mut TextRaster::default(), &info, &v, &icon, &can_use, 0, &mut Vec::new());
+            b.item.text.clone()
+        };
+        b.hover(Some(helm));
+        assert!(text(&mut b).contains("Iron Helm"), "the control: under the mouse");
+        for down in [true, false] {
+            b.key(&vui, &null, &v, crate::pointer::key::RIGHT, down, 0, &mut cues, &mut out);
+        }
+        b.hover(Some(helm));
+        assert!(!text(&mut b).contains("Iron Helm"), "the pad's: the selection's text");
+        assert_eq!(b.item.grids[1].hover, None, "and no cell lit under the mouse");
+        b.hover(Some([helm[0] + 5.0, helm[1]]));
+        assert!(text(&mut b).contains("Iron Helm"), "the mouse moved: its item's");
         crate::settings::testing::reset(false);
     }
 

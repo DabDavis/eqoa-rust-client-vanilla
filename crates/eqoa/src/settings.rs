@@ -297,7 +297,7 @@ pub fn save_waypoints(w: &[(i32, [f32; 2])]) -> bool {
 // ---- the HUD's pieces where the player put them (`hudlayout`) ---------------------------
 
 /// The HUD's layout as this window keeps it (`hud.opt`, window n's
-/// `hud-<n>.opt`): `hudlayout::Layout::to_text`'s lines, empty when nothing
+/// `hud-<n>.opt`): `hudlayout::Shapes::to_text`'s lines, empty when nothing
 /// was moved. The client's own, kept the moment a drag ends or Reset HUD is
 /// chosen, never sent anywhere.
 pub fn hud_layout() -> String {
@@ -444,6 +444,17 @@ pub fn store_write(name: &str, b: &[u8]) -> Result<(), String> {
 /// the quest guide's).
 pub fn auto_cast_file() -> String {
     store::read(crate::autocast::FILE).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default()
+}
+
+/// A file of One-Handed Mode's in play (`onehandplay`).
+pub fn one_hand_file(name: &str) -> String {
+    store::read(name).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default()
+}
+
+pub fn save_one_hand_file(name: &str, text: &str) {
+    if let Err(e) = store::write(name, text.as_bytes()) {
+        crate::say(&format!("{name} was not kept: {e}"));
+    }
 }
 
 /// Keeps the auto slots' file: whether it was kept.
@@ -853,21 +864,22 @@ pub mod transfer {
     /// (a phone never gets a gaming PC's shadows, nor a card that cannot
     /// trace rays another's Ray Tracing). Display is the window's, not
     /// client.opt's; Texture Folder and Rebuild Pack Cache keep nothing.
-    pub const GRAPHICS_KEYS: [&str; 52] = [
+    pub const GRAPHICS_KEYS: [&str; 55] = [
         "lod", "brightness", "max_brightness", "saturation", "frame_rate", "show_fps", "vsync", "texture_filtering", "edge_smoothing", "fov",
-        "fog", "world_distance", "mipmaps", "flora", "environment", "ground_fog", "art", "improved_water", "character_reflections", "improved_sky", "weather",
-        "terrain_blending", "procedural_grass", "wet_surfaces",
+        "fog", "world_distance", "mipmaps", "flora", "environment", "ground_fog", "art", "item_art", "improved_water", "character_reflections", "improved_sky", "weather",
+        "terrain_blending", "procedural_grass", "wet_surfaces", "advanced_weather",
         "foliage_density", "foliage_reacts", "foliage_distance",
         "dynamic_lighting", "personal_light", "sun_shadows", "light_shadows", "shadow_distance", "ambient_occlusion", "hdr_lighting", "material_detail", "glow", "spell_effects", "particles",
         "ray_tracing", "traced_light", "dark_places", "traced_reflections",
-        "entity_slots", "entity_view", "shadows", "feet_on_slopes", "footprints",
+        "entity_slots", "entity_view", "shadows", "feet_on_slopes", "footprints", "were_form_armor",
         "texture_packs", "pack_memory", "pack_precache", "pack_compress", "dump_textures",
     ];
 
     /// The other rows that name this device's own hardware, kept as they are
     /// as the graphics are: Output Device (Other > Sound), a sound device by
-    /// its name, which another computer does not have.
-    pub const DEVICE_KEYS: [&str; 1] = ["output"];
+    /// its name, which another computer does not have, and the VR Headset
+    /// page's.
+    pub const DEVICE_KEYS: [&str; 9] = ["output", "vr_headset", "snap_turn", "vr_turn", "vr_hand", "vr_ring", "vr_lock", "vr_voice", "vr_fill"];
 
     /// A line of `ClientOptions::to_text` that is a graphics row's, or a
     /// `DEVICE_KEYS` row's.
@@ -888,13 +900,13 @@ pub mod transfer {
             ClientOptions {
                 lod: d.lod, brightness: d.brightness, max_brightness: d.max_brightness, saturation: d.saturation, frame_rate: d.frame_rate, show_fps: d.show_fps, vsync: d.vsync,
                 texture_filtering: d.texture_filtering, edge_smoothing: d.edge_smoothing, fov: d.fov,
-                fog: d.fog, world_distance: d.world_distance, mipmaps: d.mipmaps, flora: d.flora, environment: d.environment, ps2_fog: d.ps2_fog, art: d.art, improved_water: d.improved_water, character_reflections: d.character_reflections, improved_sky: d.improved_sky, weather: d.weather,
-                terrain_blending: d.terrain_blending, procedural_grass: d.procedural_grass, wet_surfaces: d.wet_surfaces,
+                fog: d.fog, world_distance: d.world_distance, mipmaps: d.mipmaps, flora: d.flora, environment: d.environment, ps2_fog: d.ps2_fog, art: d.art, item_art: d.item_art, improved_water: d.improved_water, character_reflections: d.character_reflections, improved_sky: d.improved_sky, weather: d.weather,
+                terrain_blending: d.terrain_blending, procedural_grass: d.procedural_grass, wet_surfaces: d.wet_surfaces, advanced_weather: d.advanced_weather,
                 foliage_density: d.foliage_density, foliage_reacts: d.foliage_reacts, foliage_distance: d.foliage_distance,
                 dynamic_lighting: d.dynamic_lighting, personal_light: d.personal_light, sun_shadows: d.sun_shadows, light_shadows: d.light_shadows, shadow_distance: d.shadow_distance,
                 ambient_occlusion: d.ambient_occlusion, hdr_lighting: d.hdr_lighting, material_detail: d.material_detail, glow: d.glow, spell_effects: d.spell_effects, ps2_particles: d.ps2_particles,
                 ray_tracing: d.ray_tracing, traced_light: d.traced_light, dark_places: d.dark_places, traced_reflections: d.traced_reflections,
-                entity_slots: d.entity_slots, entity_view: d.entity_view, shadows: d.shadows, feet_on_slopes: d.feet_on_slopes, footprints: d.footprints,
+                entity_slots: d.entity_slots, entity_view: d.entity_view, shadows: d.shadows, feet_on_slopes: d.feet_on_slopes, footprints: d.footprints, were_form_armor: d.were_form_armor,
                 texture_packs: d.texture_packs, pack_memory: d.pack_memory, pack_precache: d.pack_precache, pack_compress: d.pack_compress, dump_textures: d.dump_textures,
                 ..self
             }
@@ -903,7 +915,7 @@ pub mod transfer {
         /// These settings with the lines every window keeps for itself
         /// (`rows_text` leaves them out) and the `DEVICE_KEYS` rows `device`'s.
         fn with_window_lines(self, d: ClientOptions) -> ClientOptions {
-            ClientOptions { controller: d.controller, slow_unfocused: d.slow_unfocused, capture: d.capture, background_sound: d.background_sound, update_notices: d.update_notices, output: d.output, ..self }
+            ClientOptions { controller: d.controller, slow_unfocused: d.slow_unfocused, capture: d.capture, background_sound: d.background_sound, update_notices: d.update_notices, language: d.language, language_auto: d.language_auto, output: d.output, vr_headset: d.vr_headset, snap_turn: d.snap_turn, vr_turn_game: d.vr_turn_game, vr_hand: d.vr_hand, vr_ring: d.vr_ring, vr_lock: d.vr_lock, vr_voice: d.vr_voice, vr_fill: d.vr_fill, ..self }
         }
     }
 
@@ -942,7 +954,7 @@ pub mod transfer {
         }
         if kind == Kind::Keys {
             // even the defaults' (no text): the code then puts the defaults back
-            out.push(("keys", super::binds().to_text().into_bytes()));
+            out.push(("keys", super::own_binds().to_text().into_bytes()));
         }
         if matches!(kind, Kind::Options | Kind::Keys) {
             return out;
@@ -977,7 +989,7 @@ pub mod transfer {
             }
         }
         if kind == Kind::Account {
-            let keys = super::binds().to_text();
+            let keys = super::own_binds().to_text();
             if !keys.is_empty() || store::read(super::KEYS_FILE).is_some() {
                 out.push(("keys", keys.into_bytes()));
             }
@@ -1028,8 +1040,8 @@ pub mod transfer {
                     Some(Keep::Client(if code { c.with_interface(device) } else { c }))
                 }
                 ("interface", Some(t)) => Some(Keep::Client(device.with_interface(ClientOptions::from_text(t)))),
-                ("hud", Some(t)) => Some(Keep::Both("hud", crate::hudlayout::Layout::from_text(t).to_text())),
-                ("hud-pc", Some(t)) => Some(Keep::Both("hud-pc", crate::hudlayout::Layout::from_text(t).to_text())),
+                ("hud", Some(t)) => Some(Keep::Both("hud", crate::hudlayout::clean_text(t))),
+                ("hud-pc", Some(t)) => Some(Keep::Both("hud-pc", crate::hudlayout::clean_text(t))),
                 ("windows-pc", Some(t)) => Some(Keep::Both("windows-pc", crate::pcwindows::kept_text(t))),
                 ("windows-controller", Some(t)) => Some(Keep::Both("windows-controller", crate::pcwindows::kept_text(t))),
                 ("interface-pc", Some(t)) => Some(Keep::Both("interface-pc", ClientOptions::default().with_interface(ClientOptions::from_text(t)).to_text())),
@@ -1064,7 +1076,7 @@ pub mod transfer {
                 Keep::Shared(file, text) => store::write(file, text.as_bytes()),
                 Keep::Keys(b) => store::write(super::KEYS_FILE, b.to_text().as_bytes()).map(|_| {
                     super::BINDS_KEPT.with(|k| *k.borrow_mut() = Some(b.clone()));
-                    super::set_binds(b);
+                    super::set_own_binds(b);
                 }),
             };
             if let Err(e) = r {
@@ -1251,11 +1263,61 @@ thread_local! {
     /// The keys and buttons as keys.opt had them when this window last read
     /// or wrote it (`save_binds`).
     static BINDS_KEPT: std::cell::RefCell<Option<crate::binds::Binds>> = const { std::cell::RefCell::new(None) };
+    /// The one-handed layouts' keys and buttons (`onehand`), each read the
+    /// first time it is on, and as its own file had them: the player's own
+    /// above are never touched by them.
+    static ONE_HAND: std::cell::RefCell<Vec<OneHandBinds>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// `f` over the keys and buttons now: what was kept (`keys.opt`), as the
-/// Controls page changed them since.
+struct OneHandBinds {
+    layout: crate::onehand::Layout,
+    now: crate::binds::Binds,
+    kept: crate::binds::Binds,
+}
+
+/// `f` over layout `l`'s set: its file's, or the layout as it comes.
+fn with_one_hand<R>(l: crate::onehand::Layout, f: impl FnOnce(&mut OneHandBinds) -> R) -> R {
+    ONE_HAND.with(|c| {
+        let mut c = c.borrow_mut();
+        let at = c.iter().position(|o| o.layout == l).unwrap_or_else(|| {
+            let b = store::read(&l.file()).map_or_else(|| crate::onehand::preset(l), |b| crate::binds::Binds::from_text(&String::from_utf8_lossy(&b)));
+            c.push(OneHandBinds { layout: l, kept: b.clone(), now: b });
+            c.len() - 1
+        });
+        f(&mut c[at])
+    })
+}
+
+/// Cancel's half for the keys not worked now: every layout's as its file has
+/// it, and the player's own as they were kept.
+pub fn drop_one_hand_changes() {
+    if let Some(kept) = BINDS_KEPT.with(|k| k.borrow().clone()) {
+        BINDS.with(|b| *b.borrow_mut() = Some(kept));
+    }
+    ONE_HAND.with(|c| c.borrow_mut().iter_mut().for_each(|o| o.now = o.kept.clone()));
+}
+
+/// `f` over the keys and buttons now: a one-handed layout's while one is on
+/// (`onehand`), else the player's own (`with_own_binds`).
 pub fn with_binds<R>(f: impl FnOnce(&crate::binds::Binds) -> R) -> R {
+    match client().onehand.layout {
+        l if l.on() => with_one_hand(l, |o| f(&o.now)),
+        _ => with_own_binds(f),
+    }
+}
+
+/// `f` over the keys and buttons the player's hand works now: as `with_binds`,
+/// but with the options up those they were opened with (`onehand::hand`).
+pub fn with_hand_binds<R>(f: impl FnOnce(&crate::binds::Binds) -> R) -> R {
+    match crate::onehand::hand() {
+        l if l.on() => with_one_hand(l, |o| f(&o.now)),
+        _ => with_own_binds(f),
+    }
+}
+
+/// `f` over the player's own keys and buttons: what was kept (`keys.opt`), as
+/// the Controls page changed them since.
+fn with_own_binds<R>(f: impl FnOnce(&crate::binds::Binds) -> R) -> R {
     BINDS.with(|c| {
         let mut c = c.borrow_mut();
         let b = c.get_or_insert_with(|| {
@@ -1277,7 +1339,14 @@ pub fn with_binds<R>(f: impl FnOnce(&crate::binds::Binds) -> R) -> R {
 /// sound never puts back the keys it read at its start over the ones another
 /// window saved since.
 fn save_binds() -> Result<(), String> {
-    let now = binds();
+    ONE_HAND.with(|c| {
+        for o in c.borrow_mut().iter_mut().filter(|o| o.now != o.kept) {
+            store::write(&o.layout.file(), o.now.to_text().as_bytes())?;
+            o.kept = o.now.clone();
+        }
+        Ok::<(), String>(())
+    })?;
+    let now = own_binds();
     if BINDS_KEPT.with(|k| k.borrow().as_ref() == Some(&now)) {
         return Ok(());
     }
@@ -1291,9 +1360,26 @@ pub fn binds() -> crate::binds::Binds {
     with_binds(Clone::clone)
 }
 
-/// Changes them (the Controls page, as it moves them); kept only by Save
-/// Changes (`save`).
+/// The player's own, a one-handed layout on or not: what is saved to the
+/// account and shared.
+pub fn own_binds() -> crate::binds::Binds {
+    with_own_binds(Clone::clone)
+}
+
+/// Changes them (the Controls page, as it moves them): the one-handed
+/// layout's while one is on. Kept only by Save Changes (`save`).
 pub fn set_binds(b: crate::binds::Binds) {
+    match client().onehand.layout {
+        l if l.on() => {
+            #[cfg(target_arch = "wasm32")]
+            crate::web::mouse_sides(crate::binds::sides_bound(&b));
+            with_one_hand(l, |o| o.now = b);
+        }
+        _ => set_own_binds(b),
+    }
+}
+
+fn set_own_binds(b: crate::binds::Binds) {
     #[cfg(target_arch = "wasm32")]
     crate::web::mouse_sides(crate::binds::sides_bound(&b));
     BINDS.with(|c| *c.borrow_mut() = Some(b));
@@ -1515,13 +1601,15 @@ impl std::fmt::Debug for DeviceName {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ClientOptions {
     pub vision: crate::accessibility::Vision,
+    /// One-Handed Mode (Extended > Accessibility > One-Handed, `onehand`)
+    pub onehand: crate::onehand::Settings,
     /// The selected interface, independent of the last device that sent input.
     pub pc_mode: bool,
     /// Visible ten-slot shortcut rows in the PC layout, independent of spell memorization capacity.
     pub pc_action_rows: u8,
     /// The pointer for this window's PC layout, independent of HUD scaling.
     pub pc_cursor: crate::pc_cursor::Choice,
-    /// Routed chat tabs 1–3 displayed in independent PC windows.
+    /// Routed chat tabs 1–4 displayed in independent PC windows.
     pub chat_detached: [bool; crate::chat::TABS],
     /// Detached panes inherit the main chat size until individually resized.
     pub chat_pane_sizes: [Option<[u8; 2]>; crate::chat::TABS],
@@ -1557,6 +1645,38 @@ pub struct ClientOptions {
     /// client's A and D as they were. The keyboard's only: a controller's
     /// left stick is the game's.
     pub ad_turn: bool,
+    /// VR Headset (Extended > System, Windows'): the game drawn in a VR
+    /// headset from its next start (`vr::headset::open`; `EQOA_VR` 1 or 0
+    /// goes before it). Off by default.
+    pub vr_headset: bool,
+    /// Snap Turn: how far a push of the camera's stick or a turning key turns
+    /// at once in the headset, `SNAP_TURNS`' degrees (`vr::snap`); 0 Smooth,
+    /// as on the screen.
+    pub snap_turn: u8,
+    /// Turn Direction, on here As in the Game: in the headset the camera's
+    /// stick swings the orbits the way it does on a screen, a push to the right
+    /// the view to the left. Off, Right Is Right in every camera
+    /// (`mouse::right_is_right`).
+    pub vr_turn_game: bool,
+    /// Motion Controllers: the hand that points in the headset, or none
+    /// (`vr::hands`).
+    pub vr_hand: crate::vr::hands::Main,
+    /// Spell Ring: the pointing hand's grip held is a ring of a bar's five
+    /// slots (`vr::ring`); off, the quick menu's keys. On by default: only
+    /// motion controllers in the headset have it.
+    pub vr_ring: bool,
+    /// View Lock: the headset's picture held to the head, whose moves then
+    /// turn nothing (`vr::lock`). Off by default.
+    pub vr_lock: bool,
+    /// Voice Commands: the voice button held, a phrase of a fixed list does
+    /// what its key does in the headset (`vr::voice`). Off by default, and no
+    /// microphone opened.
+    pub vr_voice: bool,
+    /// Fill Window: the desktop window filled with the left eye's picture, its
+    /// edges past the window's, rather than all of it between black bars
+    /// (`vr::headset::Headset::show_world`). On by default; what the headset
+    /// shows is the same either way.
+    pub vr_fill: bool,
     /// First Person Body (Heirloom ticket 4021: "see your arms and
     /// weapons in first person"): in first person the player's own body
     /// drawn, its head left out, with what its hands hold
@@ -1866,6 +1986,10 @@ pub struct ClientOptions {
     /// pressed again (0x0022's swap-back byte, `gear::use_message`). Off by
     /// default.
     pub weapon_swap_back: bool,
+    /// Were Form Armor (petition 7319): a were form drawn wearing the armour,
+    /// robe and cape its character wears; off, as the game is remembered to
+    /// draw it (Live petition 5988, `racebody::drawn_bare`).
+    pub were_form_armor: bool,
     /// Auto Weapon Swap (jibrish, 2026-12-07: "automatically equip a weapon of
     /// the type required by the ability, if its on one of their ... equipment
     /// hot bars"): an ability used asks the server to take up the first weapon
@@ -1926,6 +2050,10 @@ pub struct ClientOptions {
     /// forward would go (`walker::move_stick_matched`). Off by default; the
     /// server's `qol::AUTO_CAST` turns it off with the automation.
     pub strafe_match: bool,
+    /// Stick Dead Zone (petition 7358, a stick that drifts): the percent of a
+    /// controller stick's travel ignored, one of `input::DEAD_ZONES`; 0 the
+    /// client's own (`input::STICK_DEAD_ZONE`).
+    pub stick_dead_zone: u8,
     /// Minimap Colors (Heirloom petition 3092, `minimapcolor`): each role's
     /// square colour, `numcolor::PALETTE`'s place from 1, 0 the name's
     /// colour; `minimapcolor::DEFAULTS` until chosen.
@@ -2005,6 +2133,11 @@ pub struct ClientOptions {
     /// icons always whole (`hudmenu::HudMenus::draw_stacked`). 100 by default,
     /// the frames as before.
     pub spell_bar_opacity: u8,
+    /// Slot Highlight (petition 7366, "Yellow is kinda hard to see
+    /// sometimes"): the colour of the outline round the chosen slot of the
+    /// Stacked Spell Bars and the Utility Bars, `numcolor::PALETTE`'s place
+    /// from 1, 0 the gold it always was (`hudmenu::SLOT_GOLD`).
+    pub slot_highlight: crate::numcolor::Choice,
     /// Spell Bar Layout (the server owner, 2026-11-18: "When players turn on
     /// 4 they need to be able to stack 4 spell bars, or 2 columns of 2, side
     /// by side"): with Ability Bars at 3 or 4, the stacked bars in one column
@@ -2019,8 +2152,9 @@ pub struct ClientOptions {
     pub utility_layout: crate::hudmenu::UtilityLayout,
     /// Chat Tabs (a player's ticket 1951): which of the chat box's tabs each
     /// kind of line goes to (`chat::Kind`, by its index): 0 the box's own,
-    /// Main; 1 to 3 a tab of its own, which exists while a kind goes to it and
-    /// whose lines Main no longer shows. Every kind Main's by default: no tabs.
+    /// Main; 1 to 4 a tab of its own, which exists while a kind goes to it and
+    /// whose lines Main no longer shows. Every kind Main's by default but LFG,
+    /// tab 4's (`chat::ROUTES`), which alone may be closed (`chat::LFG_CLOSED`).
     pub chat_tabs: [u8; crate::chat::KINDS],
     /// The tabs' names (`/tabname`), eight characters at most, NUL past the
     /// end; none, the tab is called after the first kind that goes to it.
@@ -2092,6 +2226,10 @@ pub struct ClientOptions {
     /// and its bottom (`map::mini::draw_scroll`); off, the window's frame it
     /// had before.
     pub minimap_scroll: bool,
+    /// Group Finder Button (the owner, 2026-12-28: "add a toggle to hide it";
+    /// on by default): the group finder's icon in the minimap's corner
+    /// (`groupfinder::draw_icon`). Off, Community > Group Finder still opens it.
+    pub finder_button: bool,
     /// Map Pointer (petition 1848; the owner: "add as a toggle"): what the
     /// player's dart on the minimap and the map turns with, Facing (the way
     /// the character faces, as it always was; the default) or Camera (the
@@ -2134,6 +2272,10 @@ pub struct ClientOptions {
     /// Art: Frontiers' (the disc the game runs off), or the 2002 disc's
     /// (`era`, F9)
     pub art: esf::Era,
+    /// Item Art: the disc armour, robes, helms and item icons are off
+    /// (`era::dress`), None (the default) as Art has everything; kept as
+    /// `item_art=frontiers` or `item_art=2002`
+    pub item_art: Option<esf::Era>,
     /// VSync, natively (F3 20261024-065802: tearing): on, a frame is shown
     /// only at the display's refresh (`wgpu::PresentMode::Fifo`), so none
     /// tears; off, at once (`Immediate` where the surface has it, else
@@ -2148,6 +2290,11 @@ pub struct ClientOptions {
     /// is told again at each login (`Play::tell_shouts`) and any shout it
     /// still sends is dropped (`chat::is_shout`). Each window its own.
     pub shouts: bool,
+    /// The guild's chat heard: the game's Restore Guild (true) and Ignore
+    /// Guild (false), the quick chat's and the start menu's (0x0B05100C, Live
+    /// petition 7671), kept as `shouts` is and told at each login
+    /// (`Play::tell_guild_chat`); what the guild says all the same is dropped.
+    pub guild_chat: bool,
     /// Update Notices, one setting for every window: on, the game tells the
     /// player in a notice at the top of the screen once a newer build is in
     /// place, Restart now or Later (`update::Offer`); off, it never does, and
@@ -2155,6 +2302,12 @@ pub struct ClientOptions {
     /// before the title, as ever). A page's Reload notice the same
     /// (`web/main.js`).
     pub update_notices: bool,
+    /// Language, one for every window: its code (`lang::LANGUAGES`), "en" the
+    /// game's own words. Taken as the client starts (`language::start`).
+    pub language: &'static str,
+    /// Auto Download, one for every window: a start in a language looks for
+    /// its file, or a newer one (`langpack::open`). Off, only a pick does.
+    pub language_auto: bool,
     /// Mipmaps: on, the textures' mip levels sampled as the GS samples them
     /// (`render::gs_lod_k`: the level by depth, blended), which is how the
     /// game is drawn; off, every texel off the base level, sharper and
@@ -2301,6 +2454,10 @@ pub struct ClientOptions {
     pub terrain_blending: bool,
     pub procedural_grass: bool,
     pub wet_surfaces: bool,
+    /// Advanced Weather (Extended > Graphics > Effects, 2026-12-26;
+    /// `tempest`): 0 off, the game's fog and drops; 1 on, the storm on the
+    /// ground and through the air; 2 Ultra, more of each.
+    pub advanced_weather: u8,
     /// Sun Shadows (Extended > Lighting, 2026-11-08): on, and with Dynamic
     /// Lighting on, the sun's light stopped by what stands between a surface
     /// and the sun, walls, roofs, trees, characters and hills casting
@@ -2437,6 +2594,12 @@ pub struct ClientOptions {
     pub touch_moves: [[i16; 2]; 3],
     /// Individual button and stick placements, written by the editor's Save.
     pub touch_positions: crate::touch::Positions,
+    /// The upright (taller than wide) window's own sizes, edge and places,
+    /// once they differ from the rows above, which are then the sideways
+    /// window's alone; none, both windows are laid out by those (as every
+    /// client.opt before 2026-12-30 has it: a place saved upright and drawn
+    /// sideways put the d-pad's arrows on one another and on the stick).
+    pub touch_tall: Option<TouchShape>,
     /// Button Layout: Bottom (Select and Start low between the sticks,
     /// `touch::Opts::low_start`; a GM's petition 2084), or Classic.
     pub touch_low_start: bool,
@@ -2544,39 +2707,72 @@ pub fn shadow_scale() -> f32 {
     client().shadow_distance as f32 / SHADOW_DISTANCE_GAME as f32
 }
 
-/// How the touch screen's pad is drawn now (`touch::layout`, `TouchPad::draw`):
-/// the Extended page's Touch Stick Size, Touch Button Size, Touch Opacity and
-/// Touch Edge.
-pub fn touch_options() -> crate::touch::Opts {
-    client().touch_opts()
+/// How the touch screen's pad is drawn now in a `size` window
+/// (`touch::layout`, `TouchPad::draw`): the Extended page's Touch Screen rows,
+/// the upright window's or the sideways one's (`touch::tall`).
+pub fn touch_options(size: (u32, u32)) -> crate::touch::Opts {
+    client().touch_opts(crate::touch::tall(size))
+}
+
+/// The touch pad's sizes, edge and places in one of the window's two shapes,
+/// upright or sideways (`ClientOptions::touch_shape`): the rows of the same
+/// names, in their units. The opacity and Button Layout are both shapes'.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TouchShape {
+    pub stick: u8,
+    pub buttons: u8,
+    pub edge: u8,
+    pub moves: [[i16; 2]; 3],
+    pub positions: crate::touch::Positions,
 }
 
 impl ClientOptions {
-    /// Its touch rows as the pad takes them (`touch::Opts`).
-    pub fn touch_opts(&self) -> crate::touch::Opts {
-        let share = |v: u8| v as f32 / 100.0;
-        let moves = self.touch_moves.map(|m| m.map(|v| v as f32 / 1000.0));
-        crate::touch::Opts { stick: share(self.touch_stick), buttons: share(self.touch_buttons), opacity: share(self.touch_opacity), edge: share(self.touch_edge), moves, positions: self.touch_positions, low_start: self.touch_low_start }
+    /// The touch pad as the upright window (`tall`) or the sideways one has it.
+    pub fn touch_shape(&self, tall: bool) -> TouchShape {
+        let wide = TouchShape { stick: self.touch_stick, buttons: self.touch_buttons, edge: self.touch_edge, moves: self.touch_moves, positions: self.touch_positions };
+        self.touch_tall.filter(|_| tall).unwrap_or(wide)
     }
 
-    /// The touch rows as `o` has them (Move Touch Pad's edit): the sizes to
-    /// their rows' steps and range, the moves to thousandths; the opacity and
-    /// the Button Layout as they were (an edit changes neither), and the edge
-    /// as `o`'s.
-    pub fn with_touch_opts(self, o: &crate::touch::Opts) -> ClientOptions {
+    /// One shape's changed, the other's left as it is drawn.
+    pub fn set_touch_shape(&mut self, tall: bool, to: TouchShape) {
+        let other = self.touch_shape(!tall);
+        let (wide, upright) = if tall { (other, to) } else { (to, other) };
+        (self.touch_stick, self.touch_buttons, self.touch_edge, self.touch_moves, self.touch_positions) = (wide.stick, wide.buttons, wide.edge, wide.moves, wide.positions);
+        self.touch_tall = (upright != wide).then_some(upright);
+    }
+
+    /// Its touch rows as the pad takes them (`touch::Opts`) in that shape.
+    pub fn touch_opts(&self, tall: bool) -> crate::touch::Opts {
+        let share = |v: u8| v as f32 / 100.0;
+        let t = self.touch_shape(tall);
+        let moves = t.moves.map(|m| m.map(|v| v as f32 / 1000.0));
+        crate::touch::Opts { stick: share(t.stick), buttons: share(t.buttons), opacity: share(self.touch_opacity), edge: share(t.edge), moves, positions: t.positions, low_start: self.touch_low_start }
+    }
+
+    /// That shape's touch rows as `o` has them (Move Touch Pad's edit): the
+    /// sizes to their rows' steps and range, the moves to thousandths; the
+    /// opacity and the Button Layout as they were (an edit changes neither),
+    /// and the edge as `o`'s.
+    pub fn with_touch_opts(mut self, tall: bool, o: &crate::touch::Opts) -> ClientOptions {
         let size = |v: f32| ((v * 100.0 / TOUCH_SIZE_STEP as f32).round() * TOUCH_SIZE_STEP as f32).clamp(TOUCH_SIZE_MIN as f32, TOUCH_SIZE_MAX as f32) as u8;
         let edge = (o.edge * 100.0).round().clamp(0.0, TOUCH_EDGE_MAX as f32) as u8;
         let moves = o.moves.map(|m| m.map(|v| if v.is_nan() { 0 } else { (v * 1000.0).round().clamp(-TOUCH_MOVE_MOST as f32, TOUCH_MOVE_MOST as f32) as i16 }));
-        ClientOptions { touch_stick: size(o.stick), touch_buttons: size(o.buttons), touch_edge: edge, touch_moves: moves, touch_positions: o.positions, ..self }
+        self.set_touch_shape(tall, TouchShape { stick: size(o.stick), buttons: size(o.buttons), edge, moves, positions: o.positions });
+        self
+    }
+
+    /// The shapes the editor changed (`touch::Edit`).
+    fn with_touch_edit(self, e: &crate::touch::Edit) -> ClientOptions {
+        [false, true].into_iter().zip(e).fold(self, |c, (tall, o)| o.as_ref().map_or(c, |o| c.with_touch_opts(tall, o)))
     }
 }
 
 /// Commit only the touch editor's changes to the existing settings. Keep
 /// the previous in-memory layout until storage accepts the new one.
-pub fn keep_touch_options(o: &crate::touch::Opts) -> bool {
-    match write_client(read_client().with_touch_opts(o)) {
+pub fn keep_touch_options(e: &crate::touch::Edit) -> bool {
+    match write_client(read_client().with_touch_edit(e)) {
         Ok(()) => {
-            set_client(kept_client().with_touch_opts(o));
+            set_client(kept_client().with_touch_edit(e));
             true
         }
         Err(e) => {
@@ -2631,6 +2827,7 @@ impl Default for ClientOptions {
     fn default() -> Self {
         ClientOptions {
             vision: Default::default(),
+            onehand: Default::default(),
             pc_mode: false,
             pc_action_rows: 4,
             pc_cursor: Default::default(),
@@ -2703,6 +2900,7 @@ impl Default for ClientOptions {
             bank_sort: crate::bank::Sort::Bank,
             compare_gear: CompareGear::Bags,
             weapon_swap_back: false,
+            were_form_armor: false,
             auto_weapon_swap: false,
             auto_loot: false,
             attack_abilities: false,
@@ -2714,6 +2912,7 @@ impl Default for ClientOptions {
             merc_raid: true,
             coach_talk: false,
             strafe_match: false,
+            stick_dead_zone: 0,
             minimap_colors: crate::minimapcolor::DEFAULTS,
             minimap_spells_mine: false,
             hud_scale: 100,
@@ -2734,9 +2933,10 @@ impl Default for ClientOptions {
             stacked_bars: false,
             second_item_bar: false,
             spell_bar_opacity: 100,
+            slot_highlight: 0,
             spell_bar_layout: crate::hudmenu::Layout::Stacked,
             utility_layout: crate::hudmenu::UtilityLayout::UpperLeft,
-            chat_tabs: [0; crate::chat::KINDS],
+            chat_tabs: crate::chat::ROUTES,
             chat_tab_names: [['\0'; crate::chat::TAB_NAME_MOST]; crate::chat::TABS],
             pets_pass: true,
             players_pass: false,
@@ -2750,6 +2950,7 @@ impl Default for ClientOptions {
             minimap_here: false,
             item_links_here: false,
             minimap_scroll: true,
+            finder_button: true,
             map_pointer: crate::map::Pointer::Facing,
             map_markers: true,
             map_towns: true,
@@ -2759,9 +2960,13 @@ impl Default for ClientOptions {
             quest_filter: crate::map::quests::Filter::All,
             quest_tracker: true,
             art: esf::Era::Frontiers,
+            item_art: None,
             vsync: true,
             shouts: true,
+            guild_chat: true,
             update_notices: true,
+            language: "en",
+            language_auto: true,
             text: render::ui::TextFilter::Sharp,
             mipmaps: true,
             flora: SHARE_FULL,
@@ -2791,12 +2996,21 @@ impl Default for ClientOptions {
             terrain_blending: false,
             procedural_grass: false,
             wet_surfaces: false,
+            advanced_weather: 0,
             sun_shadows: false,
             light_shadows: false,
             ray_tracing: false,
             traced_light: 0,
             dark_places: 0,
             traced_reflections: false,
+            vr_headset: false,
+            snap_turn: SNAP_TURN_DEFAULT,
+            vr_turn_game: false,
+            vr_hand: Default::default(),
+            vr_ring: true,
+            vr_lock: false,
+            vr_voice: false,
+            vr_fill: true,
             shadow_distance: SHADOW_DISTANCE_GAME,
             fov: FOV_GAME,
             max_brightness: MAX_BRIGHTNESS_MAX,
@@ -2812,6 +3026,7 @@ impl Default for ClientOptions {
             touch_edge: 0,
             touch_moves: [[0; 2]; 3],
             touch_positions: [None; 18],
+            touch_tall: None,
             touch_low_start: false,
             texture_packs: false,
             dump_textures: false,
@@ -2845,6 +3060,7 @@ impl ClientOptions {
     pub fn to_text(self) -> String {
         let mut s = format!("lod={}\nbrightness={}\ncamera_distance={}\n", if self.lod { "on" } else { "off" }, self.brightness, self.camera_distance);
         self.vision.save(&mut s);
+        self.onehand.save(&mut s);
         if self.pc_mode { s.push_str("ui_mode=pc\n"); }
         self.pc_cursor.write(&mut s);
         if self.pc_action_rows != 4 { s.push_str(&format!("pc_action_rows={}\n", self.pc_action_rows)); }
@@ -3077,6 +3293,9 @@ impl ClientOptions {
         if self.weapon_swap_back {
             s.push_str("weapon_swap_back=on\n");
         }
+        if self.were_form_armor {
+            s.push_str("were_form_armor=on\n");
+        }
         // Auto Weapon Swap only when on
         if self.auto_weapon_swap {
             s.push_str("auto_weapon_swap=on\n");
@@ -3130,6 +3349,9 @@ impl ClientOptions {
         if self.strafe_match {
             s.push_str("strafe_speed=forward\n");
         }
+        if self.stick_dead_zone != 0 {
+            s.push_str(&format!("stick_dead_zone={}\n", self.stick_dead_zone));
+        }
         if self.minimap_spells_mine {
             s.push_str("minimap_spells=mine\n");
         }
@@ -3166,6 +3388,9 @@ impl ClientOptions {
         if self.spell_bar_opacity != 100 {
             s.push_str(&format!("spell_bar_opacity={}\n", self.spell_bar_opacity));
         }
+        if let Some(p) = crate::numcolor::paint(self.slot_highlight) {
+            s.push_str(&format!("slot_highlight={}\n", p.key));
+        }
         // Spell Bar Layout only when not Stacked
         if self.spell_bar_layout != crate::hudmenu::Layout::Stacked {
             s.push_str(&format!("spell_bar_layout={}\n", self.spell_bar_layout.opt()));
@@ -3175,8 +3400,9 @@ impl ClientOptions {
             s.push_str(&format!("utility_bars={}\n", self.utility_layout.opt()));
         }
         for (k, &t) in self.chat_tabs.iter().enumerate() {
-            if t != 0 {
-                s.push_str(&format!("chat_tab.{}={t}\n", crate::chat::Kind::ALL[k].key()));
+            if t != crate::chat::ROUTES[k] {
+                let to = if t == crate::chat::LFG_CLOSED { "closed".to_string() } else { t.to_string() };
+                s.push_str(&format!("chat_tab.{}={to}\n", crate::chat::Kind::ALL[k].key()));
             }
         }
         for (n, name) in self.chat_tab_names.iter().enumerate() {
@@ -3214,6 +3440,7 @@ impl ClientOptions {
             (self.map, "map"),
             (self.minimap, "minimap"),
             (self.minimap_scroll, "minimap_scroll"),
+            (self.finder_button, "finder_button"),
             (self.map_markers, "map_markers"),
             (self.map_towns, "map_towns"),
             (self.town_map, "town_map"),
@@ -3243,14 +3470,27 @@ impl ClientOptions {
         if self.art == esf::Era::Y2002 {
             s.push_str("art=2002\n");
         }
+        if let Some(e) = self.item_art {
+            s.push_str(if e == esf::Era::Y2002 { "item_art=2002\n" } else { "item_art=frontiers\n" });
+        }
         if !self.vsync {
             s.push_str("vsync=off\n");
+        }
+        if !self.guild_chat {
+            s.push_str("guild_chat=off\n");
         }
         if !self.shouts {
             s.push_str("shouts=off\n");
         }
         if !self.update_notices {
             s.push_str("update_notices=off\n");
+        }
+        // Language only when not English
+        if self.language != "en" {
+            s.push_str(&format!("language={}\n", self.language));
+        }
+        if !self.language_auto {
+            s.push_str("language_auto=off\n");
         }
         if self.text == render::ui::TextFilter::Smooth {
             s.push_str("text=smooth\n");
@@ -3352,6 +3592,11 @@ impl ClientOptions {
         if self.wet_surfaces {
             s.push_str("wet_surfaces=on\n");
         }
+        match self.advanced_weather {
+            1 => s.push_str("advanced_weather=on\n"),
+            2 => s.push_str("advanced_weather=ultra\n"),
+            _ => {}
+        }
         if self.material_detail {
             s.push_str("material_detail=on\n");
         }
@@ -3379,6 +3624,36 @@ impl ClientOptions {
         // Dark Places only when not the default's (Painted Fill)
         if self.dark_places == 1 {
             s.push_str("dark_places=torches\n");
+        }
+        // VR Headset only when on, Snap Turn only when not the default
+        if self.vr_headset {
+            s.push_str("vr_headset=on\n");
+        }
+        match self.snap_turn {
+            SNAP_TURN_DEFAULT => {}
+            0 => s.push_str("snap_turn=smooth\n"),
+            d => s.push_str(&format!("snap_turn={d}\n")),
+        }
+        // Turn Direction only when As in the Game
+        if self.vr_turn_game {
+            s.push_str("vr_turn=game\n");
+        }
+        match self.vr_hand {
+            crate::vr::hands::Main::Right => {}
+            crate::vr::hands::Main::Left => s.push_str("vr_hand=left\n"),
+            crate::vr::hands::Main::Off => s.push_str("vr_hand=off\n"),
+        }
+        if !self.vr_ring {
+            s.push_str("vr_ring=off\n");
+        }
+        if self.vr_lock {
+            s.push_str("vr_lock=on\n");
+        }
+        if self.vr_voice {
+            s.push_str("vr_voice=on\n");
+        }
+        if !self.vr_fill {
+            s.push_str("vr_fill=off\n");
         }
         // Traced Reflections only when on
         if self.traced_reflections {
@@ -3440,6 +3715,17 @@ impl ClientOptions {
                 s.push_str(&format!("touch_pos.{}={x},{y}\n", control.name()));
             }
         }
+        // the upright window's own, only when it has one: the sizes, the edge
+        // and the moves in one line, then its places
+        if let Some(t) = self.touch_tall {
+            let m: Vec<String> = [t.stick, t.buttons, t.edge].iter().map(|v| v.to_string()).chain(t.moves.iter().flatten().map(|v| v.to_string())).collect();
+            s.push_str(&format!("touch_tall={}\n", m.join(",")));
+            for control in crate::touch::Control::all() {
+                if let Some([x, y]) = t.positions[control.index()] {
+                    s.push_str(&format!("touch_tall_pos.{}={x},{y}\n", control.name()));
+                }
+            }
+        }
         if self.touch_low_start {
             s.push_str("touch_layout=bottom\n");
         }
@@ -3471,12 +3757,15 @@ impl ClientOptions {
     pub fn from_text(s: &str) -> ClientOptions {
         let mut c = ClientOptions::default();
         let (mut old_size, mut stick, mut buttons) = (None, None, None);
+        // the upright window's own touch rows, set once every line is read
+        let (mut tall, mut tall_positions): (Option<TouchShape>, crate::touch::Positions) = (None, [None; 18]);
         let mut first_person_turn = None;
         let ranged = |v: &str, lo: u8, hi: u8| v.parse::<u8>().ok().filter(|t| (lo..=hi).contains(t));
         for line in s.lines() {
             let Some((k, v)) = line.split_once('=') else { continue };
             match (k.trim(), v.trim()) {
                 (key, value) if key.starts_with("vision.") => c.vision.load(&key[7..], value),
+                (key, value) if key.starts_with("onehand.") => c.onehand.load(&key[8..], value),
                 ("ui_mode", "pc") => c.pc_mode = true,
                 ("mouse_cursor", v) => c.pc_cursor.load_style(v),
                 ("cursor_size", v) => c.pc_cursor.load_size(v),
@@ -3530,6 +3819,23 @@ impl ClientOptions {
                 ("screen_shake", "off") => c.screen_shake = false,
                 ("ad_keys", "turn") => c.ad_turn = true,
                 ("ad_keys", "strafe") => c.ad_turn = false,
+                ("vr_headset", "on") => c.vr_headset = true,
+                ("vr_headset", "off") => c.vr_headset = false,
+                ("vr_turn", "game") => c.vr_turn_game = true,
+                ("vr_turn", "right") => c.vr_turn_game = false,
+                ("vr_hand", "left") => c.vr_hand = crate::vr::hands::Main::Left,
+                ("vr_hand", "off") => c.vr_hand = crate::vr::hands::Main::Off,
+                ("vr_ring", "off") => c.vr_ring = false,
+                ("vr_lock", "on") => c.vr_lock = true,
+                ("vr_voice", "on") => c.vr_voice = true,
+                ("vr_fill", "on") => c.vr_fill = true,
+                ("vr_fill", "off") => c.vr_fill = false,
+                ("snap_turn", "smooth") => c.snap_turn = 0,
+                ("snap_turn", v) => {
+                    if let Some(d) = v.parse::<u8>().ok().filter(|d| *d != 0 && SNAP_TURNS.contains(d)) {
+                        c.snap_turn = d;
+                    }
+                }
                 ("first_person_body", "on") => c.first_person_body = true,
                 ("combat_text", v) if crate::damage::Layout::from_key(v).is_some() => c.combat_text = crate::damage::Layout::from_key(v).unwrap_or_default(),
                 ("first_person_body", "off") => c.first_person_body = false,
@@ -3537,14 +3843,22 @@ impl ClientOptions {
                 ("capture_controller", "off") => c.capture = false,
                 ("art", "2002") => c.art = esf::Era::Y2002,
                 ("art", "frontiers") => c.art = esf::Era::Frontiers,
+                ("item_art", "2002") => c.item_art = Some(esf::Era::Y2002),
+                ("item_art", "frontiers") => c.item_art = Some(esf::Era::Frontiers),
+                ("item_art", "match") => c.item_art = None,
                 ("background_sound", "on") => c.background_sound = true,
                 ("background_sound", "off") => c.background_sound = false,
                 ("vsync", "on") => c.vsync = true,
                 ("vsync", "off") => c.vsync = false,
+                ("guild_chat", "on") => c.guild_chat = true,
+                ("guild_chat", "off") => c.guild_chat = false,
                 ("shouts", "on") => c.shouts = true,
                 ("shouts", "off") => c.shouts = false,
                 ("update_notices", "on") => c.update_notices = true,
                 ("update_notices", "off") => c.update_notices = false,
+                ("language", v) => c.language = lang::language(v).map_or("en", |l| l.code),
+                ("language_auto", "on") => c.language_auto = true,
+                ("language_auto", "off") => c.language_auto = false,
                 ("raid_list", "on") => c.raid_list = true,
                 ("raid_list", "off") => c.raid_list = false,
                 ("pet_effects", "on") => c.pet_effects = true,
@@ -3642,6 +3956,8 @@ impl ClientOptions {
                 ("music_repeat", "off") => c.music_repeat = crate::jukebox::REPEAT_OFF,
                 ("weapon_swap_back", "on") => c.weapon_swap_back = true,
                 ("weapon_swap_back", "off") => c.weapon_swap_back = false,
+                ("were_form_armor", "on") => c.were_form_armor = true,
+                ("were_form_armor", "off") => c.were_form_armor = false,
                 ("auto_weapon_swap", "on") => c.auto_weapon_swap = true,
                 ("auto_weapon_swap", "off") => c.auto_weapon_swap = false,
                 ("auto_loot", "on") => c.auto_loot = true,
@@ -3658,6 +3974,7 @@ impl ClientOptions {
                 ("merc_raid", v @ ("shown" | "hidden")) => c.merc_raid = v == "shown",
                 ("coach_talk", v) => c.coach_talk = v == "on",
                 ("strafe_speed", v) => c.strafe_match = v == "forward",
+                ("stick_dead_zone", v) => c.stick_dead_zone = v.parse().ok().filter(|p| crate::input::DEAD_ZONES.contains(p)).unwrap_or(0),
                 ("minimap_spells", v) => c.minimap_spells_mine = v == "mine",
                 (k, v) if k.starts_with("minimap_color.") => {
                     let row = crate::minimapcolor::KEYS.iter().position(|&r| r == &k["minimap_color.".len()..]);
@@ -3699,6 +4016,7 @@ impl ClientOptions {
                 ("stacked_bars", "off") => c.stacked_bars = false,
                 ("second_item_bar", "on") => c.second_item_bar = true,
                 ("second_item_bar", "off") => c.second_item_bar = false,
+                ("slot_highlight", v) => c.slot_highlight = crate::numcolor::from_key(v).unwrap_or(0),
                 ("spell_bar_opacity", v) => {
                     if let Some(o) = v.parse::<u8>().ok().filter(|o| *o <= 100 && o % 10 == 0) {
                         c.spell_bar_opacity = o;
@@ -3724,8 +4042,10 @@ impl ClientOptions {
                 ("auto_save_options", "off") => c.auto_save = false,
                 (k, v) if k.starts_with("chat_tab.") => {
                     let kind = crate::chat::Kind::ALL.iter().position(|x| Some(x.key()) == k.strip_prefix("chat_tab."));
-                    if let (Some(kind), Some(t)) = (kind, v.parse::<u8>().ok().filter(|t| (1..=crate::chat::TABS as u8).contains(t))) {
+                    if let (Some(kind), Some(t)) = (kind, v.parse::<u8>().ok().filter(|&t| t <= crate::chat::TABS as u8)) {
                         c.chat_tabs[kind] = t;
+                    } else if k == "chat_tab.lfg" && v == "closed" {
+                        c.chat_tabs[crate::chat::Kind::Lfg.index()] = crate::chat::LFG_CLOSED;
                     }
                 }
                 (k, v) if k.starts_with("chat_tab_name.") => {
@@ -3752,6 +4072,8 @@ impl ClientOptions {
                 ("item_links_here", "off") => c.item_links_here = false,
                 ("minimap_scroll", "on") => c.minimap_scroll = true,
                 ("minimap_scroll", "off") => c.minimap_scroll = false,
+                ("finder_button", "on") => c.finder_button = true,
+                ("finder_button", "off") => c.finder_button = false,
                 ("map_pointer", v) => {
                     if let Some(p) = crate::map::Pointer::from_key(v) {
                         c.map_pointer = p;
@@ -3854,6 +4176,9 @@ impl ClientOptions {
                 ("procedural_grass", "off") => c.procedural_grass = false,
                 ("wet_surfaces", "on") => c.wet_surfaces = true,
                 ("wet_surfaces", "off") => c.wet_surfaces = false,
+                ("advanced_weather", "on") => c.advanced_weather = 1,
+                ("advanced_weather", "ultra") => c.advanced_weather = 2,
+                ("advanced_weather", "off") => c.advanced_weather = 0,
                 ("material_detail", "on") => c.material_detail = true,
                 ("material_detail", "off") => c.material_detail = false,
                 ("hdr_lighting", "on") => c.hdr_lighting = true,
@@ -3957,13 +4282,29 @@ impl ClientOptions {
                         c.touch_moves = [[m[0], m[1]], [m[2], m[3]], [m[4], m[5]]];
                     }
                 }
-                (k, v) if k.starts_with("touch_pos.") => {
+                ("touch_tall", v) => {
+                    let n: Vec<i16> = v.split(',').map_while(|n| n.trim().parse().ok()).collect();
+                    let within = |v: i16, lo: u8, hi: u8| (lo as i16..=hi as i16).contains(&v);
+                    if let [stick, buttons, edge, m @ ..] = &n[..]
+                        && m.len() == 6
+                        && v.split(',').count() == 9
+                        && within(*stick, TOUCH_SIZE_MIN, TOUCH_SIZE_MAX)
+                        && within(*buttons, TOUCH_SIZE_MIN, TOUCH_SIZE_MAX)
+                        && within(*edge, 0, TOUCH_EDGE_MAX)
+                        && m.iter().all(|n| (-TOUCH_MOVE_MOST..=TOUCH_MOVE_MOST).contains(n))
+                    {
+                        tall = Some(TouchShape { stick: *stick as u8, buttons: *buttons as u8, edge: *edge as u8, moves: [[m[0], m[1]], [m[2], m[3]], [m[4], m[5]]], positions: [None; 18] });
+                    }
+                }
+                (k, v) if k.starts_with("touch_pos.") || k.starts_with("touch_tall_pos.") => {
                     let axis = |s: &str| s.trim().parse::<u16>().ok().filter(|n| *n <= crate::touch::POSITION_MAX);
-                    if let Some(control) = crate::touch::Control::all().find(|c| c.name() == &k["touch_pos.".len()..])
+                    let (row, name) = k.split_once('.').unwrap_or_default();
+                    if let Some(control) = crate::touch::Control::all().find(|c| c.name() == name)
                         && let Some((x, y)) = v.split_once(',')
                         && let (Some(x), Some(y)) = (axis(x), axis(y))
                     {
-                        c.touch_positions[control.index()] = Some([x, y]);
+                        let at = if row == "touch_pos" { &mut c.touch_positions } else { &mut tall_positions };
+                        at[control.index()] = Some([x, y]);
                     }
                 }
                 ("touch_layout", "bottom") => c.touch_low_start = true,
@@ -3999,6 +4340,9 @@ impl ClientOptions {
         c.first_person_turn = first_person_turn.unwrap_or(c.third_person_turn);
         c.touch_stick = stick.or(old_size).unwrap_or(c.touch_stick);
         c.touch_buttons = buttons.or(old_size).unwrap_or(c.touch_buttons);
+        if let Some(t) = tall {
+            c.set_touch_shape(true, TouchShape { positions: tall_positions, ..t });
+        }
         // Older profiles omitted dimensions for a detached pane. Snapshot
         // the inherited dimensions before a later resize of Main.
         for (detached, size) in c.chat_detached.iter().zip(&mut c.chat_pane_sizes) {
@@ -4011,9 +4355,10 @@ impl ClientOptions {
 impl ClientOptions {
     /// A later window's own file (`client-<n>.opt`): the Extended page's rows,
     /// the lines the windows share (Controller Focus, Capture Controller,
-    /// Sound in Background, Update Notices) left to client.opt.
+    /// Sound in Background, Update Notices, Language, Auto Download) left to
+    /// client.opt.
     fn rows_text(self) -> String {
-        ClientOptions { controller: [Focus::Auto; crate::multibox::PLACES], slow_unfocused: [true; crate::multibox::PLACES], capture: false, background_sound: true, update_notices: true, ..self }.to_text()
+        ClientOptions { controller: [Focus::Auto; crate::multibox::PLACES], slow_unfocused: [true; crate::multibox::PLACES], capture: false, background_sound: true, update_notices: true, language: "en", language_auto: true, ..self }.to_text()
     }
 }
 
@@ -4029,7 +4374,7 @@ fn read_client() -> ClientOptions {
     let shared = read_shared();
     let me = place();
     match settings_read("client").or_else(|| store::read(&own_file("client", me)).filter(|_| me > 0)) {
-        Some(b) => ClientOptions { controller: shared.controller, slow_unfocused: shared.slow_unfocused, capture: shared.capture, background_sound: shared.background_sound, update_notices: shared.update_notices, ..ClientOptions::from_text(&String::from_utf8_lossy(&b)) },
+        Some(b) => ClientOptions { controller: shared.controller, slow_unfocused: shared.slow_unfocused, capture: shared.capture, background_sound: shared.background_sound, update_notices: shared.update_notices, language: shared.language, language_auto: shared.language_auto, ..ClientOptions::from_text(&String::from_utf8_lossy(&b)) },
         None => shared,
     }
 }
@@ -4071,7 +4416,9 @@ impl ClientOptions {
 
     fn first_pc(self) -> Self {
         let mut routes = self.chat_tabs;
-        if routes == [0; crate::chat::KINDS] {
+        // LFG's tab is there from the start, and is no choice of tabs
+        let lfg = crate::chat::Kind::Lfg.index();
+        if (0..crate::chat::KINDS).all(|k| k == lfg || routes[k] == 0) {
             use crate::chat::Kind;
             for (kind, tab) in [(Kind::Tells, 1), (Kind::Combat, 2), (Kind::System, 3)] {
                 routes[kind.index()] = tab;
@@ -4115,7 +4462,13 @@ pub fn set_ui_mode(pc: bool) -> Result<(), String> {
         None if pc => current.first_pc(),
         None => ClientOptions::default(),
     };
-    let profile = ClientOptions { pc_mode: pc, ..profile };
+    let mut profile = ClientOptions { pc_mode: pc, ..profile };
+    // LFG closed or open is the player's, not one interface's
+    let lfg = crate::chat::Kind::Lfg.index();
+    let closed = |c: &ClientOptions| c.chat_tabs[lfg] == crate::chat::LFG_CLOSED;
+    if closed(&profile) != closed(&current) {
+        profile.chat_tabs[lfg] = if closed(&current) { crate::chat::LFG_CLOSED } else { crate::chat::LFG_TAB };
+    }
     write_client(read_client().with_interface(profile))?;
     CLIENT.with(|c| c.set(Some((cache_key(), current.with_interface(profile)))));
     #[cfg(target_arch = "wasm32")]
@@ -4137,6 +4490,24 @@ pub fn set_chat_detached(tab: usize, detached: bool) -> Result<(), String> {
     live.chat_detached[i] = detached;
     CLIENT.with(|c| c.set(Some((cache_key(), live))));
     Ok(())
+}
+
+/// Whether the LFG channel is open (`chat::LFG_CLOSED`).
+pub fn lfg_open() -> bool {
+    client().chat_tabs[crate::chat::Kind::Lfg.index()] != crate::chat::LFG_CLOSED
+}
+
+/// The LFG channel closed, or opened in its own tab, and kept at once (as a
+/// detached pane is). One already open stays in the tab it is in.
+pub fn set_lfg_open(open: bool) -> Result<(), String> {
+    use crate::chat::{Kind, LFG_CLOSED, LFG_TAB};
+    if open == lfg_open() { return Ok(()); }
+    let to = if open { LFG_TAB } else { LFG_CLOSED };
+    let (mut live, mut saved) = (kept_client(), read_client());
+    live.chat_tabs[Kind::Lfg.index()] = to;
+    saved.chat_tabs[Kind::Lfg.index()] = to;
+    CLIENT.with(|c| c.set(Some((cache_key(), live))));
+    write_client(saved)
 }
 
 pub(crate) fn hud_cache_key() -> (usize, bool) { (cache_key(), pc_mode()) }
@@ -4170,13 +4541,15 @@ fn write_client(mine: ClientOptions) -> Result<(), String> {
     shared.capture = mine.capture;
     shared.background_sound = mine.background_sound;
     shared.update_notices = mine.update_notices;
+    shared.language = mine.language;
+    shared.language_auto = mine.language_auto;
     if me == 0 {
         store::write(CLIENT_FILE, ClientOptions { controller: shared.controller, slow_unfocused: shared.slow_unfocused, ..mine }.to_text().as_bytes())?;
     } else {
         store::write(&own_file("client", me), mine.rows_text().as_bytes())?;
         store::write(CLIENT_FILE, shared.to_text().as_bytes())?;
     }
-    FILE_SHARED.with(|f| f.set(Some((shared.capture, shared.background_sound, shared.update_notices))));
+    FILE_SHARED.with(|f| f.set(Some((shared.capture, shared.background_sound, shared.update_notices, shared.language, shared.language_auto))));
     settings_write("client", mine.rows_text().as_bytes())
 }
 
@@ -4197,8 +4570,9 @@ thread_local! {
     /// Whether this window is not the one in front (`set_in_back`, natively).
     static IN_BACK: Cell<bool> = const { Cell::new(false) };
     /// What the windows share as `client.opt` last had it (`look_shared`):
-    /// Capture Controller, Sound in Background and Update Notices.
-    static FILE_SHARED: Cell<Option<(bool, bool, bool)>> = const { Cell::new(None) };
+    /// Capture Controller, Sound in Background, Update Notices, Language and
+    /// Auto Download.
+    static FILE_SHARED: Cell<Option<(bool, bool, bool, &'static str, bool)>> = const { Cell::new(None) };
 }
 
 /// The client's settings now: what this window kept (`read_client`), as the
@@ -4216,7 +4590,7 @@ fn kept_client() -> ClientOptions {
         _ => {
             let v = read_client();
             c.set(Some((me, v)));
-            FILE_SHARED.with(|f| f.set(Some((v.capture, v.background_sound, v.update_notices))));
+            FILE_SHARED.with(|f| f.set(Some((v.capture, v.background_sound, v.update_notices, v.language, v.language_auto))));
             v
         }
     })
@@ -4597,8 +4971,14 @@ pub fn screen_shake() -> bool {
 
 /// A/D Keys now: true when A and D turn (`ClientOptions::ad_turn`).
 pub fn ad_turn() -> bool {
-    client().ad_turn
+    let c = client();
+    // a one-handed layout's camera has no hand of its own (`onehand`)
+    c.ad_turn || c.onehand.layout.keyboard()
 }
+
+/// Snap Turn's choices in the row's order, in degrees; 0 Smooth.
+pub const SNAP_TURNS: [u8; 3] = [0, 30, 45];
+pub const SNAP_TURN_DEFAULT: u8 = 30;
 
 /// VSync now: the player's natively, always on in a page (the browser
 /// paces its frames).
@@ -5213,7 +5593,8 @@ pub fn toggle_dps_merc_rows() {
 }
 
 /// What the windows share as another window saved it (Capture Controller,
-/// Sound in Background, Update Notices): `client.opt`'s, each taken when it changed since
+/// Sound in Background, Update Notices, Language, Auto Download):
+/// `client.opt`'s, each taken when it changed since
 /// this window last looked (`multibox::seat`'s look, twice a second), so a
 /// change saved in one window reaches the others while they run; this
 /// window's own change, not saved yet, stands until then. The other settings
@@ -5221,7 +5602,7 @@ pub fn toggle_dps_merc_rows() {
 pub fn look_shared() {
     let Some(b) = store::read(CLIENT_FILE) else { return };
     let file = ClientOptions::from_text(&String::from_utf8_lossy(&b));
-    let kept = (file.capture, file.background_sound, file.update_notices);
+    let kept = (file.capture, file.background_sound, file.update_notices, file.language, file.language_auto);
     let _ = client();
     let Some(last) = FILE_SHARED.with(|f| f.replace(Some(kept))) else { return };
     let mut c = client();
@@ -5236,6 +5617,14 @@ pub fn look_shared() {
     if last.2 != kept.2 {
         c.update_notices = kept.2;
         crate::say(&format!("update: Update Notices {} (saved in another window)", if kept.2 { "on" } else { "off" }));
+    }
+    if last.3 != kept.3 {
+        c.language = kept.3;
+        crate::say(&format!("language: {} at the next start (saved in another window)", kept.3));
+    }
+    if last.4 != kept.4 {
+        c.language_auto = kept.4;
+        crate::say(&format!("language: Auto Download {} (saved in another window)", if kept.4 { "on" } else { "off" }));
     }
     if last != kept {
         set_client(c);
@@ -5256,7 +5645,7 @@ pub fn set_art(art: esf::Era) -> Result<(), String> {
     save_client()
 }
 
-/// Chat tab `n`'s name (1 to 3; `/tabname`), kept at once as F9's Art is (a
+/// Chat tab `n`'s name (1 to 4; `/tabname`), kept at once as F9's Art is (a
 /// typed command, no page's row that Save Changes keeps).
 pub fn set_chat_tab_name(n: usize, name: &str) -> Result<(), String> {
     let mut c = client();
@@ -5279,6 +5668,21 @@ pub fn shouts() -> bool {
 pub fn set_shouts(heard: bool) -> Result<(), String> {
     let mut c = client();
     c.shouts = heard;
+    set_client(c);
+    save_client()
+}
+
+/// Whether the guild's chat is heard: Restore Guild, or Ignore Guild kept
+/// (`ClientOptions::guild_chat`).
+pub fn guild_chat() -> bool {
+    client().guild_chat
+}
+
+/// Ignore Guild (false) or Restore Guild (true), kept at once, as
+/// `set_shouts` is.
+pub fn set_guild_chat(heard: bool) -> Result<(), String> {
+    let mut c = client();
+    c.guild_chat = heard;
     set_client(c);
     save_client()
 }
@@ -5416,9 +5820,29 @@ pub fn toggle_quest_helper() {
     crate::say(&format!("quest helper {}", if on { "shown" } else { "hidden" }));
 }
 
+/// View Lock (`vr::lock`) on or off, from its key or its button, kept.
+pub fn set_vr_lock(on: bool) {
+    let mut c = client();
+    c.vr_lock = on;
+    set_client(c);
+    let kept = save_client().map_or_else(|e| format!(", not kept: {e}"), |()| String::new());
+    crate::say(&format!("VR: View Lock {}{kept}", if on { "on" } else { "off" }));
+}
+
 /// Whether the game asks to restart into a newer build (Update Notices).
 pub fn update_notices() -> bool {
     client().update_notices
+}
+
+/// The language's code kept, the next start's (Language).
+pub fn language() -> &'static str {
+    client().language
+}
+
+/// Whether a start in a language downloads its file, or a newer one (Auto
+/// Download).
+pub fn language_auto() -> bool {
+    client().language_auto
 }
 
 /// Whether a long trip keeps the loading screen up a while (Loading
@@ -5761,6 +6185,7 @@ pub mod testing {
         super::store::STAMPS.with(|f| f.borrow_mut().clear());
         super::BINDS.with(|c| *c.borrow_mut() = None);
         super::BINDS_KEPT.with(|c| *c.borrow_mut() = None);
+        super::ONE_HAND.with(|c| c.borrow_mut().clear());
         crate::multibox::testing::set_place(None);
         super::PLATFORM_RATE.with(|p| p.set(super::FrameRate::Display));
         super::RECOMMENDED.with(|r| r.set(None));
@@ -6085,6 +6510,8 @@ mod tests {
             ClientOptions { entity_view: 450, ..Default::default() },
             ClientOptions { entity_view: ENTITY_VIEW_MAX, ..Default::default() },
             ClientOptions { art: esf::Era::Y2002, ..Default::default() },
+            ClientOptions { item_art: Some(esf::Era::Y2002), ..Default::default() },
+            ClientOptions { item_art: Some(esf::Era::Frontiers), ..Default::default() },
             ClientOptions { text: render::ui::TextFilter::Smooth, ..Default::default() },
             ClientOptions { output: Some(DeviceName::new("Speakers (Realtek(R) Audio)")), ..Default::default() },
             ClientOptions { output: Some(DeviceName::new("Kopfhörer (2- Arctis 7 Game) = Ü")), ..Default::default() },
@@ -6145,6 +6572,8 @@ mod tests {
         }
         assert_eq!(ClientOptions { shouts: false, ..Default::default() }.to_text(), "lod=on\nbrightness=5\ncamera_distance=11\nshouts=off\n", "Shouts only when ignored");
         assert!(!ClientOptions::from_text("shouts=off").shouts && ClientOptions::from_text("shouts=on").shouts);
+        assert_eq!(ClientOptions { guild_chat: false, ..Default::default() }.to_text(), "lod=on\nbrightness=5\ncamera_distance=11\nguild_chat=off\n", "the guild's only when ignored");
+        assert!(!ClientOptions::from_text("guild_chat=off").guild_chat && ClientOptions::from_text("guild_chat=on").guild_chat && ClientOptions::from_text("guild_chat=no").guild_chat);
         assert_eq!(ClientOptions { update_notices: false, ..Default::default() }.to_text(), "lod=on\nbrightness=5\ncamera_distance=11\nupdate_notices=off\n", "Update Notices only when off");
         assert!(!ClientOptions::from_text("update_notices=off").update_notices && ClientOptions::from_text("update_notices=on").update_notices);
         for bad in ["shouts=no\nupdate_notices=0", "shouts=ignored\nupdate_notices=never"] {
@@ -6335,6 +6764,21 @@ mod tests {
         assert!(ClientOptions::from_text("light_shadows=off") == d);
         for bad in ["light_shadows=1", "light_shadows=", "light_shadows=On", "shadows=on", "sun_shadows=on"] {
             assert!(!ClientOptions::from_text(bad).light_shadows, "{bad}: off, the default");
+        }
+    }
+
+    /// Advanced Weather: the same.
+    #[test]
+    fn advanced_weather_kept_only_when_on() {
+        let d = ClientOptions::default();
+        assert!(d.advanced_weather == 0 && !d.to_text().contains("advanced_weather"), "off by default, not written");
+        for (n, word) in [(1, "on"), (2, "ultra")] {
+            let on = ClientOptions { advanced_weather: n, ..Default::default() };
+            assert!(on.to_text().contains(&format!("advanced_weather={word}\n")));
+            assert_eq!(ClientOptions::from_text(&on.to_text()).advanced_weather, n);
+        }
+        for bad in ["advanced_weather=2", "advanced_weather=Ultra", "advanced_weather="] {
+            assert_eq!(ClientOptions::from_text(bad).advanced_weather, 0, "{bad}: off");
         }
     }
 
@@ -6586,13 +7030,13 @@ mod tests {
     fn touch_rows_kept_only_when_not_the_pad_as_it_was() {
         let d = ClientOptions::default();
         assert_eq!((d.touch_stick, d.touch_buttons, d.touch_opacity, d.touch_edge), (100, 100, 100, 0));
-        assert_eq!(d.touch_opts(), crate::touch::Opts::default(), "the pad as it was");
+        assert_eq!(d.touch_opts(false), crate::touch::Opts::default(), "the pad as it was");
         assert_eq!((TOUCH_SIZE_MIN, TOUCH_SIZE_MAX, TOUCH_OPACITY_MIN, TOUCH_OPACITY_MAX, TOUCH_EDGE_MAX), (50, 200, 10, 200, 10));
         assert!(!d.to_text().contains("touch"), "the defaults not written");
         let c = ClientOptions { touch_stick: 150, touch_buttons: 55, touch_opacity: 40, touch_edge: 6, ..Default::default() };
         assert_eq!(c.to_text(), "lod=on\nbrightness=5\ncamera_distance=11\ntouch_stick=150\ntouch_buttons=55\ntouch_opacity=40\ntouch_edge=6\n");
         assert!(ClientOptions::from_text(&c.to_text()) == c);
-        assert_eq!(c.touch_opts(), crate::touch::Opts { stick: 1.5, buttons: 0.55, opacity: 0.4, edge: 0.06, ..Default::default() });
+        assert_eq!(c.touch_opts(false), crate::touch::Opts { stick: 1.5, buttons: 0.55, opacity: 0.4, edge: 0.06, ..Default::default() });
         for (line, want) in [("touch_stick=200", (200, 100, 100, 0)), ("touch_buttons=50", (100, 50, 100, 0)), ("touch_opacity=10", (100, 100, 10, 0)), ("touch_edge=10", (100, 100, 100, 10))] {
             let c = ClientOptions::from_text(line);
             assert_eq!((c.touch_stick, c.touch_buttons, c.touch_opacity, c.touch_edge), want, "{line}");
@@ -6605,7 +7049,7 @@ mod tests {
         let old = ClientOptions::from_text("lod=on\ntouch_size=70\n");
         assert_eq!((old.touch_stick, old.touch_buttons), (70, 70));
         assert_eq!(old.to_text(), "lod=on\nbrightness=5\ncamera_distance=11\ntouch_stick=70\ntouch_buttons=70\n", "saved as the two");
-        assert_eq!(old.touch_opts(), crate::touch::Opts::sized(0.7), "drawn as Touch Pad Size 70 was");
+        assert_eq!(old.touch_opts(false), crate::touch::Opts::sized(0.7), "drawn as Touch Pad Size 70 was");
         assert_eq!(ClientOptions::from_text("touch_size=50").touch_buttons, 50);
         for (text, want) in [("touch_size=70\ntouch_stick=120", (120, 70)), ("touch_stick=120\ntouch_size=70", (120, 70)), ("touch_buttons=80\ntouch_size=60", (60, 80))] {
             let c = ClientOptions::from_text(text);
@@ -6629,36 +7073,68 @@ mod tests {
         let c = ClientOptions { touch_moves: [[120, -340], [0, 0], [-5, 2999]], touch_low_start: true, ..Default::default() };
         assert_eq!(c.to_text(), "lod=on\nbrightness=5\ncamera_distance=11\ntouch_moves=120,-340,0,0,-5,2999\ntouch_layout=bottom\n");
         assert!(ClientOptions::from_text(&c.to_text()) == c);
-        let o = c.touch_opts();
+        let o = c.touch_opts(false);
         assert_eq!((o.moves, o.low_start), ([[0.12, -0.34], [0.0, 0.0], [-0.005, 2.999]], true));
         let mut e = o;
         (e.stick, e.buttons, e.moves[1], e.opacity, e.low_start) = (1.234, 0.5, [0.0004, -9.0], 0.3, false);
-        let k = ClientOptions { touch_opacity: 70, ..c }.with_touch_opts(&e);
+        let k = ClientOptions { touch_opacity: 70, ..c }.with_touch_opts(false, &e);
         assert_eq!((k.touch_stick, k.touch_buttons, k.touch_moves[1], k.touch_opacity, k.touch_low_start), (125, 50, [0, -3000], 70, true));
         for bad in ["touch_moves=1,2,3,4,5", "touch_moves=1,2,3,4,5,3001", "touch_moves=1,2,3,4,5,-32768", "touch_moves=1,2,3,4,5,x", "touch_layout=low"] {
             let c = ClientOptions::from_text(bad);
             assert_eq!((c.touch_moves, c.touch_low_start), ([[0; 2]; 3], false), "{bad}");
         }
-        assert!(ClientOptions::from_text("touch_layout=bottom\ntouch_layout=classic").touch_opts() == crate::touch::Opts::default());
+        assert!(ClientOptions::from_text("touch_layout=bottom\ntouch_layout=classic").touch_opts(false) == crate::touch::Opts::default());
+    }
+
+    #[test]
+    fn upright_and_sideways_keep_touch_layouts_of_their_own() {
+        use crate::touch::{Control, Opts, reset_opts};
+        let up = Control::Button(crate::input::bit::UP).index();
+        // an older file's one layout is both windows', until one is changed
+        let old = ClientOptions::from_text("touch_stick=120\ntouch_opacity=70\ntouch_pos.up=400,6600\n");
+        assert_eq!((old.touch_tall, old.touch_opts(true)), (None, old.touch_opts(false)));
+        for tall in [false, true] {
+            let mut edit = Opts { stick: 0.8, buttons: 1.5, edge: 0.04, ..old.touch_opts(tall) };
+            edit.positions[up] = Some([900, 3000]);
+            edit.moves[0] = [0.1, -0.2];
+            let c = old.with_touch_opts(tall, &edit);
+            assert_eq!((c.touch_opts(tall), c.touch_opts(!tall)), (edit, old.touch_opts(!tall)), "tall {tall}: the other is left");
+            let text = c.to_text();
+            assert_eq!(text.matches("touch_tall=").count(), 1, "{text}");
+            assert!(ClientOptions::from_text(&text) == c, "tall {tall}: {text}");
+            // in any order of lines
+            let turned: Vec<&str> = text.lines().rev().collect();
+            assert!(ClientOptions::from_text(&turned.join("\n")) == c);
+            // one reset leaves the other, both reset leave nothing written
+            let r = c.with_touch_opts(tall, &reset_opts(edit));
+            assert_eq!((r.touch_opts(tall), r.touch_opts(!tall)), (Opts { opacity: 0.7, ..Opts::default() }, old.touch_opts(!tall)));
+            assert!(ClientOptions::from_text(&r.to_text()) == r, "a default beside a moved one is kept");
+            let r = r.with_touch_opts(!tall, &reset_opts(edit));
+            assert!(!r.to_text().contains("touch_pos") && !r.to_text().contains("touch_tall"));
+            assert_eq!(r.touch_tall, None);
+        }
+        for bad in ["touch_tall=100,100,0,0,0,0,0,0", "touch_tall=49,100,0,0,0,0,0,0,0", "touch_tall=100,201,0,0,0,0,0,0,0", "touch_tall=100,100,11,0,0,0,0,0,0", "touch_tall=100,100,0,0,0,0,0,0,3001", "touch_tall=100,100,0,0,0,x,0,0,0", "touch_tall_pos.up=1,2"] {
+            assert!(ClientOptions::from_text(bad) == ClientOptions::from_text(""), "{bad}");
+        }
     }
 
     #[test]
     fn individual_touch_positions_round_trip_on_top_of_an_older_layout() {
         use crate::touch::Control;
         let old = ClientOptions::from_text("touch_moves=100,50,-5,0,33,10\ntouch_layout=bottom\ntouch_opacity=70\n");
-        let mut edit = old.touch_opts();
+        let mut edit = old.touch_opts(false);
         for control in Control::all() {
             edit.positions[control.index()] = Some([control.index() as u16 * 100, 10_000]);
         }
-        let saved = old.with_touch_opts(&edit);
+        let saved = old.with_touch_opts(false, &edit);
         let text = saved.to_text();
         assert!(text.contains("touch_pos.left_stick=1600,10000\n"));
         assert!(text.contains("touch_pos.cross=1400,10000\n"));
         assert!(ClientOptions::from_text(&text) == saved);
-        assert_eq!(saved.touch_opts(), edit);
+        assert_eq!(saved.touch_opts(false), edit);
         let bad = "touch_pos.right_stick=10001,500\ntouch_pos.left_stick=-1,50\ntouch_pos.select=1,2,3\ntouch_pos.unknown=0,0\n";
         assert_eq!(ClientOptions::from_text(bad).touch_positions, [None; 18]);
-        let reset = saved.with_touch_opts(&crate::touch::reset_opts(edit));
+        let reset = saved.with_touch_opts(false, &crate::touch::reset_opts(edit));
         assert!(!reset.to_text().contains("touch_pos."));
         assert_eq!((reset.touch_moves, reset.touch_opacity, reset.touch_low_start), ([[0; 2]; 3], 70, true));
     }
@@ -6669,13 +7145,13 @@ mod tests {
         edit.positions[crate::touch::Control::Stick(0).index()] = Some([3200, 8800]);
         testing::reset(false);
         set_client(ClientOptions { brightness: 7, ..client() });
-        assert!(keep_touch_options(&edit));
+        assert!(keep_touch_options(&[Some(edit), None]));
         assert_eq!(client().brightness, 7);
         assert_eq!(read_client().brightness, ClientOptions::default().brightness);
-        assert_eq!(read_client().touch_opts(), edit);
+        assert_eq!(read_client().touch_opts(false), edit);
         testing::reset(true);
-        assert!(!keep_touch_options(&edit));
-        assert_eq!(touch_options(), crate::touch::Opts::default());
+        assert!(!keep_touch_options(&[Some(edit), None]));
+        assert_eq!(touch_options((844, 390)), crate::touch::Opts::default());
     }
 
     /// A share keeps every key at all of it and none at 0; between, about
@@ -6908,7 +7384,7 @@ mod tests {
         assert_eq!(client().camera_distance, 14);
         set_ui_mode(true).unwrap();
         CLIENT.with(|c| c.set(None));
-        assert_eq!((client().chat_rows, client().chat_width, client().chat_detached), (8, 85, [false, true, false]));
+        assert_eq!((client().chat_rows, client().chat_width, client().chat_detached), (8, 85, [false, true, false, false]));
         assert_eq!((chat_pane_size(0), chat_pane_size(1), chat_pane_size(2)), ((85, 8), (85, 8), (55, 4)));
         assert!(pc_mode());
         testing::reset(true);
@@ -7209,8 +7685,8 @@ mod tests {
     #[test]
     fn the_map_and_the_quest_helper_kept_only_when_off() {
         let d = ClientOptions::default();
-        assert!(d.map && d.minimap && d.minimap_scroll && d.map_markers && d.map_towns && d.quest_helper && d.quest_markers && d.quest_tracker, "on by default");
-        for key in ["map", "minimap", "minimap_scroll", "map_markers", "map_towns", "quest_helper", "quest_markers", "quest_tracker"] {
+        assert!(d.map && d.minimap && d.minimap_scroll && d.finder_button && d.map_markers && d.map_towns && d.quest_helper && d.quest_markers && d.quest_tracker, "on by default");
+        for key in ["map", "minimap", "minimap_scroll", "finder_button", "map_markers", "map_towns", "quest_helper", "quest_markers", "quest_tracker"] {
             let off = ClientOptions::from_text(&format!("{key}=off"));
             assert_ne!(off, d, "{key}=off read");
             assert_eq!(off.to_text(), format!("lod=on\nbrightness=5\ncamera_distance=11\n{key}=off\n"), "{key}: only when off");
@@ -7633,6 +8109,20 @@ mod tests {
         assert!(!ClientOptions::from_text("map_hd=maybe").map_hd, "the default");
     }
 
+    /// Slot Highlight (petition 7366): the gold and not written until a colour
+    /// is picked, then kept by its name; one not understood reads as the gold.
+    #[test]
+    fn slot_highlight_is_kept_by_its_colours_name() {
+        let d = ClientOptions::default();
+        assert_eq!(d.slot_highlight, 0, "the gold");
+        assert!(!d.to_text().contains("slot_highlight"));
+        let cyan = crate::numcolor::from_key("cyan").unwrap();
+        let t = ClientOptions { slot_highlight: cyan, ..Default::default() }.to_text();
+        assert!(t.contains("slot_highlight=cyan\n"), "{t}");
+        assert_eq!(ClientOptions::from_text(&t).slot_highlight, cyan, "round trip");
+        assert_eq!(ClientOptions::from_text("slot_highlight=plaid").slot_highlight, 0);
+    }
+
     /// Hold to Scroll (petition 4830): off by default, written only when on.
     #[test]
     fn hold_scroll_is_kept_only_when_on() {
@@ -7689,7 +8179,7 @@ mod tests {
     #[test]
     fn the_tickets_rows_of_2026_11_13_are_kept_only_when_changed() {
         let d = ClientOptions::default();
-        assert!(d.pets_pass && !d.shared_shortcuts && d.spell_bar_opacity == 100 && d.chat_tabs == [0; crate::chat::KINDS], "the defaults");
+        assert!(d.pets_pass && !d.shared_shortcuts && d.spell_bar_opacity == 100 && d.chat_tabs == crate::chat::ROUTES, "the defaults");
         let t = d.to_text();
         for k in ["pets_pass", "shared_shortcuts", "spell_bar_opacity", "chat_tab"] {
             assert!(!t.contains(k), "{k} not kept at its default: {t}");
@@ -7707,8 +8197,78 @@ mod tests {
         assert_eq!(old.chat_tabs[crate::chat::Kind::System.index()], 2);
         assert_eq!(old.chat_tabs[crate::chat::Kind::Raid.index()], 0, "Raid defaults to Main");
         // out of range: left at the default
-        let bad = ClientOptions::from_text("spell_bar_opacity=45\nchat_tab.loot=4\nchat_tab.nonsense=1\nchat_tab_name.4=x");
+        let bad = ClientOptions::from_text("spell_bar_opacity=45\nchat_tab.loot=5\nchat_tab.loot=closed\nchat_tab.nonsense=1\nchat_tab_name.5=x");
         assert_eq!(bad, d);
+    }
+
+    /// VR Headset off, Snap Turn at 30 and Fill Window on by default and not written; each
+    /// other choice written and read back, a value that is none left at the
+    /// default, and both the device's own: in no set, and kept as one is
+    /// loaded. The control: A/D Keys is in the set.
+    #[test]
+    fn vr_rows_are_kept_and_the_devices_own() {
+        let d = ClientOptions::default();
+        assert_eq!((d.vr_headset, d.snap_turn, d.vr_fill), (false, 30, true));
+        assert!(!d.to_text().contains("vr_") && !d.to_text().contains("snap"));
+        for (vr_headset, snap_turn, text) in [(true, 30, "vr_headset=on\n"), (false, 0, "snap_turn=smooth\n"), (true, 45, "vr_headset=on\nsnap_turn=45\n")] {
+            let c = ClientOptions { vr_headset, snap_turn, ad_turn: true, ..d };
+            assert!(c.to_text().contains(text), "{}", c.to_text());
+            assert_eq!(ClientOptions::from_text(&c.to_text()), c, "round trip");
+            let set = transfer::without_graphics(&ClientOptions { vr_hand: crate::vr::hands::Main::Left, vr_fill: false, ..c }.to_text());
+            assert!(!set.contains("vr_") && !set.contains("snap") && set.contains("ad_keys"), "{set}");
+        }
+        for (vr_hand, text) in [(crate::vr::hands::Main::Left, "vr_hand=left\n"), (crate::vr::hands::Main::Off, "vr_hand=off\n")] {
+            let c = ClientOptions { vr_hand, ..d };
+            assert!(c.to_text().contains(text));
+            assert_eq!(ClientOptions::from_text(&c.to_text()), c);
+        }
+        assert!(!d.vr_lock && !d.vr_voice, "both off until asked for");
+        for (c, text) in [(ClientOptions { vr_lock: true, ..d }, "vr_lock=on\n"), (ClientOptions { vr_voice: true, ..d }, "vr_voice=on\n")] {
+            assert!(c.to_text().contains(text));
+            assert_eq!(ClientOptions::from_text(&c.to_text()), c);
+            assert!(!transfer::without_graphics(&c.to_text()).contains("vr_"));
+        }
+        let c = ClientOptions { vr_ring: false, ..d };
+        assert!(d.vr_ring && c.to_text().contains("vr_ring=off\n") && !transfer::without_graphics(&c.to_text()).contains("vr_"));
+        assert_eq!(ClientOptions::from_text(&c.to_text()), c);
+        let c = ClientOptions { vr_turn_game: true, ..d };
+        assert!(!d.vr_turn_game && c.to_text().contains("vr_turn=game\n"));
+        assert_eq!(ClientOptions::from_text(&c.to_text()), c);
+        assert!(!transfer::without_graphics(&c.to_text()).contains("vr_"));
+        let c = ClientOptions { vr_fill: false, ..d };
+        assert!(c.to_text().contains("vr_fill=off\n"));
+        assert_eq!(ClientOptions::from_text(&c.to_text()), c);
+        for bad in ["vr_turn=", "vr_turn=left", "vr_fill=", "vr_fill=0", "vr_lock=yes", "vr_ring=no", "vr_voice=1", "vr_hand=", "vr_hand=both", "vr_headset=yes", "vr_headset=1", "snap_turn=0", "snap_turn=60", "snap_turn=300", "snap_turn="] {
+            assert_eq!(ClientOptions::from_text(bad), d, "{bad}");
+        }
+    }
+
+    /// LFG's tab: the fourth by default and not written, Main and closed kept
+    /// and read back, only LFG closes; closed and opened at once.
+    #[test]
+    fn lfg_closed_is_kept() {
+        use crate::chat::{Kind, LFG_CLOSED, LFG_TAB};
+        let k = Kind::Lfg.index();
+        assert_eq!(ClientOptions::from_text("").chat_tabs[k], LFG_TAB, "an older file has LFG open");
+        for (to, line) in [(LFG_CLOSED, "chat_tab.lfg=closed\n"), (0, "chat_tab.lfg=0\n"), (2, "chat_tab.lfg=2\n")] {
+            let mut c = ClientOptions::default();
+            c.chat_tabs[k] = to;
+            assert!(c.to_text().contains(line), "{line}");
+            assert_eq!(ClientOptions::from_text(&c.to_text()), c);
+        }
+        testing::reset(false);
+        set_lfg_open(false).unwrap();
+        assert!(!lfg_open() && client().chat_tabs[k] == LFG_CLOSED);
+        // kept through a switch of interface, each way, and opened in both
+        for pc in [true, false, true] {
+            set_ui_mode(pc).unwrap();
+            assert!(!lfg_open(), "closed still, pc {pc}");
+        }
+        set_lfg_open(true).unwrap();
+        set_ui_mode(false).unwrap();
+        assert!(lfg_open(), "open in the other too");
+        assert!(lfg_open() && client().chat_tabs[k] == LFG_TAB);
+        testing::reset(false);
     }
 
     /// Weapon Swap Back (work board 1581): off by default, written only when
@@ -7738,6 +8298,20 @@ mod tests {
         assert_eq!(ClientOptions::from_text(&t), c, "round trip");
         assert!(!ClientOptions::from_text("weapon_swap_back=off").weapon_swap_back);
         assert!(!ClientOptions::from_text("weapon_swap_back=maybe").weapon_swap_back, "the default");
+    }
+
+    /// Were Form Armor (petition 7319): off by default, written only when on,
+    /// read back.
+    #[test]
+    fn were_form_armor_is_kept_only_when_on() {
+        let d = ClientOptions::default();
+        assert!(!d.were_form_armor, "off by default");
+        assert!(!d.to_text().contains("were_form_armor"));
+        let c = ClientOptions { were_form_armor: true, ..Default::default() };
+        let t = c.to_text();
+        assert!(t.contains("were_form_armor=on\n"), "{t}");
+        assert_eq!(ClientOptions::from_text(&t), c, "round trip");
+        assert!(!ClientOptions::from_text("were_form_armor=off").were_form_armor);
     }
 
     /// Auto Weapon Swap: off by default, written only when on, read back, an
@@ -7926,9 +8500,14 @@ mod tests {
         let back = ClientOptions::from_text(&t);
         assert!(back.own_plate && back.coach_talk && back.strafe_match && back.minimap_spells_mine);
         assert_eq!(back.minimap_colors, c.minimap_colors);
-        let odd = ClientOptions::from_text("minimap_color.smiths=mauve\nminimap_color.elbows=red\nstrafe_speed=warp");
+        let odd = ClientOptions::from_text("minimap_color.smiths=mauve\nminimap_color.elbows=red\nstrafe_speed=warp\nstick_dead_zone=33");
         assert_eq!(odd.minimap_colors, crate::minimapcolor::DEFAULTS);
-        assert!(!odd.strafe_match);
+        assert!(!odd.strafe_match && odd.stick_dead_zone == 0);
+        let mut c = d.clone();
+        assert!(!d.to_text().contains("stick_dead_zone"));
+        c.stick_dead_zone = 45;
+        assert!(c.to_text().contains("stick_dead_zone=45\n"));
+        assert_eq!(ClientOptions::from_text(&c.to_text()).stick_dead_zone, 45);
     }
 
     /// Mercenary Names: Show by default and not written; Hide Others and
@@ -8128,6 +8707,66 @@ mod tests {
         set_place(Some(0));
         CLIENT.with(|c| c.set(None));
         assert!(update_notices(), "window 1 reads it back on");
+        testing::reset(false);
+    }
+
+    /// Language is every window's and this device's: in client.opt only when
+    /// not English, never in a later window's own file, in the settings a
+    /// server or a code carries (`transfer`) only as that device's own; a code
+    /// this client does not know is English.
+    #[test]
+    fn the_language_is_the_devices_and_every_windows() {
+        use crate::multibox::testing::set_place;
+        testing::reset(false);
+        assert_eq!(language(), "en");
+        assert!(!ClientOptions::default().to_text().contains("language"), "English writes nothing: the file as it was");
+        let de = ClientOptions { language: "de", ..Default::default() };
+        assert_eq!(ClientOptions::from_text(&de.to_text()), de);
+        assert_eq!(ClientOptions::from_text("language=pt-br").language, "pt-BR");
+        assert_eq!(ClientOptions::from_text("language=tlh").language, "en");
+        let off = ClientOptions { language_auto: false, ..de };
+        assert_eq!(ClientOptions::from_text(&off.to_text()), off);
+        assert!(!de.to_text().contains("language_auto") && !off.rows_text().contains("language"), "on writes nothing");
+        look_shared();
+        testing::put(CLIENT_FILE, de.to_text().as_bytes());
+        assert_eq!(language(), "en", "the control: before the next look");
+        look_shared();
+        assert_eq!((language(), language_auto()), ("de", true), "chosen in another window");
+        testing::put(CLIENT_FILE, off.to_text().as_bytes());
+        look_shared();
+        assert_eq!((language(), language_auto()), ("de", false), "and Auto Download");
+        assert!(!de.rows_text().contains("language"));
+        set_place(Some(1));
+        assert_eq!((language(), language_auto()), ("de", false), "window 2 reads the shared lines");
+        set_client(ClientOptions { language: "fr", ..client() });
+        assert!(save(&GameOptions::default()));
+        assert!(String::from_utf8(testing::kept(CLIENT_FILE).unwrap()).unwrap().contains("language=fr\nlanguage_auto=off\n"));
+        assert!(!String::from_utf8(testing::kept("client-2.opt").unwrap()).unwrap().contains("language"));
+        set_place(Some(0));
+        testing::reset(false);
+    }
+
+    /// Ignore Guild is kept as Ignore Shouts is (below), beside it.
+    #[test]
+    fn ignore_guild_is_kept_at_once_for_its_window() {
+        use crate::multibox::testing::set_place;
+        testing::reset(false);
+        set_place(Some(0));
+        assert!(guild_chat(), "heard until ignored");
+        set_guild_chat(false).unwrap();
+        CLIENT.with(|c| c.set(None));
+        assert!(!guild_chat() && shouts(), "read back at the next start, the shouts still heard");
+        set_shouts(false).unwrap();
+        assert_eq!(String::from_utf8(testing::kept(CLIENT_FILE).unwrap()).unwrap(), "lod=on\nbrightness=5\ncamera_distance=11\nguild_chat=off\nshouts=off\n");
+        // window 2 hears it: its own file
+        set_place(Some(1));
+        set_guild_chat(true).unwrap();
+        assert!(!String::from_utf8(testing::kept("client-2.opt").unwrap()).unwrap().contains("guild_chat"));
+        set_place(Some(0));
+        CLIENT.with(|c| c.set(None));
+        assert!(!guild_chat(), "the control: window 1's stays as it chose");
+        set_guild_chat(true).unwrap();
+        assert!(guild_chat() && !shouts());
         testing::reset(false);
     }
 
@@ -8866,13 +9505,13 @@ mod tests {
         let g = ClientOptions {
             lod: !d.lod, brightness: 2, max_brightness: 80, saturation: 120, frame_rate: Some(FrameRate::Thirty), show_fps: true, vsync: !d.vsync,
             texture_filtering: 4, edge_smoothing: true, fov: FOV_GAME + 10,
-            fog: crate::fog::GAME + 2, world_distance: 200, mipmaps: false, flora: 50, environment: 50, ps2_fog: false, art: esf::Era::Y2002, improved_water: true, character_reflections: true, improved_sky: true, weather: 50,
+            fog: crate::fog::GAME + 2, world_distance: 200, mipmaps: false, flora: 50, environment: 50, ps2_fog: false, art: esf::Era::Y2002, item_art: Some(esf::Era::Frontiers), improved_water: true, character_reflections: true, improved_sky: true, weather: 50,
             foliage_density: 2, foliage_reacts: true, foliage_distance: 200,
             dynamic_lighting: true, personal_light: false, sun_shadows: true, light_shadows: true, shadow_distance: SHADOW_DISTANCE_MAX, ambient_occlusion: true, hdr_lighting: true, material_detail: true, glow: render::finish::GlowLook::Full,
-            terrain_blending: true, procedural_grass: true, wet_surfaces: true,
+            terrain_blending: true, procedural_grass: true, wet_surfaces: true, advanced_weather: 2,
             spell_effects: SPELL_FX_DEFAULT - 8, ps2_particles: false,
             ray_tracing: true, traced_light: 2, dark_places: 1, traced_reflections: true,
-            entity_slots: ENTITY_SLOTS_DEFAULT + 8, entity_view: ENTITY_VIEW_DEFAULT + 50, shadows: false, feet_on_slopes: !d.feet_on_slopes, footprints: true,
+            entity_slots: ENTITY_SLOTS_DEFAULT + 8, entity_view: ENTITY_VIEW_DEFAULT + 50, shadows: false, feet_on_slopes: !d.feet_on_slopes, footprints: true, were_form_armor: true,
             texture_packs: true, pack_memory: 512, pack_precache: !d.pack_precache, pack_compress: 2, dump_textures: true,
             ..d
         };
@@ -8952,6 +9591,7 @@ mod tests {
         (c.brightness, c.fov) = (2, FOV_GAME + 20);
         c.controller[0] = Focus::Off;
         c.output = Some(DeviceName::new("B's TV"));
+        (c.vr_ring, c.vr_turn_game) = (false, true);
         set_client(c);
         assert!(save(&b_game));
         testing::put("hud-profiles.opt", b"profile raid\nchat l 2 t 2\nprofile Mine\nchat l 3 t 3\n");
@@ -8981,6 +9621,7 @@ mod tests {
         assert_eq!((c.brightness, c.fov, c.dynamic_lighting, c.shadow_distance), (2, FOV_GAME + 20, false, SHADOW_DISTANCE_GAME), "this device's graphics");
         assert_eq!((c.capture, c.controller[0]), (false, Focus::Off), "this window's lines");
         assert_eq!(c.output, Some(DeviceName::new("B's TV")), "this computer's Output Device");
+        assert_eq!((c.vr_ring, c.vr_turn_game), (false, true), "its headset's rows");
         assert_eq!(saved_login().0, "jib", "the login");
         assert_eq!(home_shard().as_deref(), Some("Castle"), "the home shard");
         assert_eq!(testing::kept("waypoints.opt"), None, "never the waypoints");

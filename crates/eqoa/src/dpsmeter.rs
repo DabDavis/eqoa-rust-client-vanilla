@@ -617,7 +617,7 @@ impl Meter {
                     rank: i + 1,
                     name: match &t.merc_of {
                         Some(o) if !o.is_empty() => format!("{} ({o}'s merc)", t.name),
-                        Some(_) => format!("{} (merc)", t.name),
+                        Some(_) => lang::fill("{} (merc)", &[&t.name]),
                         None => t.name,
                     },
                     class: t.class,
@@ -908,7 +908,7 @@ pub fn pieces(s: &Shown, p: &Panel, width: impl Fn(&str) -> f32) -> (Vec<Bar>, V
     let ty = |row_top: i32| row_top as f32 + ((ROW_H as f32 - TEXT_H) / 2.0).floor();
     // the title
     let head = p.rect[1];
-    let title = if s.secs > 0 || s.title != "DPS Meter" { format!("{} {}", s.title, clock(s.secs)) } else { s.title.clone() };
+    let title = if s.secs > 0 || s.title != "DPS Meter" { format!("{} {}", lang::text(&s.title), clock(s.secs)) } else { s.title.clone() };
     texts.push(Text { s: title, x: x0, right: false, y: ty(head) + 1.0, color: WHITE });
     texts.push(Text { s: "Reset".into(), x: x1, right: true, y: ty(head) + 1.0, color: DIM });
     if !s.rows.is_empty() {

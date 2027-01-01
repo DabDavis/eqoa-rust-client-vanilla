@@ -22,7 +22,7 @@
 //! (`Vertical`).
 
 use bytemuck::{Pod, Zeroable};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use crate::BufferInit;
@@ -110,6 +110,77 @@ pub enum TextFilter {
     /// GS magnifies a font's texture (`VIRFont`'s material filters its
     /// magnification): smooth, as text looks on a TV or upscaled.
     Smooth,
+}
+
+thread_local! {
+    static COVERING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// `draw`, with the 2D layers it draws (`Ui`, the labels, the map) made for a
+/// target of their own, cleared to nothing: colours multiplied by their alpha,
+/// and in the alpha how much of what is behind they hide (`cover_state`), to be
+/// laid over a picture after. Off, they draw straight over the frame.
+pub fn covering<R>(draw: impl FnOnce() -> R) -> R {
+    let before = COVERING.replace(true);
+    let r = draw();
+    COVERING.set(before);
+    r
+}
+
+pub(crate) fn is_covering() -> bool {
+    COVERING.get()
+}
+
+/// How `ui.wgsl` takes a quad's texel, by filter, in the order of
+/// `Ui::covers`: `pipelines`, `sharp`, `smooth`, `art_sharp`.
+const TEXELS: [&str; 4] = ["textureSample(tex, samp, own(i))", "textureSample(tex, samp, sharp(i))", "textureSample(tex, samp, i.uv)", "mix_clear(art_sharp(i))"];
+
+/// `ui.wgsl` with the fragments of `covering` whose alpha is not the texel's:
+/// `cover<filter>_<mode>` for modes 0, 2 and 4 (`cover_state`).
+fn cover_wgsl() -> String {
+    let mut s = String::from(include_str!("ui.wgsl"));
+    for (k, texel) in TEXELS.iter().enumerate() {
+        let entry = |mode: usize, body: &str| format!("@fragment fn cover{k}_{mode}(i: VsOut) -> @location(0) vec4<f32> {{ let c = {texel} * i.color; {body} }}\n");
+        s += &entry(0, "if (c.a < 0.5) { discard; } return vec4<f32>(c.rgb, 1.0);");
+        s += &entry(2, "let s = clamp(c.rgb, vec3<f32>(0.0), vec3<f32>(1.0)) * clamp(c.a, 0.0, 1.0); return vec4<f32>(s, dot(s, vec3<f32>(1.0 / 3.0)));");
+        s += &entry(4, "return vec4<f32>(0.0, 0.0, 0.0, 1.0 - c.a);");
+    }
+    s
+}
+
+/// A quad's pipeline through `module`'s fragment `entry`.
+fn quad_pipeline(device: &wgpu::Device, layout: &wgpu::PipelineLayout, module: &wgpu::ShaderModule, label: &str, entry: &str, depth: wgpu::TextureFormat, target: wgpu::ColorTargetState) -> wgpu::RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(label),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module,
+            entry_point: Some("vs_main"),
+            compilation_options: Default::default(),
+            buffers: &[Some(wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<Vertex>() as u64,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x4, 3 => Float32x4],
+            })],
+        },
+        primitive: Default::default(),
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: depth,
+            depth_write_enabled: Some(false),
+            depth_compare: Some(wgpu::CompareFunction::Always),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState {
+            module,
+            entry_point: Some(entry),
+            compilation_options: Default::default(),
+            targets: &[Some(target)],
+        }),
+        multiview_mask: None,
+        cache: crate::pipecache::of(device).as_ref(),
+    })
 }
 
 /// A font's glyphs packed into rows of a `width`-wide RGBA8 atlas, each
@@ -222,7 +293,8 @@ impl TextFilter {
     }
 }
 
-/// A font's quad (an upright rectangle, its uvs running with its corners)
+/// A font's quad (an upright rectangle, its uvs running with its corners; or
+/// one leaning, as an eye sees it)
 /// drawn one texel wider all round, onto the clear ring round its glyph
 /// (`pack`): a mix at the glyph's edge (`TextFilter`) reaches half a pixel or
 /// more past it, and drawn only to its edge an edge column lost that light.
@@ -232,6 +304,17 @@ fn ringed(q: &Quad, w: u32, h: u32) -> Quad {
     let (dx, dy) = (q.pos[1][0] - q.pos[0][0], q.pos[3][1] - q.pos[0][1]);
     let (du, dv) = (q.uv[1][0] - q.uv[0][0], q.uv[3][1] - q.uv[0][1]);
     if dx == 0.0 || dy == 0.0 || du == 0.0 || dv == 0.0 {
+        return r;
+    }
+    if q.pos[0][1] != q.pos[1][1] || q.pos[0][0] != q.pos[3][0] {
+        // a texel along its top and down its side
+        let (tw, th) = ((du * w as f32).abs(), (dv * h as f32).abs());
+        let along = [dx / tw, (q.pos[1][1] - q.pos[0][1]) / tw];
+        let down = [(q.pos[3][0] - q.pos[0][0]) / th, dy / th];
+        for (i, (a, b)) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].into_iter().enumerate() {
+            r.pos[i] = [q.pos[i][0] + a * along[0] + b * down[0], q.pos[i][1] + a * along[1] + b * down[1]];
+            r.uv[i] = [q.uv[i][0] + a * du.signum() / w as f32, q.uv[i][1] + b * dv.signum() / h as f32];
+        }
         return r;
     }
     // a texel across and down in frame pixels, and which way the uvs run
@@ -614,9 +697,16 @@ impl Picture {
     /// `width` x `height` RGBA8.
     pub fn rgba(device: &wgpu::Device, queue: &wgpu::Queue, width: u32, height: u32, rgba: &[u8]) -> Arc<Picture> {
         let size = wgpu::Extent3d { width, height, depth_or_array_layers: 1 };
+        let p = Picture::clear(device, width, height);
+        queue.write_texture(p.view.texture().as_image_copy(), rgba, wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(width * 4), rows_per_image: Some(height) }, size);
+        p
+    }
+
+    /// `width` x `height` clear texels, to be written over.
+    fn clear(device: &wgpu::Device, width: u32, height: u32) -> Arc<Picture> {
         let tex = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("ui"),
-            size,
+            size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -624,8 +714,14 @@ impl Picture {
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
-        queue.write_texture(tex.as_image_copy(), rgba, wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(width * 4), rows_per_image: Some(height) }, size);
         Arc::new(Picture { view: tex.create_view(&Default::default()), device: device.clone() })
+    }
+
+    /// Part of an RGBA8 picture written over.
+    fn write(&self, queue: &wgpu::Queue, at: [u32; 2], size: [u32; 2], rgba: &[u8]) {
+        let to = wgpu::TexelCopyTextureInfo { origin: wgpu::Origin3d { x: at[0], y: at[1], z: 0 }, ..self.view.texture().as_image_copy() };
+        let layout = wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(size[0] * 4), rows_per_image: Some(size[1]) };
+        queue.write_texture(to, rgba, layout, wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 });
     }
 
     /// A texture pack's in the form it is kept in: its blocks as they are,
@@ -660,21 +756,189 @@ pub struct Font {
     pub tex: usize,
     pub height: u32,
     glyphs: HashMap<u16, (u32, [f32; 4])>,
+    /// The letters added as they were met (`Ui::add_letters`), once the
+    /// client has asked for them (`ask_letters`). None: the font as packed.
+    later: Option<Later>,
+}
+
+/// The most letters a font asks for at once (`Font::wanted`): the rest of what
+/// is drawn asks again next frame.
+const WANTED_MOST: usize = 256;
+/// A page of letters' width and height, and the most pages a font has: a
+/// megabyte each, some 600 Han characters, made as they are needed. All full,
+/// the oldest is used again. (A Chinese interface draws 1,400 of its own.)
+pub(crate) const PAGE: u32 = 512;
+pub(crate) const PAGES: usize = 8;
+
+/// What a font has beside its own atlas, which is never touched: letters on
+/// pages of their own.
+#[derive(Default)]
+pub(crate) struct Later {
+    /// each letter's page, width and texture rectangle
+    glyphs: HashMap<u16, (usize, u32, [f32; 4])>,
+    /// the pages (textures of the layer), the one being filled last
+    pages: Vec<Page>,
+    /// the font's own glyphs that a letter is to stand in for
+    instead: HashSet<u16>,
+    /// letters no font on the device has: drawn as the game draws them
+    none: HashSet<u16>,
+    /// letters met and not here yet
+    wanted: std::sync::Mutex<BTreeSet<u16>>,
+    /// how far on the next glyph starts after a letter not here yet: as wide
+    /// as the widest, so a line wrapped meanwhile still fits
+    square: u32,
+    letter: u32,
+}
+
+struct Page {
+    tex: usize,
+    x: u32,
+    y: u32,
+    codes: Vec<u16>,
+}
+
+impl Later {
+    /// The letter's page's texture, its width and its texture rectangle.
+    pub(crate) fn get(&self, code: u16) -> Option<(usize, u32, [f32; 4])> {
+        self.glyphs.get(&code).map(|&(page, width, uv)| (self.pages[page].tex, width, uv))
+    }
+
+    /// Whether a letter that is not here is still to come, and noted as
+    /// wanted: not one no font has, and one that is a letter at all.
+    /// (0xe000 to 0xf8ff are no one's letters, and a surrogate is half of one.)
+    pub(crate) fn want(&self, code: u16) -> bool {
+        let could = code >= 0xa0 && !(0xd800..0xf900).contains(&code) && !self.none.contains(&code);
+        if could && let Ok(mut w) = self.wanted.lock() && w.len() < WANTED_MOST {
+            w.insert(code);
+        }
+        could
+    }
+
+    pub(crate) fn wanted(&self) -> Vec<u16> {
+        self.wanted.lock().map(|mut w| std::mem::take(&mut *w)).unwrap_or_default().into_iter().collect()
+    }
+
+    pub(crate) fn no_letters(&mut self, codes: impl IntoIterator<Item = u16>) {
+        self.none.extend(codes);
+    }
+
+    /// Room for `g`, `h` tall, in its ring of clear texels, on the last page,
+    /// else on one more (`new` makes its texture), else on the oldest, wiped:
+    /// the texture, the ring's corner and size, and its texels. None for one
+    /// that is here, or is no glyph of this height.
+    pub(crate) fn place(&mut self, g: &esf::font::Glyph, h: u32, new: impl FnOnce() -> usize) -> Option<(usize, [u32; 2], [u32; 2], Vec<u8>)> {
+        let (w, rh) = (g.width as u32 + 2, h + 2);
+        if w > PAGE || rh > PAGE || self.glyphs.contains_key(&g.code) || g.rgba.len() != (g.width as u32 * h * 4) as usize {
+            return None;
+        }
+        if self.pages.last().is_none_or(|p| (if p.x + w > PAGE { p.y + rh } else { p.y }) + rh > PAGE) {
+            let mut page = if self.pages.len() < PAGES {
+                Page { tex: new(), x: 0, y: 0, codes: Vec::new() }
+            } else {
+                let p = self.pages.remove(0);
+                for c in &p.codes {
+                    self.glyphs.remove(c);
+                }
+                for v in self.glyphs.values_mut() {
+                    v.0 -= 1;
+                }
+                p
+            };
+            (page.x, page.y) = (0, 0);
+            page.codes.clear();
+            self.pages.push(page);
+        }
+        let at = self.pages.len() - 1;
+        let p = &mut self.pages[at];
+        if p.x + w > PAGE {
+            (p.x, p.y) = (0, p.y + rh);
+        }
+        // the glyph in its ring of clear texels, as in the font's own atlas
+        let (ringed, ph, _) = pack(&esf::font::Font { id: 0, height: h, glyphs: vec![g.clone()] }, w);
+        debug_assert_eq!(ph, rh);
+        let s = PAGE as f32;
+        let uv = [(p.x + 1) as f32 / s, (p.y + 1) as f32 / s, (p.x + 1 + g.width as u32) as f32 / s, (p.y + 1 + h) as f32 / s];
+        self.glyphs.insert(g.code, (at, g.width as u32, uv));
+        p.codes.push(g.code);
+        let corner = [p.x, p.y];
+        p.x += w;
+        Some((p.tex, corner, [w, rh], ringed))
+    }
+}
+
+/// Where a glyph is and how wide, and how far on the next one starts.
+struct Place {
+    /// None: a letter on its way, its room left clear
+    tex: Option<usize>,
+    uv: [f32; 4],
+    width: u32,
+    advance: u32,
+}
+
+/// Whether a character fills a square (Han, kana, Hangul, full width forms).
+fn square(c: u16) -> bool {
+    matches!(c, 0x1100..=0x11ff | 0x2e80..=0xa4cf | 0xac00..=0xd7ff | 0xf900..=0xfaff | 0xff00..=0xffef)
 }
 
 impl Font {
-    /// `FindChar`, with `'?'` for a character the font lacks.
-    fn find(&self, code: u16) -> Option<&(u32, [f32; 4])> {
-        self.glyphs.get(&code).or_else(|| self.glyphs.get(&(b'?' as u16)))
+    /// `FindChar`, with `'?'` for a character the font lacks; where the
+    /// client adds letters (`later`), one that may come is noted as wanted and
+    /// its room left clear meanwhile, as wide as the widest.
+    fn find(&self, code: u16) -> Option<Place> {
+        let own = |c: u16| self.glyphs.get(&c).map(|&(width, uv)| Place { tex: Some(self.tex), uv, width, advance: width });
+        let Some(l) = &self.later else { return own(code).or_else(|| own(b'?' as u16)) };
+        if let Some((tex, width, uv)) = l.get(code) {
+            return Some(Place { tex: Some(tex), uv, width, advance: width });
+        }
+        if let Some(have) = own(code) {
+            if l.instead.contains(&code) {
+                l.want(code);
+            }
+            return Some(have);
+        }
+        let p = own(b'?' as u16)?;
+        if !l.want(code) {
+            return Some(p);
+        }
+        Some(Place { tex: None, advance: p.advance.max(if square(code) { l.square } else { l.letter }), ..p })
+    }
+
+    /// From now on a letter the font lacks is noted as it is met (`wanted`)
+    /// for the client to add (`Ui::add_letters`), and so is one of `instead`,
+    /// which the font has in another language's shape.
+    pub fn ask_letters(&mut self, instead: HashSet<u16>) {
+        let w = |c: char, or: u32| self.glyphs.get(&(c as u16)).map_or(or, |g| g.0);
+        self.later = Some(Later { instead, square: w('\u{56fd}', self.height), letter: w('m', self.height / 2), ..Default::default() });
+    }
+
+    /// Whether `ask_letters` was called.
+    pub fn asks(&self) -> bool {
+        self.later.is_some()
+    }
+
+    /// The letters met since the last call that are not here, and not known
+    /// to be nowhere.
+    pub fn wanted(&self) -> Vec<u16> {
+        self.later.as_ref().map(Later::wanted).unwrap_or_default()
+    }
+
+    /// No font on the device has these: not asked for again.
+    pub fn no_letters(&mut self, codes: impl IntoIterator<Item = u16>) {
+        if let Some(l) = &mut self.later {
+            l.no_letters(codes);
+        }
     }
 
     /// `VIRFont::GetStringWidth(s, 1)`: each glyph's width plus one; -1
     /// when even `'?'` is missing.
+    /// (Of `s` in the player's language, as it is drawn: `lang`.)
     pub fn string_width(&self, s: &[u16]) -> i32 {
+        let t = lang::tr(s);
+        let s = t.as_deref().unwrap_or(s);
         let mut w = 0;
         for &c in s {
             let Some(g) = self.find(c) else { return -1 };
-            w += g.0 as i32 + 1;
+            w += g.advance as i32 + 1;
         }
         w
     }
@@ -691,6 +955,12 @@ pub struct Ui {
     smooth: Vec<wgpu::RenderPipeline>,
     /// The other textures' quads by blend mode under `HudFilter::Sharp`.
     art_sharp: Vec<wgpu::RenderPipeline>,
+    /// The four sets above, five modes each, into a layer of their own
+    /// (`covering`), each made when first drawn there, and their shader.
+    covers: [std::sync::OnceLock<wgpu::RenderPipeline>; 20],
+    cover_module: std::sync::OnceLock<wgpu::ShaderModule>,
+    /// The target's format and its depth's.
+    formats: [wgpu::TextureFormat; 2],
     textures: Vec<Texture>,
     pub fonts: Vec<Font>,
     pub quads: Vec<Quad>,
@@ -717,8 +987,13 @@ pub struct Ui {
     sided: Vec<(usize, f32)>,
     risen: Vec<(usize, f32)>,
     opaque: Vec<(usize, [f32; 4])>,
-    /// The quads `keep` kept, which `again` makes the frame's.
+    /// The quads `keep` kept, which `again` makes the frame's, and where the
+    /// 3D went among them (`split`).
     kept: Vec<Quad>,
+    kept_split: Option<usize>,
+    /// The quads that move a step a frame of the game's (a scrolling text's),
+    /// and how far this one moved each run of them, in frame pixels.
+    gliding: Vec<(std::ops::Range<usize>, [f32; 2])>,
     /// Where a window's 3D goes among the quads (character select's and
     /// creation's scene, drawn into its viewport): the quads before it are
     /// under it, the rest over it. None: no 3D.
@@ -733,8 +1008,9 @@ pub struct Ui {
     retire: crate::Retire,
 }
 
-/// The layers made so far (`Ui::serial`).
-static LAYERS: AtomicU64 = AtomicU64::new(0);
+/// The layers made so far (`Ui::serial`), the name plates' (`text::Text`)
+/// among them.
+pub(crate) static LAYERS: AtomicU64 = AtomicU64::new(0);
 
 impl Ui {
     pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat, depth: wgpu::TextureFormat) -> Self {
@@ -785,46 +1061,28 @@ impl Ui {
         // others through `main`.
         let set = |label: &str, tested: &str, main: &str| -> Vec<wgpu::RenderPipeline> {
             (0..5)
-                .map(|mode| {
-                    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                        label: Some(label),
-                        layout: Some(&pl),
-                        vertex: wgpu::VertexState {
-                            module: &shader,
-                            entry_point: Some("vs_main"),
-                            compilation_options: Default::default(),
-                            buffers: &[Some(wgpu::VertexBufferLayout {
-                                array_stride: std::mem::size_of::<Vertex>() as u64,
-                                step_mode: wgpu::VertexStepMode::Vertex,
-                                attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x4, 3 => Float32x4],
-                            })],
-                        },
-                        primitive: Default::default(),
-                        depth_stencil: Some(wgpu::DepthStencilState {
-                            format: depth,
-                            depth_write_enabled: Some(false),
-                            depth_compare: Some(wgpu::CompareFunction::Always),
-                            stencil: Default::default(),
-                            bias: Default::default(),
-                        }),
-                        multisample: Default::default(),
-                        fragment: Some(wgpu::FragmentState {
-                            module: &shader,
-                            entry_point: Some(if mode == 0 { tested } else { main }),
-                            compilation_options: Default::default(),
-                            targets: &[Some(wgpu::ColorTargetState { format, blend: crate::blend_state(mode), write_mask: wgpu::ColorWrites::COLOR })],
-                        }),
-                        multiview_mask: None,
-                        cache: crate::pipecache::of(device).as_ref(),
-                    })
-                })
+                .map(|mode| quad_pipeline(device, &pl, &shader, label, if mode == 0 { tested } else { main }, depth, crate::flat_target(format, mode, false)))
                 .collect()
         };
         let pipelines = set("ui", "fs_tested", "fs_main");
         let sharp = set("ui sharp text", "fs_sharp_tested", "fs_sharp");
         let smooth = set("ui smooth text", "fs_smooth_tested", "fs_smooth");
         let art_sharp = set("ui sharp", "fs_art_sharp_tested", "fs_art_sharp");
-        Ui { layout, sampler, filtering, pipelines, sharp, smooth, art_sharp, textures: Vec::new(), fonts: Vec::new(), quads: Vec::new(), viewport: None, anchor: Anchor::Middle, vertical: Vertical::Middle, shift: [0.0; 2], hud_scale: HudScale::IDENTITY, side: 0.0, top: 0.0, sided: Vec::new(), risen: Vec::new(), opaque: Vec::new(), kept: Vec::new(), split: None, lifted: None, serial: LAYERS.fetch_add(1, Ordering::Relaxed), retire: Default::default() }
+        Ui { layout, sampler, filtering, pipelines, sharp, smooth, art_sharp, covers: Default::default(), cover_module: Default::default(), formats: [format, depth], textures: Vec::new(), fonts: Vec::new(), quads: Vec::new(), viewport: None, anchor: Anchor::Middle, vertical: Vertical::Middle, shift: [0.0; 2], hud_scale: HudScale::IDENTITY, side: 0.0, top: 0.0, sided: Vec::new(), risen: Vec::new(), opaque: Vec::new(), kept: Vec::new(), kept_split: None, gliding: Vec::new(), split: None, lifted: None, serial: LAYERS.fetch_add(1, Ordering::Relaxed), retire: Default::default() }
+    }
+
+    /// The pipeline of `filter` (`TEXELS`) and blend `mode` under `covering`.
+    fn cover(&self, device: &wgpu::Device, filter: usize, mode: usize) -> &wgpu::RenderPipeline {
+        self.covers[filter * 5 + mode].get_or_init(|| {
+            let module = self.cover_module.get_or_init(|| device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("ui cover"), source: wgpu::ShaderSource::Wgsl(cover_wgsl().into()) }));
+            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("ui"), bind_group_layouts: &[Some(&self.layout)], immediate_size: 0 });
+            let entry = match mode {
+                1 | 3 => ["fs_main", "fs_sharp", "fs_smooth", "fs_art_sharp"][filter].to_string(),
+                _ => format!("cover{filter}_{mode}"),
+            };
+            let [format, depth] = self.formats;
+            quad_pipeline(device, &layout, module, "ui cover", &entry, depth, crate::flat_target(format, mode, true))
+        })
     }
 
     /// A new frame's quads, for a `size` target: none yet, and those made
@@ -844,6 +1102,31 @@ impl Ui {
         self.viewport = None;
         self.split = None;
         self.lifted = None;
+        self.gliding.clear();
+    }
+
+    /// The quads made from the `from`th on moved `by` frame pixels with this
+    /// frame of the game's, one step of many: `glide` draws them on the way.
+    pub fn gliding(&mut self, from: usize, by: [f32; 2]) {
+        if from < self.quads.len() && by != [0.0; 2] {
+            let k = self.hud_scale.factor;
+            self.gliding.push((from..self.quads.len(), [by[0] * k, by[1] * k]));
+        }
+    }
+
+    /// The gliding quads drawn `part` of the way from where the game's frame
+    /// before had them to where its last has them (1, as made), each cut to
+    /// its viewport as before: on every frame of the display's, after `keep`
+    /// or `again`, the kept ones left as they are.
+    pub fn glide(&mut self, part: f32) {
+        let back = 1.0 - part.clamp(0.0, 1.0);
+        for (run, by) in &self.gliding {
+            let Some(quads) = self.quads.get_mut(run.clone()) else { continue };
+            for p in quads.iter_mut().flat_map(|q| &mut q.pos) {
+                p[0] -= by[0] * back;
+                p[1] -= by[1] * back;
+            }
+        }
     }
 
     /// The 3D goes here: the quads made so far are drawn under it.
@@ -881,11 +1164,22 @@ impl Ui {
     /// faster display draws the same quads in between.
     pub fn keep(&mut self) {
         self.kept.clone_from(&self.quads);
+        self.kept_split = self.split;
     }
 
     /// The kept quads made this frame's, in place of making them again.
     pub fn again(&mut self) {
         self.quads.clone_from(&self.kept);
+        self.split = self.kept_split;
+    }
+
+    /// Quads drawn under all those made so far; a window's 3D (`split`) and
+    /// the quads `lifted` stay where they are among the rest.
+    pub fn under(&mut self, quads: Vec<Quad>) {
+        let n = quads.len();
+        self.quads.splice(0..0, quads);
+        self.split = self.split.map(|s| s + n);
+        self.lifted = self.lifted.take().map(|r| r.start + n..r.end + n);
     }
 
     /// A texture for the layer: RGBA8, top row first. Its index.
@@ -974,31 +1268,51 @@ impl Ui {
     pub fn add_font(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, font: &esf::font::Font) -> usize {
         let (atlas, ah, glyphs) = pack(font, 2048);
         let tex = self.add_texture_as(device, queue, (2048, ah), 2048, ah, &atlas, true);
-        self.fonts.push(Font { tex, height: font.height, glyphs });
+        self.fonts.push(Font { tex, height: font.height, glyphs, later: None });
         self.fonts.len() - 1
+    }
+
+    /// Letters for a font that asked for them (`Font::ask_letters`), its
+    /// height tall, onto its pages; the font's own atlas stays as it is.
+    pub fn add_letters(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, font: usize, letters: &[esf::font::Glyph]) {
+        let Some(h) = self.fonts.get(font).filter(|f| f.asks()).map(|f| f.height) else { return };
+        let Some(mut l) = self.fonts[font].later.take() else { return };
+        for g in letters {
+            let new = || self.add_picture_as(device, (PAGE, PAGE), Picture::clear(device, PAGE, PAGE), true);
+            if let Some((tex, at, size, ringed)) = l.place(g, h, new) {
+                self.textures[tex]._picture.write(queue, at, size, &ringed);
+            }
+        }
+        self.fonts[font].later = Some(l);
     }
 
     /// `VIRaster::DrawString`: the glyphs from (x, y), each its width, one
     /// pixel apart, alpha-blended in `color` (`'?'` for a character the
     /// font lacks; nothing when it lacks that too).
+    /// In the player's language, looked up whole (`lang`): what is wrapped or
+    /// cut before it gets here is looked up there.
     pub fn text(&mut self, font: usize, x: i32, y: i32, color: [f32; 4], s: &[u16]) {
+        let t = lang::tr(s);
+        let s = t.as_deref().unwrap_or(s);
         let f = &self.fonts[font];
-        let (tex, h) = (f.tex, f.height as f32);
+        let h = f.height as f32;
         let mut x0 = x as f32;
         let y0 = y as f32;
         let mut quads = Vec::new();
         for &c in s {
-            let Some(&(w, uv)) = f.find(c) else { return };
-            let x1 = x0 + w as f32;
+            let Some(Place { tex, uv, width, advance }) = f.find(c) else { return };
+            let x1 = x0 + width as f32;
+            let from = x0;
+            x0 += advance as f32 + 1.0;
+            let Some(tex) = tex else { continue };
             quads.push(Quad {
                 tex,
                 blend: 3,
-                pos: [[x0, y0], [x1, y0], [x1, y0 + h], [x0, y0 + h]],
+                pos: [[from, y0], [x1, y0], [x1, y0 + h], [from, y0 + h]],
                 uv: [[uv[0], uv[1]], [uv[2], uv[1]], [uv[2], uv[3]], [uv[0], uv[3]]],
                 color,
                 clip: None,
             });
-            x0 = x1 + 1.0;
         }
         for q in quads {
             self.push(q);
@@ -1016,23 +1330,29 @@ impl Ui {
     /// `text_scaled`'s quads, at frame point (x, y) as given: not placed,
     /// cut or pushed (for what floats over the world, `push_whole`'s kind);
     /// none when the font lacks even `'?'`.
+    /// In the player's language, as `text`.
     pub fn text_quads(&self, font: usize, x: f32, y: f32, scale: f32, color: [f32; 4], s: &[u16]) -> Vec<Quad> {
+        let t = lang::tr(s);
+        let s = t.as_deref().unwrap_or(s);
         let f = &self.fonts[font];
-        let (tex, h) = (f.tex, f.height as f32 * scale);
+        let h = f.height as f32 * scale;
         let mut x0 = x;
         let mut quads = Vec::new();
         for &c in s {
-            let Some(&(w, uv)) = f.find(c) else { return Vec::new() };
-            let x1 = x0 + w as f32 * scale;
-            quads.push(Quad {
-                tex,
-                blend: 3,
-                pos: [[x0, y], [x1, y], [x1, y + h], [x0, y + h]],
-                uv: [[uv[0], uv[1]], [uv[2], uv[1]], [uv[2], uv[3]], [uv[0], uv[3]]],
-                color,
-                clip: None,
-            });
-            x0 = x1 + scale;
+            let Some(Place { tex, uv, width, advance }) = f.find(c) else { return Vec::new() };
+            let x1 = x0 + width as f32 * scale;
+            if let Some(tex) = tex {
+                quads.push(Quad {
+                    tex,
+                    blend: 3,
+                    pos: [[x0, y], [x1, y], [x1, y + h], [x0, y + h]],
+                    uv: [[uv[0], uv[1]], [uv[2], uv[1]], [uv[2], uv[3]], [uv[0], uv[3]]],
+                    color,
+                    clip: None,
+                });
+            }
+            // (added as it always was where nothing is missing, float for float)
+            x0 = if advance == width { x1 } else { x0 + advance as f32 * scale } + scale;
         }
         quads
     }
@@ -1113,10 +1433,14 @@ impl Ui {
     /// `draw`, for the quads in `range` only (around a window's 3D, `split`).
     pub fn draw_range<'a>(&'a self, device: &wgpu::Device, pass: &mut wgpu::RenderPass<'a>, size: (u32, u32), range: std::ops::Range<usize>) {
         let range = range.start.min(self.quads.len())..range.end.min(self.quads.len());
-        if range.is_empty() {
+        self.draw_quads(device, pass, size, &self.quads[range]);
+    }
+
+    /// `draw`, for `quads`, already placed, in this layer's textures.
+    pub fn draw_quads<'a>(&'a self, device: &wgpu::Device, pass: &mut wgpu::RenderPass<'a>, size: (u32, u32), quads: &[Quad]) {
+        if quads.is_empty() {
             return;
         }
-        let quads = &self.quads[range];
         let (tw, th) = (size.0 as f32, size.1 as f32);
         let (ox, oy, sx, sy) = frame(size);
         let hud = hud_filter();
@@ -1163,13 +1487,17 @@ impl Ui {
             pass.set_scissor_rect(a, b, c - a, d - b);
             // a font's quads through its filter, the rest through the HUD's
             let t = &self.textures[tex];
-            let (pipelines, bg) = match (t.font, text_filter(), hud) {
-                (true, TextFilter::Sharp, _) => (&self.sharp, &t.filtered),
-                (true, TextFilter::Smooth, _) => (&self.smooth, &t.filtered),
-                (false, _, HudFilter::Sharp) => (&self.art_sharp, &t.filtered),
-                (false, _, HudFilter::Nearest) => (&self.pipelines, &t.bg),
+            let (pipelines, bg, filter) = match (t.font, text_filter(), hud) {
+                (true, TextFilter::Sharp, _) => (&self.sharp, &t.filtered, 1),
+                (true, TextFilter::Smooth, _) => (&self.smooth, &t.filtered, 2),
+                (false, _, HudFilter::Sharp) => (&self.art_sharp, &t.filtered, 3),
+                (false, _, HudFilter::Nearest) => (&self.pipelines, &t.bg, 0),
             };
-            pass.set_pipeline(&pipelines[blend.min(4) as usize]);
+            let mode = blend.min(4) as usize;
+            pass.set_pipeline(match is_covering() {
+                false => &pipelines[mode],
+                true => self.cover(device, filter, mode),
+            });
             pass.set_bind_group(0, bg, &[]);
             pass.draw((i * 6) as u32..(j * 6) as u32, 0..1);
             i = j;
@@ -1180,7 +1508,7 @@ impl Ui {
 
 #[cfg(test)]
 mod tests {
-    use super::{Anchor, HudScale, Quad, Vertical, WHOLE, note, pack, place, rise, rose, settle, settle_along, shift, side, top, viewport_of};
+    use super::{Anchor, HudFilter, HudScale, Quad, TextFilter, Ui, Vertical, WHOLE, note, pack, place, rise, rose, settle, settle_along, shift, side, top, viewport_of};
 
     /// A glyph `w` wide and 3 tall: every texel ink of colour `c` but its
     /// middle row's first, clear.
@@ -1199,6 +1527,131 @@ mod tests {
     fn ring_clear(atlas: &[u8], width: u32, r: [u32; 4]) -> bool {
         let a = |x: u32, y: u32| atlas[((y * width + x) * 4 + 3) as usize];
         (r[0] - 1..=r[2]).all(|x| a(x, r[1] - 1) == 0 && a(x, r[3]) == 0) && (r[1] - 1..=r[3]).all(|y| a(r[0] - 1, y) == 0 && a(r[2], y) == 0)
+    }
+
+    /// What `draw` leaves in a 32x32 target cleared to `clear`.
+    fn drawn<'a>(device: &wgpu::Device, queue: &wgpu::Queue, clear: [f64; 4], draw: impl FnOnce(&mut wgpu::RenderPass<'a>)) -> Vec<u8> {
+        let size = wgpu::Extent3d { width: 32, height: 32, depth_or_array_layers: 1 };
+        let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC;
+        let target = device.create_texture(&wgpu::TextureDescriptor { label: None, size, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format: crate::TARGET_FORMAT, usage, view_formats: &[] });
+        let depth = crate::depth_view(device, 32, 32);
+        let mut enc = device.create_command_encoder(&Default::default());
+        let [r, g, b, a] = clear;
+        let pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &target.create_view(&Default::default()),
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a }), store: wgpu::StoreOp::Store },
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: &depth, depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }), stencil_ops: None }),
+            ..Default::default()
+        });
+        let mut pass: wgpu::RenderPass<'a> = pass.forget_lifetime();
+        draw(&mut pass);
+        drop(pass);
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: 32 * 256, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
+        enc.copy_texture_to_buffer(target.as_image_copy(), wgpu::TexelCopyBufferInfo { buffer: &buffer, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(256), rows_per_image: Some(32) } }, size);
+        queue.submit([enc.finish()]);
+        buffer.slice(..).map_async(wgpu::MapMode::Read, |r| r.expect("map"));
+        device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+        crate::read_mapped(&buffer).expect("mapped").chunks(256).flat_map(|row| row[..128].to_vec()).collect()
+    }
+
+    /// The most a colour of `draw`'s differs, in 1/255s, drawn into a layer of
+    /// its own (`covering`, or as over a frame) and laid over `behind` after,
+    /// from drawn straight over it.
+    fn apart<'a>(device: &wgpu::Device, queue: &wgpu::Queue, behind: [f64; 3], covering: bool, draw: &dyn Fn(&mut wgpu::RenderPass<'a>)) -> f64 {
+        let [r, g, b] = behind;
+        let straight = drawn(device, queue, [r, g, b, 1.0], |p| draw(p));
+        let layer = drawn(device, queue, [0.0; 4], |p| if covering { super::covering(|| draw(p)) } else { draw(p) });
+        assert!(behind == [0.0; 3] || straight.chunks(4).any(|p| (0..3).any(|k| (p[k] as f64 - behind[k] * 255.0).abs() > 20.0)), "nothing drawn");
+        straight.chunks(4).zip(layer.chunks(4)).flat_map(|(s, l)| (0..3).map(move |k| (s[k] as f64 - (l[k] as f64 + (255.0 - l[3] as f64) * behind[k]).min(255.0).round()).abs())).fold(0.0, f64::max)
+    }
+
+    /// Every blend mode under every filter, the labels and the map: drawn into
+    /// a layer of its own and laid over a picture after, it is what drawing
+    /// straight over the picture gives, whatever the picture. Subtract (2) is
+    /// that only over what the layer itself hides whole, or a grey over white;
+    /// over the rest it dims by its strength instead. The control: the layer
+    /// drawn as over a frame, its alpha never written, is far off in each.
+    /// Needs a graphics adapter; without one it says so and passes.
+    #[test]
+    fn a_layer_drawn_apart_covers_what_it_would_straight() {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
+            eprintln!("SKIP: no graphics adapter");
+            return;
+        };
+        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+        let mut ui = Ui::new(&device, crate::TARGET_FORMAT, crate::DEPTH_FORMAT);
+        // sixteen colours and alphas, clear to whole; greys of the same
+        let px = |grey: bool| (0..16u8).flat_map(|i| if grey { [i * 9, i * 9, i * 9, i * 17] } else { [255 - i * 16, i * 15, i.wrapping_mul(71) % 200, i * 17] }).collect::<Vec<u8>>();
+        let art = ui.add_texture(&device, &queue, 4, 4, &px(false));
+        let greys = ui.add_texture(&device, &queue, 4, 4, &px(true));
+        let font = esf::font::Font { id: 0, height: 3, glyphs: vec![glyph(65, 3, [250, 120, 30])] };
+        let letters = ui.add_font(&device, &queue, &font);
+        let letters = ui.fonts[letters].tex;
+        let quad = |tex, blend, x: [f32; 2], color| Quad { tex, blend, pos: [[x[0], 0.0], [x[1], 0.0], [x[1], 448.0], [x[0], 448.0]], uv: [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]], color, clip: None };
+        let behinds = [[0.0; 3], [1.0; 3], [0.2, 0.7, 0.45]];
+        let worst = |ui: &Ui, behinds: &[[f64; 3]], covering| behinds.iter().map(|&b| apart(&device, &queue, b, covering, &|p| ui.draw(&device, p, (32, 32)))).fold(0.0, f64::max);
+        // half of it over a part-clear backdrop, itself drawn over an opaque strip
+        let tint = [1.0, 0.9, 0.8, 0.95];
+        let (hud, text) = (super::hud_filter(), super::text_filter());
+        for (tex, sharp) in [(art, false), (art, true), (letters, false), (letters, true)] {
+            super::set_hud_filter(if sharp { HudFilter::Sharp } else { HudFilter::Nearest });
+            super::set_text_filter(if sharp { TextFilter::Sharp } else { TextFilter::Smooth });
+            let what = |mode: u8| format!("mode {mode}, texture {tex}, sharp {sharp}");
+            for mode in [0, 1, 3, 4] {
+                ui.quads = vec![quad(art, 0, [0.0, 200.0], [1.0; 4]), quad(art, 3, [100.0, 420.0], [0.4, 0.4, 0.4, 0.8]), quad(tex, mode, [0.0, 640.0], tint)];
+                // (an added light past white over the picture is lost there
+                // alike, but not the backdrop's half of it: a darker add)
+                if mode == 1 {
+                    ui.quads[2].color = [0.3, 0.3, 0.3, 0.5];
+                }
+                let (off, control) = (worst(&ui, &behinds, true), worst(&ui, &behinds, false));
+                assert!(off <= 2.0, "{}: {off}", what(mode));
+                assert!(control > 20.0, "the control, {}: {control}", what(mode));
+            }
+            // subtract: over the layer's own opaque part, whatever is behind
+            let solid = quad(ui_white(&mut ui, &device, &queue), 0, [0.0, 640.0], [0.8, 0.9, 0.7, 1.0]);
+            ui.quads = vec![solid, quad(tex, 2, [0.0, 640.0], tint)];
+            assert!(worst(&ui, &behinds, true) <= 2.0, "{}: {}", what(2), worst(&ui, &behinds, true));
+            assert!(worst(&ui, &behinds, false) > 20.0, "the control, {}", what(2));
+        }
+        super::set_hud_filter(HudFilter::Nearest);
+        // and a grey over nothing before white; before a darker picture it
+        // takes too little, never too much
+        ui.quads = vec![quad(greys, 2, [0.0, 640.0], [1.0; 4])];
+        assert!(worst(&ui, &behinds[1..2], true) <= 2.0);
+        assert!(worst(&ui, &behinds[1..2], false) > 20.0, "the control, a subtract over white");
+        assert!(worst(&ui, &behinds[2..], true) > 20.0, "the exception is one");
+        super::set_hud_filter(hud);
+        super::set_text_filter(text);
+
+        let mut labels = crate::text::Text::new(&device, &queue, crate::TARGET_FORMAT, crate::DEPTH_FORMAT, &font);
+        let label = |x: f32, color| crate::text::Label { at: [x, 0.0, 0.0], color, text: "AAA".into(), size: 60.0 };
+        labels.labels = vec![label(-0.2, [0.9, 0.5, 0.3, 0.6]), label(0.2, [0.2, 1.0, 0.6, 0.7])];
+        let mut map = crate::map::MapLayer::new(&device, crate::TARGET_FORMAT);
+        let tex = map.texture(&device, 4, 4, 1);
+        map.write(&queue, tex, [0, 0], 4, 4, &px(false));
+        map.quads = [[0.0, 0.0, 24.0, 24.0], [8.0, 8.0, 32.0, 32.0]].map(|r| crate::map::MapQuad::rect(tex, r, [0.0, 0.0, 1.0, 1.0], [1.0, 0.8, 0.9, 0.9])).to_vec();
+        for behind in behinds {
+            for what in ["labels", "map"] {
+                let draw: &dyn Fn(&mut _) = if what == "labels" { &|p| labels.draw(&device, p, (32, 32)) } else { &|p| map.draw(&device, p, (32, 32)) };
+                let off = apart(&device, &queue, behind, true, draw);
+                assert!(off <= 2.0, "{what}: {off}");
+                if behind != [0.0; 3] {
+                    let control = apart(&device, &queue, behind, false, draw);
+                    assert!(control > 20.0, "the control, {what}: {control}");
+                }
+            }
+        }
+    }
+
+    /// A white texel's texture.
+    fn ui_white(ui: &mut Ui, device: &wgpu::Device, queue: &wgpu::Queue) -> usize {
+        ui.add_texture(device, queue, 1, 1, &[255; 4])
     }
 
     /// Each glyph is its own texels, at its rectangle, inside a clear ring

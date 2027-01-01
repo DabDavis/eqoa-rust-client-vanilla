@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 ee.workspace = true
 esf.workspace = true
+lang.workspace = true
 
 [dev-dependencies]
 iso.workspace = true

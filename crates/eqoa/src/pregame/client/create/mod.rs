@@ -483,6 +483,17 @@ impl Create {
         }
     }
 
+    /// A frame of the display's between two of the game's (`Select::between`):
+    /// the page's model on the stage moved on, under the page as last drawn.
+    pub fn between(&mut self, lib: &esf::Library, g: &crate::play::Gpu, st: &mut Stage, now: i64) {
+        if self.open
+            && self.env.show3d
+            && let Some(f) = self.env.figure.as_mut()
+        {
+            f.between(lib, g, st, now);
+        }
+    }
+
     /// The page's 3D: its model in its race's set, through the stage's view,
     /// with the personal light the page set.
     pub fn scene<'a>(&'a self, stage: &'a Stage) -> Option<Scene<'a>> {

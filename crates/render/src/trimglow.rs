@@ -68,8 +68,8 @@ pub(crate) struct Part {
 
 impl Part {
     /// What it draws with: the pack's mask once bound, else its own.
-    pub(crate) fn bind_group(&self) -> &wgpu::BindGroup {
-        self.upgrade.as_deref().and_then(|u| u.get()).map_or(&self.bg, |b| &b.bg)
+    pub(crate) fn bind_group(&self) -> wgpu::BindGroup {
+        self.upgrade.as_ref().and_then(|u| u.get()).map_or_else(|| self.bg.clone(), |b| b.bg.clone())
     }
 
     /// The run drawn at `level`, as `shell::Part::run`.

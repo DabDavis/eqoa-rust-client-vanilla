@@ -745,6 +745,21 @@ fn the_groups_line_names_the_world() {
     assert_eq!(m.group_line(community::Spot { world: 4, at: [1.0, 2.0] }, Some(&words)), None, "a world with no name");
 }
 
+/// The group's line is said and read back in English whatever language is
+/// drawn, so members in two languages read each other's; the map's title is
+/// in the player's (the control).
+#[test]
+fn the_groups_line_is_english_in_any_language() {
+    let mut m = up((1280, 720));
+    let mut words = vi::strtab::StringTable::parse(b"English\r\nTunaria\r\nPlane of Sky").unwrap();
+    m.names.names[4] = Some(3);
+    words.show(3, 0, "Himmelsebene");
+    assert_eq!(m.world_title(4, Some(&words)).as_deref(), Some("Himmelsebene"));
+    let line = m.group_line(community::Spot { world: 4, at: [0.0, 0.0] }, Some(&words)).unwrap();
+    assert_eq!(line, "Waypoint in Plane of Sky at x 0, z 0");
+    assert_eq!((m.world_named("plane of sky", Some(&words)), m.world_named("Himmelsebene", Some(&words))), (Some(4), None));
+}
+
 /// In the Plane of Sky the area is the isle (`skyisles`): the group is told
 /// "near Night Chain 1"; off every isle no area. The control: Tunaria's spot
 /// at the same x, z is none (Tunaria's zones are not named here).
@@ -845,7 +860,7 @@ fn the_markers_answer_the_pointer() {
     assert_eq!(m.waypoint(0), Some(at), "tapped again: the waypoint on the coach");
     assert_eq!(m.card_marker(false), None, "and the card goes");
     // a click on a camp in view: the waypoint on it at once
-    let nasehir = CAMPS.iter().position(|c| c.place == "Northern Ro's Nasehir, the first camp").unwrap();
+    let nasehir = CAMPS.iter().position(|c| (c.name, c.place, c.guide) == ("Nasehir", "Northern Ro", true)).unwrap();
     let q = v.to_window(size, CAMPS[nasehir].at);
     assert!((0.0..1280.0).contains(&q[0]) && (0.0..720.0).contains(&q[1]), "in the opening view: {q:?}");
     assert!(m.click([q[0] - 2.0, q[1] + 2.0], false));
@@ -1026,6 +1041,27 @@ fn the_quests_list_takes_a_filter() {
     m.quest_filters = false;
     m.key(key::R3, true);
     assert!(!m.quest_list.open && !crate::settings::quest_markers());
+    crate::settings::testing::reset(false);
+}
+
+/// With the Quest Helper off (its key pressed by mistake) the map keeps an
+/// unlit Quests button, and it (R3, J) turns the helper on with its marks, on a
+/// server that takes filters and one that does not; the next press is the
+/// button's own again (Live petitions 7409, 7443, 7445).
+#[test]
+fn the_quests_button_turns_the_helper_on() {
+    crate::settings::testing::reset(false);
+    for filters in [false, true] {
+        crate::settings::set_client(crate::settings::ClientOptions { quest_helper: false, quest_markers: false, ..Default::default() });
+        let mut m = up((1280, 720));
+        m.quest_filters = filters;
+        assert!(m.key(key::R3, true));
+        assert!(crate::settings::quest_helper() && crate::settings::quest_markers(), "on, its marks shown (filters {filters})");
+        assert!(!m.quest_list.open, "no list with it");
+        assert!(m.key(key::R3, true));
+        assert_eq!((m.quest_list.open, crate::settings::quest_markers()), (filters, filters), "then the button's own");
+        assert!(crate::settings::quest_helper(), "which leaves the helper on");
+    }
     crate::settings::testing::reset(false);
 }
 

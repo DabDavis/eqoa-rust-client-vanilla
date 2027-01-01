@@ -244,6 +244,9 @@ impl Play {
         let most = self.session.petition_text + 1;
         self.support.request.most = most;
         self.support.inbox.read.request.most = most;
+        // and that AI may read tickets first, where the server takes reports
+        self.support.request.ai_note = self.session.bug_reports;
+        self.support.inbox.read.request.ai_note = self.session.bug_reports;
         if let Some(mode) = self.support.opening.take() {
             // UpdateMode 19, 31, 32: the chat box fixed, the window shown
             // (Open / Refresh), the focus (295)
@@ -468,6 +471,12 @@ mod tests {
         p.session.petition_text = net::session::PETITION_TEXT_MOST;
         p.run_support(&vui, &mut r);
         assert_eq!((p.support.request.most, p.support.inbox.read.request.most), (2048, 2048));
+        // and says AI may read tickets first, where the server takes reports alone
+        assert!(p.support.request.ai_note && p.support.inbox.read.request.ai_note);
+        p.session.bug_reports = false;
+        p.run_support(&vui, &mut r);
+        assert!(!p.support.request.ai_note && !p.support.inbox.read.request.ai_note);
+        p.session.bug_reports = true;
         p.mode = 0;
         p.chat_line("hello there");
         assert!(sent(&mut p).iter().all(|d| d[..2] != [0x0F, 0x7E]), "plain chat: no note");

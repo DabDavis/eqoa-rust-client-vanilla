@@ -106,20 +106,16 @@ pub fn start() {
             return;
         }
         let thread = std::thread::current().name().unwrap_or("unnamed").to_string();
+        // the system closed the game by taking its display away: its end, no
+        // crash to keep (`crashfile::is_display_gone`)
+        if crate::crashfile::is_display_gone(&info.to_string()) {
+            last_lines(&["the window's display is gone: the system closed the game".into()]);
+            return;
+        }
         // after the graphics device was lost (an upload in the frame that
         // lost it): the game starts again in this one's place (`gpulost`)
         if crate::gpulost::lost() && crate::gpulost::settled() {
-            if let Ok(mut l) = LOG.try_lock() {
-                push_line(&mut l, &format!("graphics: thread '{thread}' {info}"));
-                push_line(&mut l, "graphics: the device was lost: the game starts again");
-                push_line(&mut l, CLOSED);
-                if let Some(f) = l.file.as_mut() {
-                    let _ = f.flush();
-                }
-                if let Some(orig) = l.orig.take() {
-                    restore(orig);
-                }
-            }
+            last_lines(&[format!("graphics: thread '{thread}' {info}"), "graphics: the device was lost: the game starts again".into()]);
             crate::gpulost::relaunch();
         }
         let bt = std::backtrace::Backtrace::force_capture();
@@ -142,6 +138,39 @@ pub fn start() {
     }));
 }
 
+/// The log's last lines before the game starts again in this run's place
+/// without the run's end (`gpulost::relaunch` after a panic, or by the freeze
+/// watch): `lines`, then that it closed; and stderr back where it went, for
+/// the program started to have it. Never waits for the log, which what died
+/// or stands may hold: false where it was held.
+pub fn last_lines(lines: &[String]) -> bool {
+    let Ok(mut l) = LOG.try_lock() else { return false };
+    for line in lines {
+        push_line(&mut l, line);
+    }
+    push_line(&mut l, CLOSED);
+    if let Some(f) = l.file.as_mut() {
+        let _ = f.flush();
+    }
+    if let Some(orig) = l.orig.take() {
+        restore(orig);
+    }
+    true
+}
+
+/// A panic's backtrace, and under it the same calls by module and offset
+/// where the system gives them (Windows, `stackof::here`): a release build
+/// there is away from its symbols, and its backtrace says `<unknown>` for
+/// every one of the game's own calls. The build's symbols, kept by
+/// .github/workflows/dev.yml, name the offsets.
+fn with_places(bt: &str, calls: &[stackof::Call]) -> String {
+    if calls.is_empty() {
+        return bt.to_string();
+    }
+    let list: Vec<String> = calls.iter().enumerate().map(|(k, c)| format!("{k:4}: {}", c.place())).collect();
+    format!("{}\nby module:\n{}", bt.trim_end(), list.join("\n"))
+}
+
 /// A panic kept as a crash report (`crashfile`): its file written before
 /// anything else the hook does.
 fn keep_crash(info: &std::panic::PanicHookInfo, thread: &str, bt: &std::backtrace::Backtrace) {
@@ -156,8 +185,11 @@ fn keep_crash(info: &std::panic::PanicHookInfo, thread: &str, bt: &std::backtrac
     if place.contains("vulkan") && crate::surface::is_swapchain_held(&message) {
         crate::gpustart::after_swapchain_crash();
     }
-    let text = crate::crashfile::compose(&facts, &format!("{place}{message}"), &bt.to_string());
     let window = WINDOW.load(Ordering::Relaxed);
+    if window > 1 {
+        facts.push(("window", window.to_string()));
+    }
+    let text = crate::crashfile::compose(&facts, &format!("{place}{message}"), &with_places(&bt.to_string(), &stackof::here()));
     let mut name = if window > 1 { format!("{}-w{window}-{when}", stamp(now)) } else { format!("{}-{when}", stamp(now)) };
     // a later panic of the run is kept beside the first, never over it: a
     // panic dropping a frame as it unwinds panics again in the same second
@@ -172,6 +204,44 @@ fn keep_crash(info: &std::panic::PanicHookInfo, thread: &str, bt: &std::backtrac
         && let Ok(mut l) = LOG.try_lock()
     {
         push_line(&mut l, &format!("[eqoa] crash kept for the server: {}", p.file_name().and_then(|n| n.to_str()).unwrap_or("")));
+    }
+}
+
+/// A stop with no panic, kept as a crash's report is: `kind` "freeze"
+/// (`freeze`) or "end" (`lastwords`), `what` its panic's line, `more` its own
+/// facts, `stack` the calls the thread is in, once they are read; written over
+/// `again`, its file from before. Its file.
+pub fn keep_stop(kind: &str, what: &str, more: &[(&'static str, String)], stack: &str, again: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
+    let now = SystemTime::now();
+    let when = now.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let window = WINDOW.load(Ordering::Relaxed);
+    let mut facts = crate::crashfile::facts(format!("{} UTC", stamp(now)));
+    if window > 1 {
+        facts.push(("window", window.to_string()));
+    }
+    facts.extend(more.iter().cloned());
+    let text = crate::crashfile::compose(&facts, what, stack);
+    match again {
+        Some(f) => std::fs::write(f, &text).ok().map(|()| f.to_path_buf()),
+        None => {
+            let place = if window > 1 { format!("-w{window}") } else { String::new() };
+            crate::crashfile::write(&format!("{}{place}-{when}-{kind}", stamp(now)), &text)
+        }
+    }
+}
+
+/// `keep_stop`'s report into the log. Waits on nothing the game may hold: the
+/// log is written only when it is free, and never through the pipe.
+pub fn say_stop(kind: &str, what: &str, more: &[(&'static str, String)], stack: &str) {
+    if let Ok(mut l) = LOG.try_lock() {
+        let facts = more.iter().map(|(k, v)| format!("{k}: {v}")).collect::<Vec<_>>().join("; ");
+        push_line(&mut l, &if facts.is_empty() { format!("[eqoa] {kind}: {what}") } else { format!("[eqoa] {kind}: {what} ({facts})") });
+        for line in stack.lines() {
+            push_line(&mut l, line);
+        }
+        if let Some(f) = l.file.as_mut() {
+            let _ = f.flush();
+        }
     }
 }
 
@@ -444,6 +514,19 @@ fn stamp(t: SystemTime) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A panic's calls by module go under its backtrace; without any the
+    /// backtrace stays as it is.
+    #[test]
+    fn a_backtrace_with_its_places() {
+        let bt = "   0: <unknown>\n   1: BaseThreadInitThunk\n";
+        assert_eq!(super::with_places(bt, &[]), bt);
+        let calls = [
+            stackof::Call { module: stackof::SELF.into(), offset: 0x1234, near: None, up: None, sure: true },
+            stackof::Call { module: "kernel32.dll".into(), offset: 0x20, near: Some(("BaseThreadInitThunk".into(), 0x10)), up: None, sure: true },
+        ];
+        assert_eq!(super::with_places(bt, &calls), "   0: <unknown>\n   1: BaseThreadInitThunk\nby module:\n   0: self+0x1234\n   1: kernel32.dll+0x20 (BaseThreadInitThunk+0x10)");
+    }
 
     /// `caught` hands a panic back as its message (gilrs's index panic is a
     /// formatted String, a literal a &str) and a value through as it is, its

@@ -81,6 +81,13 @@ pub fn were_form(model: u32, name: &str, races: Option<&Creation>) -> bool {
     !own
 }
 
+/// Whether `name`, drawn in `model`, is drawn bare: in a were form
+/// (`were_form`), unless this player turned Were Form Armor on (petition 7319:
+/// the live game's screenshots are remembered both ways; off by default).
+pub fn drawn_bare(model: u32, name: &str, races: Option<&Creation>) -> bool {
+    !crate::settings::client().were_form_armor && were_form(model, name, races)
+}
+
 /// A look with nothing worn: no armour in any slot nor its colours, no robe,
 /// no trims; the hair and the face kept. What a were form is dressed in.
 pub fn unarmoured(look: vi::cust::Look) -> vi::cust::Look {
@@ -401,6 +408,12 @@ mod tests {
         assert!(were_form(0x2C1D_8724, "Sslith", Some(&c)), "the gatorwere's: not the lizardman's chosen body");
         assert!(!were_form(0x70D8_98C6, "Bob", Some(&c)), "a human's own body");
         assert!(!were_form(GARGOYLE, "Bob", Some(&c)), "no were spell's");
+        // drawn bare unless Were Form Armor is on (petition 7319)
+        crate::settings::testing::reset(false);
+        assert!(drawn_bare(0xDBED_A323, "Bob", Some(&c)), "off by default");
+        crate::settings::set_client(crate::settings::ClientOptions { were_form_armor: true, ..crate::settings::client() });
+        assert!(!drawn_bare(0xDBED_A323, "Bob", Some(&c)) && were_form(0xDBED_A323, "Bob", Some(&c)), "on: a were still, dressed");
+        crate::settings::testing::reset(false);
         crate::racelabel::clear();
         let worn = vi::cust::Look { armor: [3; 6], armor_tint: [2; 6], hair: [1, 2, 3], face: 4, robe: 5, robe_tint: 6, armor_color: Some([[9; 4]; 6]), robe_color: Some([9; 4]), item_color: Some([[8; 4]; 3]), trim_color: Some([[7; 4]; 6]) };
         let bare = unarmoured(worn);

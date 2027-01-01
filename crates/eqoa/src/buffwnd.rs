@@ -168,8 +168,9 @@ pub fn time_text(ms: u32) -> String {
 
 /// A time left as a buff's icon carries it (Buff Timers): whole seconds
 /// under a minute ("45s"), whole minutes under an hour ("12m"), then whole
-/// hours ("2h"), each rounded up as `time_text` rounds its seconds, so "1m"
-/// is never shown for less than a minute; none for no end.
+/// hours ("2h"), each rounded up, so a buff of three minutes reads "3m" from
+/// its start and not "2m" a second later (Live petition 8139: "supposed to be
+/// only 2 mins?"); none for no end.
 pub fn short_time(ms: u32) -> String {
     if ms == NO_END {
         return String::new();
@@ -177,8 +178,8 @@ pub fn short_time(ms: u32) -> String {
     let s = ms.div_ceil(1000);
     match s {
         0..60 => format!("{s}s"),
-        60..3600 => format!("{}m", s / 60),
-        _ => format!("{}h", s / 3600),
+        60..3600 => format!("{}m", s.div_ceil(60)),
+        _ => format!("{}h", s.div_ceil(3600)),
     }
 }
 
@@ -493,7 +494,7 @@ impl BuffWnd {
         }
         let l = &lines[i];
         let fh = vui.font_height(r);
-        let name = wide(&if l.whose == ON_PET { format!("{} (pet)", l.name) } else { l.name.clone() });
+        let name = wide(&if l.whose == ON_PET { lang::fill("{} (pet)", &[&lang::text(&l.name)]) } else { l.name.clone() });
         let left = wide(&time_text(l.left_ms));
         let hint = wide(if l.id == BLOOD_ID && !focused { BLOOD_HINT } else { hint(focused, info, l.removable, self.finger && framed) });
         let mut win = Window::default();
@@ -598,10 +599,13 @@ mod tests {
         assert_eq!(short_time(1), "1s");
         assert_eq!(short_time(59_000), "59s");
         assert_eq!(short_time(60_000), "1m");
-        assert_eq!(short_time(754_000), "12m");
-        assert_eq!(short_time(3_599_000), "59m");
+        assert_eq!(short_time(61_000), "2m");
+        assert_eq!((short_time(180_000), short_time(179_000), short_time(120_001)), ("3m".into(), "3m".into(), "3m".into()), "a buff of three minutes");
+        assert_eq!(short_time(120_000), "2m");
+        assert_eq!(short_time(754_000), "13m");
+        assert_eq!(short_time(3_599_000), "60m");
         assert_eq!(short_time(3_600_000), "1h");
-        assert_eq!(short_time(7_300_000), "2h");
+        assert_eq!(short_time(7_100_000), "2h");
         assert_eq!(short_time(NO_END), "");
     }
 
@@ -673,7 +677,7 @@ mod tests {
         let t = b.timers();
         assert_eq!(t.len(), 2, "the player's two with an end, not the pet's");
         assert_eq!(t[0], ([AT[0] as f32 + 5.0 + 3.0, AT[1] as f32 + 6.0, 32.0, 32.0], "1m".to_string()));
-        assert_eq!(t[1].1, "12m");
+        assert_eq!(t[1].1, "13m", "12:34 left");
         let many = set(12, 0);
         b.pieces(&vui, &many, true, [0.0; 2]);
         let t = b.timers();

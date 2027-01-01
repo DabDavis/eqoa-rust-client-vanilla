@@ -20,6 +20,7 @@
 //!
 //! `EQOA_WHOLE_WORLD=1` reads a world file whole, as before.
 
+use crate::freeze::Of;
 use crate::scene;
 use crate::walker::AnimatedProps;
 use esf::{Container, Library};
@@ -528,12 +529,24 @@ pub struct Gpu<'a> {
     pub queue: &'a wgpu::Queue,
 }
 
+/// The zones a streamer had in and the grass on them (`Streamer::into_zones`).
+pub struct Zones {
+    _in: BTreeMap<usize, Loaded>,
+    _ground: crate::ground::Ground,
+}
+
 impl Streamer {
     /// A streamer for the world in file `file`, reading its zones through
     /// `source` (`None`: read whole); `pending` are zones already asked of
     /// it (what [`fill`] left in flight).
     pub fn new(file: usize, source: Option<Box<dyn ZoneSource>>, pending: Vec<usize>) -> Self {
         Streamer { file, zones: BTreeMap::new(), ground: Default::default(), source, requested: pending.into_iter().collect() }
+    }
+
+    /// Its zones, the world gone, to be let go off the window's thread
+    /// (`letgo`).
+    pub fn into_zones(self) -> Zones {
+        Zones { _in: self.zones, _ground: self.ground }
     }
 
     /// The world's file in the library.
@@ -595,6 +608,7 @@ impl Streamer {
         let src = self.source.as_mut()?;
         let first = world.actors.len();
         while let Some((zi, r)) = src.poll() {
+            crate::freeze::doing_one("a zone read into the world, zone", Of::Index(zi));
             self.requested.remove(&zi);
             match r.map_err(|e| e.to_string()).and_then(|b| install_with(lib, self.file, zi, b, src.as_mut())) {
                 Ok(()) => {
@@ -638,6 +652,7 @@ impl Streamer {
         }).flatten();
         let mut refreshed = refresh.is_some();
         if let Some(zone) = refresh {
+            crate::freeze::doing("a zone's pictures taken from the texture pack");
             g.renderer.retexture_group(g.device, g.queue, &mut zone.group, &render::library_textures(lib));
             zone.textures = generation;
         }
@@ -654,11 +669,15 @@ impl Streamer {
                 refreshed = true;
             }
         }
+        // the pack's textures the zones are bound to, as near as each is
+        crate::freeze::doing("the zones' pictures from the texture pack");
+        g.renderer.tend_detail(g.device, g.queue, self.zones.values_mut().map(|l| &mut l.group), at, &render::library_textures(lib));
         let changed = !release.is_empty() || n > 0 || refreshed;
         let c = crate::settings::client();
         let grass = c.procedural_grass && c.flora > 0;
         if c.terrain_blending || grass {
             if self.ground.needs_update(at, changed, c.terrain_blending, grass, generation) {
+                crate::freeze::doing("the ground's blending and its grass made");
                 let near = self.zones.keys().copied().filter(|&z| world.zone_bounds[z].distance_squared(&eye).0 < 140.0 * 140.0);
                 self.ground.rebuild(lib, self.file, near, world, &mut g);
             }
@@ -672,6 +691,7 @@ impl Streamer {
     fn upload(&mut self, z: usize, world: &mut World<Ee>, lib: &Library, g: &mut Gpu) {
         let Some((zf, zn)) = lib.zone(self.file, z) else { return };
         let t0 = web_time::Instant::now();
+        crate::freeze::doing_one("a zone's scene built, zone", Of::Index(z));
         let textures = render::library_textures(lib);
         let mut s = scene::zones(lib, zf, &[zn], &format!("zone {z}"), true);
         let t1 = t0.elapsed();
@@ -681,9 +701,11 @@ impl Streamer {
         // `Renderer::rewater`, not the zones built twice)
         let water = g.renderer.water() || (crate::settings::client().improved_water && !g.renderer.water_refused());
         if water {
+            crate::freeze::doing_one("a zone's water found, zone", Of::Index(z));
             crate::water_surfaces::annotate_scene(&mut s, world);
         }
         let t2 = t0.elapsed();
+        crate::freeze::doing_one("a zone given to the graphics card, zone", Of::Index(z));
         let props = AnimatedProps::new(world, lib, &s.hsprites);
         let prop_mats = props.matrices(world);
         let mut parts: Vec<GroupPart> =

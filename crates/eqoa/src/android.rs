@@ -78,6 +78,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 #[unsafe(no_mangle)]
 fn android_main(app: AndroidApp) {
     let _ = APP.set(app.clone());
+    crate::say(&format!("android: the game's thread has a stack of {} KB", stack_kb()));
     crate::settings::set_platform_rate(crate::settings::FrameRate::Thirty);
     // where the game keeps its settings and its cache: the activity set
     // them before the game started; the app's own folder else
@@ -103,6 +104,24 @@ fn android_main(app: AndroidApp) {
     call("exitGame", "()V", &[]);
     std::thread::sleep(std::time::Duration::from_millis(300));
     std::process::exit(code);
+}
+
+/// The stack this thread was given, in KB; 0 if Android does not say. The
+/// activity asks 8 MB for the game's (`RUST_MIN_STACK`, EqoaActivity.onCreate).
+fn stack_kb() -> usize {
+    let mut at = std::ptr::null_mut();
+    let mut size = 0;
+    // SAFETY: the attributes are this thread's own, made by the first call
+    // and let go of by the last; the two others are written by the second
+    unsafe {
+        let mut a: libc::pthread_attr_t = std::mem::zeroed();
+        if libc::pthread_getattr_np(libc::pthread_self(), &mut a) != 0 {
+            return 0;
+        }
+        let r = libc::pthread_attr_getstack(&a, &mut at, &mut size);
+        libc::pthread_attr_destroy(&mut a);
+        if r == 0 { size / 1024 } else { 0 }
+    }
 }
 
 /// The activity's app (`viewer`'s event loop is made from it).

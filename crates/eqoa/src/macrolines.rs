@@ -74,9 +74,9 @@ pub const QUIET: i64 = 1000;
 pub const QUIET_TARGET: i64 = 3000;
 
 /// The commands a macro may hold besides `/cast` and `/wait`.
-const ALLOWED: [&str; 25] = [
+const ALLOWED: [&str; 26] = [
     "/target", "/tar", "/assist", "/raidassist", "/follow", // who
-    "/say", "/g", "/gu", "/s", "/t", "/tell", "/r", "/reply", "/rsay", // chat
+    "/say", "/g", "/gu", "/s", "/l", "/t", "/tell", "/r", "/reply", "/rsay", // chat
     "/invite", "/raid", "/raidaoe", "/raidinvite", "/readycheck", "/ready", "/notready", // the group
     "/roll", "/random", "/time", "/inspect",
 ];
@@ -168,7 +168,7 @@ pub fn read(line: &str) -> Result<Line, String> {
     }
     // what is said, or told: never a command inside the chat
     let said = match word.as_str() {
-        "/say" | "/g" | "/gu" | "/s" | "/r" | "/reply" | "/rsay" => rest,
+        "/say" | "/g" | "/gu" | "/s" | "/l" | "/r" | "/reply" | "/rsay" => rest,
         "/t" | "/tell" => {
             let (name, body) = rest.split_once(' ').unwrap_or((rest, ""));
             if TELL_COMMANDS.contains(&name.to_ascii_lowercase().as_str()) {
@@ -199,7 +199,7 @@ pub fn read(line: &str) -> Result<Line, String> {
 
 /// The commands other players hear of: chat's, a roll's, and the calls to a
 /// group or everyone near.
-const HEARD: [&str; 14] = ["/say", "/g", "/gu", "/s", "/t", "/tell", "/r", "/reply", "/rsay", "/roll", "/random", "/raid", "/raidaoe", "/readycheck"];
+const HEARD: [&str; 15] = ["/say", "/g", "/gu", "/s", "/l", "/t", "/tell", "/r", "/reply", "/rsay", "/roll", "/random", "/raid", "/raidaoe", "/readycheck"];
 
 impl Line {
     /// The line sends other players a message.
@@ -290,7 +290,7 @@ pub fn read_all(text: &[u16]) -> Result<Vec<Line>, String> {
     let (mut casts, mut waited) = (0, true);
     let mut said = false;
     for (k, l) in s.lines().map(str::trim).enumerate().filter(|(_, l)| !l.is_empty()) {
-        let bad = |e: String| format!("Line {}: {e}", k + 1);
+        let bad = |e: String| format!("Line {}: {}", k + 1, lang::text(&e));
         let line = read(l).map_err(bad)?;
         if line.says() && std::mem::replace(&mut said, true) {
             return Err(bad("1 chat message at most in a macro".to_string()));

@@ -120,7 +120,7 @@ impl ControlsPage {
     fn bindable(row: i32, col: i32) -> bool {
         match entry(row) {
             Entry::Row(r) => {
-                let slot = binds::bar_slot(r).is_some();
+                let slot = binds::bar_slot(r).is_some() || binds::menu_of(r).is_some();
                 let r = &ROWS[r];
                 let button = matches!(r.pad, Pad::Button(_));
                 if col == 0 { !r.keys.is_empty() || button || slot } else { !matches!(r.pad, Pad::Stick(..) | Pad::KeysOnly) }
@@ -208,15 +208,26 @@ impl ControlsPage {
     }
 
     /// ✕: Defaults puts every key and button back (the macros keep what
-    /// is their own, `Binds::controls_defaults`); a row's key or button is
-    /// awaited; what cannot be moved says why.
+    /// is their own, `Binds::controls_defaults`), in the PC interface its own
+    /// keys first and, pressed again, the shared ones and the controller's
+    /// buttons (Live petition 7663: a controller's button stayed lost); a
+    /// row's key or button is awaited; what cannot be moved says why.
     fn select(&mut self, cues: &mut Vec<i32>) {
         if entry(self.row) == Entry::Defaults {
             let b = crate::settings::binds();
-            let d = b.controls_defaults_profile(crate::binds::pc_shortcuts());
+            let pc = crate::binds::pc_shortcuts();
+            // a one-handed layout's own set goes back to that layout's
+            let hand = crate::onehand::current().layout;
+            let mut d = if hand.on() { crate::onehand::defaults(hand, &b) } else { b.controls_defaults_profile(pc) };
+            // the PC's own all back, `d` is `b`: the rest
+            let shared = pc && !hand.on() && d != b;
+            if pc && !hand.on() && !shared {
+                d = b.controls_defaults();
+            }
+            let more = shared && d.controls_defaults() != d;
             let lost = (0..binds::MACROS).filter(|&m| d.macros[m].triggers.len() != b.macros[m].triggers.len()).count();
             crate::settings::set_binds(d);
-            self.note = Some(if crate::binds::pc_shortcuts() { "PC keyboard overrides are reset; shared bindings and macros are kept.".into() } else if lost == 0 { "Every key and button is back where it began.".into() } else { "Every key and button is back where it began, and out of the macros' triggers.".into() });
+            self.note = Some(if hand.on() { "The layout's keys and buttons are back where they began; macros are kept.".into() } else if more { "PC keyboard overrides are reset. Press Defaults again for the shared keys and the controller's buttons.".into() } else if shared { "PC keyboard overrides are reset; shared bindings and macros are kept.".into() } else if lost == 0 { "Every key and button is back where it began.".into() } else { "Every key and button is back where it began, and out of the macros' triggers.".into() });
             cues.push(13);
             return;
         }
@@ -255,10 +266,10 @@ impl ControlsPage {
         let moved = b.bind_key_profile(row, name, crate::binds::pc_shortcuts());
         crate::settings::set_binds(b.clone());
         self.capture = None;
-        let me = format!("{}: {}.", label(vui, row), binds::display(name));
+        let me = format!("{}: {}.", lang::text(&label(vui, row)), binds::display(name));
         let mut note = match moved {
             Moved::Swapped(o) if b.profile_key(o, crate::binds::pc_shortcuts()).is_none_or(str::is_empty) => format!("{me} {} has no key now.", label(vui, o)),
-            Moved::Swapped(o) => format!("{me} {}: {}.", label(vui, o), binds::display(b.profile_key(o, crate::binds::pc_shortcuts()).unwrap_or(""))),
+            Moved::Swapped(o) => format!("{me} {}: {}.", lang::text(&label(vui, o)), binds::display(b.profile_key(o, crate::binds::pc_shortcuts()).unwrap_or(""))),
             Moved::Freed(Some(old)) if !old.is_empty() => format!("{me} {} does nothing now.", binds::display(&old)),
             _ => me,
         };
@@ -307,10 +318,10 @@ impl ControlsPage {
         };
         crate::settings::set_binds(b.clone());
         self.capture = None;
-        let me = format!("{}: {}.", label(vui, row), binds::glyph(phys));
+        let me = format!("{}: {}.", lang::text(&label(vui, row)), binds::glyph(phys));
         // the other row, by what it has now: a button, or none
         let other = |or: usize, now: Option<u8>| match now {
-            Some(g) => format!("{me} {}: {}.", label(vui, or), binds::glyph(g)),
+            Some(g) => format!("{me} {}: {}.", lang::text(&label(vui, or)), binds::glyph(g)),
             None => format!("{me} {} has no button now.", label(vui, or)),
         };
         self.note = Some(match moved {
@@ -454,7 +465,7 @@ impl ControlsPage {
             if self.col == 1 && row.pad == Pad::None {
                 "A controller's button put here does what this key does, and no longer what it did in the game.".to_string()
             } else if let Some(chord) = selected_chord {
-                format!("{chord}. {}", expand(vui, row.help))
+                format!("{chord}. {}", lang::text(&expand(vui, row.help)))
             } else {
                 expand(vui, row.help)
             }
@@ -550,7 +561,7 @@ pub fn window_keys(b: &binds::Binds) -> String {
         if ids.contains(&"attack") && binds::space_is_jumps(b) {
             v.push(binds::display("space"));
         }
-        if v.is_empty() { "Unbound".into() } else { v.join(", ") }
+        if v.is_empty() { lang::text("Unbound").into_owned() } else { v.join(", ") }
     };
     format!(
         "In a window:  |x {}   |t {}   |s {}\n|c {}   |8 {}   |( {}",
@@ -743,6 +754,38 @@ mod tests {
         page.row = defaults();
         page.key(key::CROSS, true, 0, &mut cues);
         assert!(settings::binds().is_default());
+        testing::reset(false);
+    }
+
+    /// Live petition 7663: in the PC interface Defaults puts back the keys
+    /// that are the PC's own, and pressed again the shared ones and the
+    /// controller's buttons too. The control: nothing shared moved, the first
+    /// press says it is done.
+    #[test]
+    fn defaults_in_the_pc_interface_reaches_the_controllers_buttons() {
+        testing::reset(false);
+        settings::set_ui_mode(true).unwrap();
+        assert!(crate::binds::pc_shortcuts());
+        let mut cues = Vec::new();
+        let mut page = ControlsPage { row: defaults(), ..Default::default() };
+        let mut b = settings::binds();
+        let autorun = binds::row_named("autorun").unwrap();
+        b.bind_key_profile(autorun, "y", true);
+        settings::set_binds(b.clone());
+        page.key(key::CROSS, true, 0, &mut cues);
+        assert!(settings::binds().is_default());
+        assert_eq!(page.note.as_deref(), Some("PC keyboard overrides are reset; shared bindings and macros are kept."), "the control");
+        let right = binds::bit_index(crate::input::bit::RIGHT).unwrap();
+        b.bind_row_button(binds::row_named("hide_ui").unwrap(), right);
+        settings::set_binds(b);
+        page.key(key::CROSS, false, 0, &mut cues);
+        page.key(key::CROSS, true, 0, &mut cues);
+        assert_eq!(settings::binds().describe(), "hide_ui on button right, pad right on nothing");
+        assert_eq!(page.note.as_deref(), Some("PC keyboard overrides are reset. Press Defaults again for the shared keys and the controller's buttons."));
+        page.key(key::CROSS, false, 0, &mut cues);
+        page.key(key::CROSS, true, 0, &mut cues);
+        assert!(settings::binds().is_default());
+        assert_eq!(page.note.as_deref(), Some("Every key and button is back where it began."));
         testing::reset(false);
     }
 

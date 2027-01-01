@@ -62,6 +62,28 @@ impl Sample {
     }
 }
 
+/// A square's rain, for the waterspouts (`tempest`): what every player near it
+/// is sent the same of.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Square {
+    pub sx: i32,
+    pub sz: i32,
+    pub rain: f32,
+    pub wind: [f32; 2],
+    pub seed: u32,
+    /// seconds since its timeline began
+    pub time_s: f64,
+    /// a preview's: as many waterspouts as there is room for
+    pub preview: bool,
+}
+
+/// The squares within `reach` of (x, z), along each axis.
+fn squares_near(x: f32, z: f32, reach: f32) -> impl Iterator<Item = (i32, i32)> {
+    let of = |v: f32| (v / SQUARE).floor() as i32;
+    let (from, to) = (of(x - reach), of(x + reach));
+    (of(z - reach)..=of(z + reach)).flat_map(move |sz| (from..=to).map(move |sx| (sx, sz)))
+}
+
 /// `/weatherpreview`'s: a kind at a strength, the wind (4, 1).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Preview {
@@ -109,6 +131,14 @@ impl Preview {
             wx::WHITEOUT => Some(6),
             _ => None,
         }
+    }
+
+    /// The squares it rains on within `reach` of (x, z): all of them, or none.
+    pub fn squares(&self, x: f32, z: f32, reach: f32, now_ms: i64) -> Vec<Square> {
+        if self.kind != wx::RAIN {
+            return Vec::new();
+        }
+        squares_near(x, z, reach).map(|(sx, sz)| Square { sx, sz, rain: self.strength, wind: [4.0, 1.0], seed: 0, time_s: now_ms as f64 / 1000.0, preview: true }).collect()
     }
 
     pub fn sample(&self, now_ms: i64) -> Sample {
@@ -191,6 +221,22 @@ impl Zones {
         let tl = z.timelines.iter().find(|t| t.squares & bit != 0)?;
         let t = now_ms - at;
         Some((timeline_weights(tl, t), tl, t))
+    }
+
+    /// The squares it rains on within `reach` of (x, z) in `world` at `now_ms`
+    /// (the preview's, when there is one).
+    pub fn squares(&self, world: i32, x: f32, z: f32, reach: f32, now_ms: i64) -> Vec<Square> {
+        if let Some(p) = self.preview {
+            return p.squares(x, z, reach, now_ms);
+        }
+        let Ok(world) = u8::try_from(world) else { return Vec::new() };
+        squares_near(x, z, reach)
+            .filter_map(|(sx, sz)| {
+                let (q, tl, t) = self.square(world, sx, sz, now_ms)?;
+                let from = tl.phases.first()?.at_ms as i64;
+                (q.rain > 0.0).then_some(Square { sx, sz, rain: q.rain, wind: tl.wind, seed: tl.seed, time_s: (t - from) as f64 / 1000.0, preview: false })
+            })
+            .collect()
     }
 
     /// The weather at (x, z) in `world` at `now_ms`: the four squares'
@@ -342,8 +388,21 @@ pub fn fog(s: &Sample, hour: f32) -> Option<Fog> {
         return None;
     }
     let k = s.rain * s.rain / 200.0 + s.snow * s.snow / 100.0 + s.sand * s.sand / 40.0 + s.whiteout * s.whiteout / 20.0;
-    let far = (1.0 / k.max(1e-5)).min(800.0);
+    let mut far = (1.0 / k.max(1e-5)).min(800.0);
     let sum = s.rain + s.snow + s.sand + s.whiteout;
+    // Advanced Weather draws the storm's own banks (`tempest`): the flat fog
+    // stands farther off behind them
+    let mut near = 0.08;
+    if crate::tempest::on() {
+        let to = |rain: f32| (far * (s.rain * rain + s.snow * 2.6 + s.sand * 2.4 + s.whiteout * 1.8) / sum).min(800.0);
+        // rain's not so far as the snow's: the farthest that is drawn is much
+        // of a frame's time and little to be seen through the rain (Jibrish,
+        // 2026-12-28). As much as that brings it in it begins farther off, so
+        // the middle distance stays as clear
+        let (off, by) = (to(2.6), to(2.0));
+        near += 0.17 * (1.0 - by / off) / (1.0 - 2.0 / 2.6);
+        far = by;
+    }
     let mut color = [0.0f32; 3];
     for (kind, c) in COLORS {
         let w = match kind {
@@ -357,7 +416,21 @@ pub fn fog(s: &Sample, hour: f32) -> Option<Fog> {
         }
     }
     let dim = 1.0 - 0.78 * night(hour);
-    Some(Fog { near: 0.08 * far, far, color: color.map(|c| c * dim), intensity, sky: sky_share(s), look: look(intensity) })
+    Some(Fog { near: near * far, far, color: color.map(|c| c * dim), intensity, sky: sky_share(s), look: look(intensity) })
+}
+
+/// `c`, a colour of the game's clear night, as a storm's air shows it. From
+/// 19:00 to 5:00 the clear sun, sky and fog are violet (`vi::tod`), and only
+/// rain and snow have the game's grey overcast ones (their retail byte): a
+/// sandstorm brought that violet fog up close and everything went lilac (Live
+/// petition 8252). So as far as `c` is violet (its blue over its green) and
+/// the storm's look is drawn it becomes the storm's own colour, as bright as
+/// `c`; a day's or an overcast's colour stays as it is.
+pub fn veiled(c: [f32; 3], storm: [f32; 3], look: f32) -> [f32; 3] {
+    let bright = |c: [f32; 3]| 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
+    let violet = if c[2] > 0.0 { ((c[2] - c[1]) / c[2] * 1.3).clamp(0.0, 1.0) } else { 0.0 };
+    let (k, by) = (violet * look.clamp(0.0, 1.0), bright(c) / bright(storm).max(1e-4));
+    [0, 1, 2].map(|i| c[i] + (storm[i] * by - c[i]) * k)
 }
 
 /// How much of a storm's fog colour its sky takes overhead (`Fog::sky`,
@@ -455,6 +528,25 @@ mod tests {
                 Phase { at_ms: 9000, kind, strength: 255 },
                 Phase { at_ms: 10_000, kind: wx::CLEAR, strength: 0 },
             ],
+        }
+    }
+
+    /// A storm's air takes none of the clear night's violet: at midnight it is
+    /// the sand's colour and as bright; a storm hardly begun leaves it, and a
+    /// day's colour is left as it is whatever the storm (Live petition 8252).
+    #[test]
+    fn a_storm_is_never_violet() {
+        let sand = fog(&Sample { sand: 0.15, ..Default::default() }, 0.0).unwrap();
+        let bright = |c: [f32; 3]| 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
+        for violet in [[70.0, 0.0, 190.0], [90.0, 0.0, 255.0], [120.0, 55.0, 240.0], [170.0, 55.0, 240.0]] {
+            let v = violet.map(|c: f32| c / 255.0);
+            let c = veiled(v, sand.color, sand.look);
+            assert!(c[0] >= c[1] && c[1] >= c[2], "the sand's: {c:?} of {v:?}");
+            assert!((bright(c) - bright(v)).abs() < 0.01, "as bright: {c:?} of {v:?}");
+            assert_eq!(veiled(v, sand.color, 0.0), v, "no storm, no change");
+        }
+        for day in [[1.0, 0.98, 0.94], [1.0, 0.686, 0.216], [0.2, 0.2, 0.2]] {
+            assert_eq!(veiled(day, sand.color, 1.0), day);
         }
     }
 
@@ -587,6 +679,33 @@ mod tests {
         let half = Sample { sand: 0.5, ..heavy };
         assert!((hold(&heavy, &half, 0.1).sand - 0.95).abs() < 1e-6);
         assert_eq!(hold(&half, &heavy, 0.1).sand, 1.0);
+    }
+
+    /// Advanced Weather's rain has its flat fog at twice the game's distance,
+    /// begun farther off; a light rain's, at the 800 none goes past, and the
+    /// other storms' are where they were. The control, the option off: the
+    /// game's own.
+    #[test]
+    fn advanced_weathers_rain_is_nearer_than_its_snow() {
+        let at = |s: Sample| fog(&s, 12.0).map(|f| (f.near, f.far)).expect("a storm");
+        let close = |a: (f32, f32), b: (f32, f32)| assert!((a.0 - b.0).abs() < 0.1 && (a.1 - b.1).abs() < 0.1, "{a:?} for {b:?}");
+        let rain = |rain: f32| Sample { rain, ..Default::default() };
+        {
+            let _o = crate::tempest::tests::Options::set(0, 100);
+            close(at(rain(1.0)), (16.0, 200.0));
+        }
+        let _o = crate::tempest::tests::Options::set(1, 100);
+        close(at(rain(1.0)), (100.0, 400.0));
+        close(at(rain(0.5)), (64.0, 800.0));
+        close(at(Sample { snow: 1.0, ..Default::default() }), (20.8, 260.0));
+        close(at(Sample { sand: 1.0, ..Default::default() }), (7.68, 96.0));
+        // and no step on the way from the one to the other
+        let mut last = at(rain(0.5));
+        for k in 501..=1000 {
+            let now = at(rain(k as f32 / 1000.0));
+            assert!((now.0 - last.0).abs() < 2.0 && (now.1 - last.1).abs() < 3.5, "{last:?} to {now:?} at {k}");
+            last = now;
+        }
     }
 
     /// A liquid at the camera gives the storm's fog way to the game's; a

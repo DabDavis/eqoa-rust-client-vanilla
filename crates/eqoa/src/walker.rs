@@ -148,6 +148,8 @@ pub struct Walker {
     fly_tilt: Option<(i32, F<Ee>)>,
     /// This frame's length (s), as the camera's `Process` is told it.
     frame_s: f32,
+    /// How far past its whole millisecond the next frame is drawn (`frame_past`).
+    past_ms: f64,
     /// A jump asked (`ask_jump`): when, on the walk's clock, and its arc (the
     /// jumper's race's: `JumpArc::of`).
     jump_asked: Option<i64>,
@@ -222,7 +224,7 @@ const JUMP_WAIT_MS: i64 = 250;
 
 /// The console's frame: two fields of NTSC video (59.94 Hz), 33.37 ms. The
 /// walk keeps only these, at any display rate (`Kept`).
-const CONSOLE_FRAME_MS: f64 = 2.0 * 1001.0 / 60.0;
+pub(crate) const CONSOLE_FRAME_MS: f64 = 2.0 * 1001.0 / 60.0;
 
 /// The game's clock, which the walk steps by (`VIScene::GetTime`: `Tick`
 /// journals `VITimer::GetTime()` and sets the scene's time to it): SUPPORT's
@@ -249,7 +251,7 @@ const VITIMER_IRQ_PER_MS: f64 = 0.49152;
 /// wall clock, whose game clock runs 1.7% slower than milliseconds (east on
 /// Tunaria's open ground a run 8.62 a second where it was 8.81, a walk 2.88
 /// where it was 2.91).
-fn console_step(n: i64) -> i64 {
+pub(crate) fn console_step(n: i64) -> i64 {
     let count = |n: i64| ((n as f64 * CONSOLE_FRAME_MS * VITIMER_IRQ_PER_MS) as i64) * 2;
     count(n) - count(n - 1)
 }
@@ -517,7 +519,7 @@ impl Walker {
         cam.set_orbit_distance(dist);
         cam.set_orbit_angle_behind();
         let eye = cam.process(&mut scene);
-        Walker { cam, scene, eye, sprite: None, anims: AnimScene::default(), rand: Rand(1), shake: 0, reach: Default::default(), kept: None, rewound: false, given: None, scale: F::ONE, flying: false, noclip: false, fly_tilt: None, frame_s: 0.0, jump_asked: None, jump_arc: JumpArc::HUMAN, in_jump: false, plant: Default::default(), treads: false, freecam: None }
+        Walker { cam, scene, eye, sprite: None, anims: AnimScene::default(), rand: Rand(1), shake: 0, reach: Default::default(), kept: None, rewound: false, given: None, scale: F::ONE, flying: false, noclip: false, fly_tilt: None, frame_s: 0.0, past_ms: 0.0, jump_asked: None, jump_arc: JumpArc::HUMAN, in_jump: false, plant: Default::default(), treads: false, freecam: None }
     }
 
     /// `Respawn`'s placing: the character stood at `pos` (on the ground
@@ -661,10 +663,11 @@ impl Walker {
     /// `c`: `UpdateGame`'s run speed, `UpdateControls`, then the clock moved
     /// to `now_ms` and `Process`. What `UpdateControls` changed of the client
     /// comes back (autorun, the follow). `game_frame`: one of the game's
-    /// frames (`frames.rs`). Everything here steps by the clock but the
-    /// camera shake (`VICameraEffect::Apply` takes the next of its samples a
-    /// call) and the manual camera's look (`UpdateControls`, a step a frame),
-    /// which move on only then: between them the eye is shaken by the sample
+    /// frames (`frames.rs`). Everything here steps by the clock (the manual
+    /// camera's look, `UpdateControls`' step a frame, by how many of the
+    /// console's frames went by: `Client::frames`) but the camera shake
+    /// (`VICameraEffect::Apply` takes the next of its samples a call), which
+    /// moves on only then: between them the eye is shaken by the sample
     /// the last of the game's frames took. The camera's `Process` goes
     /// through `reach` (the follow orbit's way back out). The walk keeps the
     /// console's frames (`Kept`): `UpdateControls` reads it as the last of
@@ -692,8 +695,9 @@ impl Walker {
             self.cam.walk.walk_speed = walk;
             self.cam.walk.init_intermediate();
         }
-        let c = crate::controls::Client { step: game_frame, ..*c };
-        let dt_s = (now_ms - self.scene.time).clamp(0, 100) as f32 / 1000.0;
+        let dt_ms = (now_ms - self.scene.time).clamp(0, 100);
+        let dt_s = dt_ms as f32 / 1000.0;
+        let c = crate::controls::Client { frames: (dt_ms as f64 / CONSOLE_FRAME_MS) as f32, ..*c };
         self.frame_s = dt_s;
         if self.flying {
             self.fly_pitch(c.walk_view.map(|v| v.tilt));
@@ -737,7 +741,9 @@ impl Walker {
         // steered, the camera kept behind the body, or kept where the left
         // button's look on the move put it: no swing round; and the camera's
         // sweeps go on past what is thin (`camreach`)
-        self.reach.steered = c.steer || c.walk_view.is_some();
+        // (nor in a headset, whose view the game never swings by itself: a
+        // wall brings the camera in, `Client::view_kept`)
+        self.reach.steered = c.steer || c.walk_view.is_some() || c.view_kept;
         self.eye = self.reach.process(&mut self.cam, &mut crate::camreach::PastThin { scene: &mut self.scene }, dt_s);
         if game_frame {
             self.shake = next;
@@ -924,6 +930,14 @@ impl Walker {
         w.phys
     }
 
+    /// The next frame's time is `ms` past the whole millisecond it is given:
+    /// the walk is drawn there (`draw_between`), and nothing else goes by it.
+    /// A run goes 8.6 mm a millisecond, which a headset shows as a shake of
+    /// whatever is near (2026-12-29); a screen's frames give none.
+    pub fn frame_past(&mut self, ms: f64) {
+        self.past_ms = ms.clamp(0.0, 1.0);
+    }
+
     /// The walk drawn: the console frame kept on its way to the next
     /// (`ahead`), as far along as `now` is between them, its place, height
     /// offset, heading (the short way round) and pitch in doubles and
@@ -931,9 +945,10 @@ impl Walker {
     /// at `now` (so the camera's `Process` steps it no further). The next
     /// frame drawn puts the kept frame back.
     fn draw_between(&mut self, ahead: &WalkPhysics<Ee>, now: i64) {
+        let past = std::mem::take(&mut self.past_ms);
         let Some(k) = &self.kept else { return };
         let (t0, t1) = (k.time(k.frames), k.time(k.frames + 1));
-        let a = ((now - t0) as f64 / (t1 - t0) as f64).clamp(0.0, 1.0);
+        let a = (((now - t0) as f64 + past) / (t1 - t0) as f64).clamp(0.0, 1.0);
         let (from, to) = (&k.at.0, ahead);
         let on = |u: F<Ee>, v: F<Ee>| F::new((u.0 as f64 + (v.0 as f64 - u.0 as f64) * a) as f32);
         let mut p = *from;
@@ -1558,6 +1573,16 @@ pub fn arrival_floor(w: &mut World<Ee>, pos: [f32; 3], actor: i32) -> Option<f32
     w.collide_sphere(&mut s, &mut f).then(|| (s.hit_point().y - F::new(0.2)).0)
 }
 
+/// How far from `from` along `dir` (a length of 1) the first thing solid is,
+/// the world or a creature but not `actor`; None with nothing within `reach`.
+pub fn solid_along(w: &mut World<Ee>, from: Vec3, dir: Vec3, reach: f32, actor: i32) -> Option<f32> {
+    let to = from + dir * reach;
+    let mut s = CollSphere::<Ee>::default();
+    s.init(Vect3::of(from.x, from.y, from.z), Vect3::of(to.x, to.y, to.z), F::new(0.02));
+    let mut f = Filter::new(FilterKind::Scene, actor);
+    w.collide_sphere(&mut s, &mut f).then(|| (Vec3::from(s.hit_point().to_array()) - from).dot(dir))
+}
+
 /// `VIClient::MoveTo`'s floor (CLIENT 0x00BD53A0, the GM's Goto): a 0.1
 /// sphere cast from 300 above the place to 300 below, the place put 0.2 under
 /// where it hits (its second `Collide` repeats the first: its sphere is not
@@ -1892,6 +1917,165 @@ pub(crate) mod tests {
         assert_eq!(mine, free, "the player's own actor changes nothing of its run");
     }
 
+    /// The first solid thing along a line (`solid_along`): a creature that
+    /// stands on it, else the world past it. The controls: a creature beside
+    /// the line, and the player's own actor, are not it.
+    #[test]
+    fn a_creature_on_the_line_is_the_first_solid_thing() {
+        let (x, z) = (25275.115f32, 15766.627f32);
+        let Some((lib, file)) = tunaria_and_chars(x, z) else { return };
+        let mut w = World::<Ee>::load(&lib, file).unwrap();
+        let y = ground(&mut w, x, z).unwrap();
+        let from = Vec3::new(x, y + 1.4, z);
+        let free = solid_along(&mut w, from, Vec3::Z, 50.0, -1);
+        assert!(free.is_none_or(|d| d > 6.0), "{free:?}");
+        let s = w.find_sprite(&lib, lib.lookup(0x6A82352C).unwrap()).unwrap();
+        w.create_actor(Vect3::of(x + 3.0, y, z + 5.0), Vect3::default(), F::ONE, s);
+        assert_eq!(solid_along(&mut w, from, Vec3::Z, 50.0, -1), free, "the control: beside it");
+        let a = w.create_actor(Vect3::of(x, y, z + 5.0), Vect3::default(), F::ONE, s);
+        let d = solid_along(&mut w, from, Vec3::Z, 50.0, -1).unwrap();
+        assert!((3.5..5.0).contains(&d), "{d}");
+        assert_eq!(solid_along(&mut w, from, Vec3::Z, 50.0, a as i32), free, "the control: one's own");
+        let down = solid_along(&mut w, from, Vec3::NEG_Y, 50.0, -1).unwrap();
+        assert!((down - 1.4).abs() < 0.05, "the ground: {down}");
+    }
+
+    /// A step of Snap Turn (`mouse::turn_right`), in every camera a player has
+    /// and with the Camera Pitch Axis turned round: the view turned the way
+    /// the stick turns it, by the whole step in the next frame drawn, and no
+    /// further after; the body turned with it where the stick turns the body,
+    /// and not moved. The control: the stick alone turns no such step in a
+    /// frame.
+    #[test]
+    fn a_snap_turns_as_the_stick_does_a_step_at_once() {
+        use crate::controls::Client;
+        let step = 30f32.to_radians();
+        let bearing = |w: &Walker| w.eye.direction.x.0.atan2(w.eye.direction.z.0);
+        let off = |a: f32, b: f32| (a - b + 3.0 * std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+        for mode in [0, 2, 3] {
+            for inverted in [false, true] {
+                let c = Client { inverted, ..Default::default() };
+                // the view, the body and its place at the start, a frame
+                // after the turn, and after half a second
+                let run = |snap: bool, stick: usize| -> Option<Vec<(f32, f32, [f32; 3])>> {
+                    let mut w = open_ground()?;
+                    w.cam.set_camera_mode(mode);
+                    let t0 = w.scene.time;
+                    let is = |w: &Walker| (bearing(w), w.cam.walk.phys.angles.x.0, w.cam.walk.phys.position.to_array());
+                    let mut n = 0;
+                    let mut frame = |w: &mut Walker, x: f32| {
+                        n += 1;
+                        w.frame_with([x, 0.0, 0.0, 0.0], t0 + n * 33, &c, true);
+                    };
+                    (0..30).for_each(|_| frame(&mut w, 0.0));
+                    let mut out = vec![is(&w)];
+                    w.rewind();
+                    if snap {
+                        crate::mouse::turn_right(&mut w.cam, F::new(step), inverted);
+                    }
+                    for k in 0..15 {
+                        frame(&mut w, if k < stick { 1.0 } else { 0.0 });
+                        if k == 0 {
+                            out.push(is(&w));
+                        }
+                    }
+                    out.push(is(&w));
+                    Some(out)
+                };
+                let Some(snap) = run(true, 0) else { return };
+                let held = run(false, 15).unwrap();
+                let way = off(held[2].0, held[0].0).signum();
+                let turned = [1, 2].map(|k| off(snap[k].0, snap[0].0) * way);
+                eprintln!("mode {mode}, inverted {inverted}: {turned:?}, the stick {}", off(held[1].0, held[0].0) * way);
+                assert!(turned.iter().all(|t| (t - step).abs() < 0.02), "mode {mode}, inverted {inverted}: {turned:?}");
+                let body = off(snap[1].1, snap[0].1) * way;
+                assert!((body - if mode == 3 { 0.0 } else { step }).abs() < 1e-3, "mode {mode}: the body {body}");
+                let went = |k: usize| Vec3::from(snap[k].2).distance(Vec3::from(snap[0].2));
+                assert!(went(2) < 0.01, "mode {mode}: {}", went(2));
+                assert!((off(held[1].0, held[0].0) * way) < step * 0.3, "the control");
+            }
+        }
+    }
+
+    /// A/D Keys at Turn (`viewer::key_controls`): D held turns the view to the
+    /// right and A to the left, in every camera and with the Camera Pitch Axis
+    /// either way (Live petition 7854). The control: L, the stick's push, turns
+    /// the orbits' view to the left with the axis at Normal.
+    #[test]
+    fn d_turns_the_view_to_the_right() {
+        use crate::controls::Client;
+        use crate::viewer::key_controls;
+        let ahead = |w: &Walker| Vec3::from(w.eye.direction.to_array());
+        for mode in [0, 1, 2, 3] {
+            for inverted in [false, true] {
+                let c = Client { inverted, ..Default::default() };
+                let push = crate::mouse::pad_turn(1.0, true, false, mode, inverted);
+                // how far to the right of where it looked the view went
+                let went = |key: &str| -> Option<f32> {
+                    let mut w = open_ground()?;
+                    w.cam.set_camera_mode(mode);
+                    let t0 = w.scene.time;
+                    (1..30).for_each(|n| { w.frame_with([0.0; 4], t0 + n * 33, &c, true); });
+                    let was = ahead(&w);
+                    let axes = key_controls(|k| k == key, Some(push)).axes();
+                    (30..40).for_each(|n| { w.frame_with(axes, t0 + n * 33, &c, true); });
+                    Some(ahead(&w).dot(was.cross(Vec3::Y).normalize()))
+                };
+                let Some(d) = went("d") else { return };
+                let a = went("a").unwrap();
+                assert!(d > 0.05 && a < -0.05, "mode {mode}, inverted {inverted}: D {d}, A {a}");
+                let l = went("l").unwrap();
+                let left = matches!(mode, 1 | 3) && !inverted;
+                assert!(if left { l < -0.05 } else { l > 0.05 }, "the control, mode {mode}, inverted {inverted}: L {l}");
+            }
+        }
+    }
+
+    /// A controller's stick in a headset (`mouse::pad_turn`) turns the view to the
+    /// right pushed right, held or a snap at a time, in every camera and with
+    /// the Camera Pitch Axis turned round. The control: the game's own push
+    /// turns the orbits' view to the left.
+    #[test]
+    fn right_is_right_in_a_headset() {
+        use crate::controls::Client;
+        let ahead = |w: &Walker| Vec3::from(w.eye.direction.to_array());
+        for mode in [0, 1, 2, 3] {
+            for inverted in [false, true] {
+                let c = Client { inverted, ..Default::default() };
+                // how far to the right of where it looked the view went
+                let went = |push: f32, snap: bool| -> Option<f32> {
+                    let mut w = open_ground()?;
+                    w.cam.set_camera_mode(mode);
+                    let t0 = w.scene.time;
+                    (1..30).for_each(|n| { w.frame_with([0.0; 4], t0 + n * 33, &c, true); });
+                    let was = ahead(&w);
+                    w.rewind();
+                    if snap {
+                        crate::mouse::turn_right(&mut w.cam, F::new(push * 0.5), inverted);
+                    }
+                    (30..40).for_each(|n| { w.frame_with([if snap { 0.0 } else { push }, 0.0, 0.0, 0.0], t0 + n * 33, &c, true); });
+                    Some(ahead(&w).dot(was.cross(Vec3::Y).normalize()))
+                };
+                let push = crate::mouse::pad_turn(1.0, true, false, mode, inverted);
+                // on a screen, aiming and in Freecam the push is left as it is
+                for (headset, looks) in [(false, false), (false, true), (true, true)] {
+                    assert_eq!(crate::mouse::pad_turn(0.7, headset, looks, mode, inverted), 0.7);
+                }
+                let Some(held) = went(push, false) else { return };
+                let snap = went(push, true).unwrap();
+                assert!(held > 0.05 && snap > 0.05, "mode {mode}, inverted {inverted}: {held} {snap}");
+                let mut w = open_ground().unwrap();
+                for view_kept in [true, false] {
+                    w.frame_with([0.0; 4], w.scene.time + 33, &Client { view_kept, ..c }, true);
+                    assert_eq!(w.reach.steered, view_kept, "a wall swings no headset's view round");
+                }
+                if push < 0.0 {
+                    assert!(went(1.0, false).unwrap() < -0.05, "the control, mode {mode}");
+                }
+            }
+        }
+    }
+
     /// A login stands where the dump puts it, as `Msg000D`'s `SetLocation`
     /// does, and stays on that floor as the walk goes on: in Gilgash's
     /// stall (its roof at 70) and on Neriak's plaza (underground). A world
@@ -2186,6 +2370,43 @@ pub(crate) mod tests {
         assert!(fast > console_speed * 1.03, "the control: once a frame drawn at 165 runs {fast}, the console {console_speed}");
     }
 
+    /// A run in a headset at 80 a second and at half that, each frame begun
+    /// up to 6 ms late: drawn by the headset's times (`vr::pace`) the eye goes
+    /// as far each frame as the time it is shown for; by the clock, the
+    /// control, it is milliseconds out, the world's shake (2026-12-27).
+    #[test]
+    fn a_run_in_a_headset_goes_in_even_steps() {
+        let go = Controls { fwd: 1.0, ..Default::default() };
+        for every in [1, 2] {
+            let out = |by_shown: bool| {
+                let mut w = open_ground()?;
+                let (t0, period) = (w.scene.time as f64, 12.5 * every as f64);
+                let mut pace = crate::vr::pace::Pace::default();
+                let mut eyes = Vec::new();
+                for k in 1..=(6000.0 / period) as u64 {
+                    let shown = k as f64 * period;
+                    let late = ((k.wrapping_mul(2654435761) >> 7) % 31) as f64 / 5.0;
+                    let paced = pace.frame(t0 + shown + late, Some((shown * 1e6) as i64));
+                    if by_shown {
+                        w.frame_past(paced.fract());
+                    }
+                    w.frame(go, if by_shown { paced } else { t0 + shown + late } as i64);
+                    eyes.push(w.eye_position());
+                }
+                // the last half, at a full run: each step as ms of it
+                let steps: Vec<f32> = eyes[eyes.len() / 2..].windows(2).map(|e| (e[1] - e[0]).length()).collect();
+                let mean = steps.iter().sum::<f32>() / steps.len() as f32;
+                assert!(mean > 0.0, "it runs");
+                Some(steps.iter().map(|s| (s / mean - 1.0).abs() * period as f32).fold(0.0, f32::max))
+            };
+            let (Some(clock), Some(shown)) = (out(false), out(true)) else { return };
+            eprintln!("{} a second: steps up to {clock:.1} ms out by the clock, {shown:.1} by the headset", 80 / every);
+            assert!(clock > 4.0, "the control: by the clock {clock} ms out");
+            // (what is left is the walk's own: its frames are 32 or 34 ms)
+            assert!(shown < if every == 1 { 0.9 } else { 1.5 }, "by the headset's times {shown} ms out");
+        }
+    }
+
     /// The game clock's step into each console frame is VITimer's: 32 or
     /// 34, three in five 32, an even count summing to 983.04 a second.
     #[test]
@@ -2235,6 +2456,44 @@ pub(crate) mod tests {
             ran += (n > 30 && m.cam.walk.committed.loco_state == 3) as usize;
         }
         assert!(ran > 50, "the control: on the milliseconds it reads a run on {ran} of 150 frames");
+    }
+
+    /// Six seconds' run on the controller's left stick pushed all the way, `lean`
+    /// degrees right of straight up, through the pad's own bytes, in camera
+    /// `mode`: how far (m) to the right of where the view looked it went, and
+    /// how far (degrees) the body turned.
+    fn leaned_run(mode: i32, lean: f32) -> Option<(f32, f32)> {
+        let mut w = open_ground()?;
+        w.cam.set_camera_mode(mode);
+        let c = crate::controls::Client::default();
+        let (x, y) = lean.to_radians().sin_cos();
+        let d = crate::input::Report { sticks: [0.0, 0.0, x, -y], ..Default::default() }.data();
+        let keys = std::array::from_fn(|i| vi::pad::scale_stick::<Ee>(d[4 + i]).0);
+        let t0 = w.scene.time;
+        (1..=30).for_each(|k| { w.frame_with([0.0; 4], drawn_at(t0, 60.0, 0.0, k), &c, true); });
+        let (from, ahead) = (w.cam.walk.phys.position.to_array(), Vec3::from(w.eye.direction.to_array()));
+        let was = w.cam.walk.phys.angles.x.0;
+        (31..=390).for_each(|k| { w.frame_with(keys, drawn_at(t0, 60.0, 0.0, k), &c, true); });
+        let went = Vec3::from(w.cam.walk.phys.position.to_array()) - Vec3::from(from);
+        assert!(went.length() > 30.0, "it ran: {went}");
+        Some((went.dot(ahead.cross(Vec3::Y).normalize()), (w.cam.walk.phys.angles.x.0 - was).to_degrees()))
+    }
+
+    /// A run is straight in every camera with the stick straight up, and with a
+    /// thumb leaning as far to a side as a DualShock 2 let it (18 degrees:
+    /// `input::sideways`). The control: leaned further it goes to that side.
+    #[test]
+    fn a_thumb_a_little_to_a_side_runs_straight() {
+        for mode in 0..4 {
+            for lean in [0.0, 14.0, -14.0, 18.0, -18.0] {
+                let Some((off, turned)) = leaned_run(mode, lean) else { return };
+                assert!(off.abs() < 0.05 && turned.abs() < 0.1, "mode {mode}, {lean} degrees: {off} m to the right, turned {turned}");
+            }
+            for lean in [25.0, -25.0] {
+                let (off, _) = leaned_run(mode, lean).unwrap();
+                assert!(off * lean.signum() > 3.0, "the control, mode {mode}, {lean} degrees: {off}");
+            }
+        }
     }
 
     /// The farthest and the root mean square (mm) the places drawn are off

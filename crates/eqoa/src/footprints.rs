@@ -14,9 +14,11 @@
 //! where the body is posed (`Walker::treads`, `Puppet::treads`).
 //!
 //! When: the feet's lead on each other along the way the body moves goes up and
-//! down once a stride, and turns where the foot in front comes down
-//! (`Gait::step`). It needs no clip's timing, so it holds for every body, gait
-//! and direction, and for Feet on Slopes on or off.
+//! down once a stride, and turns as the foot in front comes down (`Gait::step`);
+//! its print is where it was once it came down no further (`Coming`), for in a
+//! bounding run (a dwarf's, a gnome's, a halfling's, a troll's, an ogre's) it is
+//! still well over the ground as its lead turns. It needs no clip's timing, so it
+//! holds for every body, gait and direction, and for Feet on Slopes on or off.
 //!
 //! Where: the terrain's own triangles (`Land`), as the zone draws them: the
 //! decal is the foot's rectangle cut to the triangles under it, so it lies on
@@ -314,12 +316,66 @@ impl Gait {
     }
 }
 
+/// A foot where it is in one frame: its ankle and toe, the way the body faces,
+/// and its side of it (+1 or -1).
+#[derive(Clone, Copy, Debug)]
+struct Tread {
+    ankle: Vec3,
+    toe: Vec3,
+    face: Vec2,
+    side: f32,
+}
+
+impl Tread {
+    fn sole(&self) -> f32 {
+        self.ankle.y.min(self.toe.y)
+    }
+}
+
+/// A foot that has not come lower by its leg's `LOWER` for this long is down (ms).
+const DOWN_MS: i64 = 40;
+const LOWER: f32 = 0.01;
+/// One this much of its leg over the lowest it was has been down.
+const LIFTED: f32 = 0.03;
+
+/// A foot coming down, its lead on the other having turned: how low it has come,
+/// since when, and where it was then, by its height in the world and by its
+/// height over the body's own place. Either tells that it is down: on a hill the
+/// one goes on changing under a foot that is down, or the other does, by whether
+/// the legs are fitted to the slope (`feet`) and by whether it is up or down it.
+#[derive(Clone, Copy, Debug)]
+struct Coming {
+    foot: usize,
+    low: [(f32, i64, Tread); 2],
+}
+
+impl Coming {
+    fn new(foot: usize, tread: Tread, body: f32, now: i64) -> Self {
+        Coming { foot, low: [tread.sole(), tread.sole() - body].map(|h| (h, now, tread)) }
+    }
+
+    /// A frame later the foot is at `tread`, the body's place `body` high: where
+    /// it came down, once it has.
+    fn step(&mut self, tread: Tread, body: f32, leg: f32, now: i64) -> Option<Tread> {
+        let mut down = None;
+        for (low, h) in self.low.iter_mut().zip([tread.sole(), tread.sole() - body]) {
+            if h < low.0 - LOWER * leg {
+                *low = (h, now, tread);
+            } else if h > low.0 + LIFTED * leg || now - low.1 >= DOWN_MS {
+                down = down.or(Some(low.2));
+            }
+        }
+        down
+    }
+}
+
 /// One body, from frame to frame.
 #[derive(Default)]
 struct Body {
     key: Option<(usize, usize)>,
     legs: Option<Legs>,
     gait: Gait,
+    coming: Option<Coming>,
     last: Option<(Vec3, i64)>,
     /// its way across the ground (units a second), smoothed
     way: Vec2,
@@ -419,7 +475,7 @@ impl Footprints {
         let dt = (now - then) as f32 / 1000.0;
         let moved = (at - was).xz();
         if !can || !(0.0..0.5).contains(&dt) || moved.length() > JUMPED {
-            b.gait = Gait::default();
+            (b.gait, b.coming) = Default::default();
             b.way = Vec2::ZERO;
             return;
         }
@@ -430,27 +486,38 @@ impl Footprints {
         let up = Vec3::new(m.m[1].x.0, m.m[1].y.0, m.m[1].z.0).length();
         let leg = legs.hip_y * up;
         if b.way.length() < 0.6 * leg {
-            b.gait = Gait::default();
+            (b.gait, b.coming) = Default::default();
             return;
         }
         let node = |i: usize| v3(&m.mul_point(&cs.h.nodes[i].world.m[3].xyz()));
         let feet = legs.chain.map(|c| (node(c[2]), node(c[3])));
         let way = b.way.normalize();
         let lead = ((feet[0].0 + feet[0].1 - feet[1].0 - feet[1].1) * 0.5).xz().dot(way);
-        let Some(foot) = b.gait.step(lead, 0.06 * leg, 0.12 * leg) else { return };
-        let (ankle, toe) = feet[foot];
-        if b.trod[foot].is_some_and(|p| p.distance(ankle) < 0.3 * leg) {
-            return;
-        }
         let face = Vec2::new(m.m[2].x.0, m.m[2].z.0).normalize_or(way);
         // the first chain's side of the body, so the print's inside is
         // towards the other foot
         let across = Vec2::new(face.y, -face.x);
-        let side = if (ankle - feet[1 - foot].0).xz().dot(across) >= 0.0 { 1.0 } else { -1.0 };
+        let tread = |foot: usize| {
+            let (ankle, toe) = feet[foot];
+            Tread { ankle, toe, face, side: if (ankle - feet[1 - foot].0).xz().dot(across) >= 0.0 { 1.0 } else { -1.0 } }
+        };
+        let turned = b.gait.step(lead, 0.06 * leg, 0.12 * leg);
+        let mut down = b.coming.as_mut().and_then(|c| c.step(tread(c.foot), at.y, leg, now).map(|t| (c.foot, t)));
+        if down.is_some() {
+            b.coming = None;
+        }
+        if let Some(foot) = turned {
+            // the other's turn already: the one before has been down
+            down = down.or(b.coming.map(|c| (c.foot, c.low[0].2)));
+            b.coming = Some(Coming::new(foot, tread(foot), at.y, now));
+        }
+        let Some((foot, Tread { ankle, toe, face, side })) = down else { return };
+        if b.trod[foot].is_some_and(|p| p.distance(ankle) < 0.3 * leg) {
+            return;
+        }
         let long = ((toe - ankle).xz().length() * 2.1).clamp(0.3 * leg, 0.5 * leg);
         let middle = (ankle.xz() + toe.xz()) * 0.5;
-        let sole = ankle.y.min(toe.y);
-        if let Some(p) = self.lay(middle, sole, leg, face, side, long, lib, world) {
+        if let Some(p) = self.lay(middle, ankle.y.min(toe.y), leg, face, side, long, lib, world) {
             self.prints.push_back(p);
             if self.prints.len() > MOST {
                 self.prints.pop_front();
@@ -866,6 +933,81 @@ mod tests {
         assert!((8..=16).contains(&snow), "snow: {snow} prints");
         assert_eq!(n(9118.0, 9964.0, HUMAN, true).unwrap(), (0, 0), "grass");
         assert_eq!(n(22400.0, 20500.0, HUMAN, false).unwrap(), (0, 0), "in the air, dead, in water, a Wisp, unseen");
+        crate::settings::testing::reset(false);
+    }
+
+    /// When its step sounds play.
+    struct Steps(i64, Vec<i64>);
+
+    impl vi::csprite::SoundSink for Steps {
+        fn play(&mut self, _: u32) -> i32 {
+            self.1.push(self.0);
+            -1
+        }
+        fn stop(&mut self, _: i32) {}
+        fn is_playing(&mut self, _: i32) -> bool {
+            false
+        }
+        fn set_volume(&mut self, _: i32, _: f32) {}
+        fn set_pan(&mut self, _: i32, _: f32) {}
+        fn set_pitch(&mut self, _: i32, _: i32) {}
+        fn rand(&mut self) -> i32 {
+            7
+        }
+    }
+
+    /// On the disc: every race's man and woman leave a print a step, walking and
+    /// running, at 240 and 30 frames a second, as many as their own clips' step
+    /// sounds. A dwarf, a gnome, a halfling, a troll and an ogre left few of them
+    /// running, the fewer the higher the frame rate (Live petition 8132).
+    #[test]
+    fn every_race_leaves_a_print_a_step_walking_and_running() {
+        set(true);
+        let Some((lib, mut w, file)) = world(22400.0, 20500.0) else { return };
+        w.zone_bounds.iter_mut().for_each(|b| (b.min.y, b.max.y) = (F::new(-1e4), F::new(1e4)));
+        let start = Vec3::new(22400.0, 0.0, 20500.0);
+        let mut f = Footprints::default();
+        f.begin(&lib, &w, file, start, 0);
+        while f.zones.values().any(|z| !z.todo.is_empty()) {
+            f.begin(&lib, &w, file, start, 0);
+        }
+        let races: [(&str, u32); 20] = [
+            ("human", 0x70D8_98C6), ("human f", 0x0D53_7335), ("elf", 0xD8D5_6FF8), ("elf f", 0xE189_19F7), ("dark elf", 0x7ED8_9DAA),
+            ("dark elf f", 0x8C9B_4B39), ("gnome", 0xA99C_6B15), ("gnome f", 0x4C40_84FC), ("dwarf", 0xAA5B_0447), ("dwarf f", 0x350B_FDBE),
+            ("troll", 0x4C6F_A532), ("troll f", 0x4DE3_2701), ("barbarian", 0x61CA_3EDF), ("barbarian f", 0xC44A_D516), ("halfling", 0xA3DB_3FE2),
+            ("halfling f", 0x8A27_A731), ("erudite", 0x320C_0B47), ("erudite f", 0x4F1A_3CBE), ("ogre", 0x8480_7490), ("ogre f", 0xACC0_0B4F),
+        ];
+        let mut wrong = Vec::new();
+        for (name, id) in races {
+            for (gait, speed) in [(1, 2.83f32), (3, 8.65)] {
+                for every in [4usize, 33] {
+                    let mut anims = AnimScene::<Ee>::default();
+                    let mut rand = Rand(1);
+                    let mut cs = load_csprite(&lib, lib.lookup(id as i32).unwrap(), &mut anims, &mut AnimCache::new(), &mut rand).unwrap();
+                    cs.set_locomotion(gait, &anims, &mut rand);
+                    (f.prints, f.bodies) = Default::default();
+                    let mut steps = Steps(0, Vec::new());
+                    for t in (0..2900i64).step_by(every) {
+                        anims.time = t;
+                        steps.0 = t;
+                        let z = start.z + t as f32 * speed / 1000.0;
+                        let y = crate::feet::world_ground(&mut w)(start.x, z, 400.0, -100.0).map_or(0.0, |g| g.0);
+                        let at = Vect3::of(start.x, y, z);
+                        cs.process_sounds(&at, &Vect3::of(0.0, 0.0, 1.0), &at, Some(&mut steps));
+                        cs.h.process(0, &anims);
+                        let m = cs.h.calc_trans_about_center(&Matrix44::transform(&Vect3::of(0.0, 0.0, 0.0), F::ONE, &at), &anims);
+                        f.begin(&lib, &w, file, start, t);
+                        f.body(0, &cs, &m, Vec3::new(start.x, y, z), true, &lib, &mut w);
+                    }
+                    // past the first stride, whose start is not seen
+                    let (laid, heard) = (f.prints.iter().filter(|p| p.born > 700).count(), steps.1.iter().filter(|&&t| t > 700).count());
+                    if laid.abs_diff(heard) > 1 {
+                        wrong.push(format!("{name}, gait {gait}, a frame every {every} ms: {laid} prints of {heard} steps"));
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
         crate::settings::testing::reset(false);
     }
 

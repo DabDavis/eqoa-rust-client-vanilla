@@ -472,6 +472,8 @@ const NUMBER_GAP: i32 = 3;
 /// marks and its health number) and marks over its role's icon and its health
 /// and power bars; the number, with Health Numbers on, left of the marks.
 fn draw_row(vui: &Vui, ui: &mut UiRaster, r: [i32; 4], row: &Row) {
+    // a name and a number: neither translated
+    let _keep = lang::keep();
     let font = ui.assets.font;
     let scale = font.map_or(1.0, |f| NAME_H / ui.ui.fonts[f].height.max(1) as f32);
     let (x, y) = (r[0] + 2, r[1]);

@@ -45,7 +45,9 @@
 //!
 //! Move Touch Pad opens the in-world layout editor. Drag a stick or button,
 //! or pinch to resize. Save keeps the preview and locks the controls. Cancel
-//! discards it. Older three-part layouts still supply the starting positions
+//! discards it. The window's two shapes, upright and sideways, each keep a
+//! layout of their own (`tall`; a phone player's arrows, placed upright, lay on
+//! one another sideways, 2026-12-30). Older three-part layouts still supply the starting positions
 //! for controls the player has not moved individually. Button Layout's Bottom (a GM's
 //! petition 2084) puts Select and Start low between the sticks (`lowered`).
 //!
@@ -202,13 +204,30 @@ pub struct Opts {
     pub moves: [[f32; 2]; 3],
     /// Individually placed controls, in ten-thousandths of their available
     /// travel across and down the screen. None follows the preset and any
-    /// older group move, including when the window rotates.
+    /// older group move.
     pub positions: Positions,
     /// Button Layout's Bottom (a GM's petition 2084: "a secondary
     /// one that moves the start and select buttons from the top of the screen
     /// to near the bottom in between the two joysticks"): Select and Start low
     /// between the sticks (`lowered`); off, Classic, where `layout` puts them
     pub low_start: bool,
+}
+
+/// What the editor changed, not yet kept: the sideways window's layout and the
+/// upright one's (`tall`'s index), none where it changed nothing.
+pub type Edit = [Option<Opts>; 2];
+
+/// Whether a `size` window is upright (taller than wide): its pad is laid out
+/// the upright way (`layout`), and by layout options of its own
+/// (`settings::ClientOptions::touch_shape`).
+pub fn tall(size: (u32, u32)) -> bool {
+    size.1 > size.0
+}
+
+/// `tall` of the window the pad was last drawn over, which the options' Touch
+/// Screen rows are of.
+pub fn tall_here() -> bool {
+    tall(WINDOW.with(|w| w.get()))
 }
 
 impl Default for Opts {
@@ -814,8 +833,9 @@ pub struct TouchPad {
     edit: bool,
     /// the fingers on the pad while it is edited
     grips: Vec<Grip>,
-    /// Preview shared by every gesture until Save or Cancel.
-    live: Option<Opts>,
+    /// Previews shared by every gesture until Save or Cancel, one a window
+    /// shape: turning the device part way keeps both, and Save keeps both.
+    live: Edit,
     /// a pinch under way: the fingers' distance and the sizes when the
     /// second came down
     pinch_from: Option<(f32, f32, f32)>,
@@ -909,7 +929,7 @@ impl Default for TouchPad {
             holds: false,
             edit: false,
             grips: Vec::new(),
-            live: None,
+            live: [None; 2],
             pinch_from: None,
             save_requested: false,
             save_failed: false,
@@ -934,7 +954,7 @@ impl TouchPad {
 
     /// The options it is drawn by: an edit's under way, else `opts`.
     pub fn drawn_opts(&self) -> Opts {
-        self.live.unwrap_or(self.opts)
+        self.live[tall(self.size) as usize].unwrap_or(self.opts)
     }
 
     pub fn set_edit(&mut self, active: bool) {
@@ -949,7 +969,7 @@ impl TouchPad {
         self.pinch_from = None;
         self.save_requested = false;
         self.save_failed = false;
-        self.live = None;
+        self.live = [None; 2];
         if active {
             self.shown = true;
             self.used = true;
@@ -964,10 +984,20 @@ impl TouchPad {
         set_editing(false);
     }
 
-    pub fn save_if_requested(&mut self, keep: impl FnOnce(&Opts) -> bool) {
+    /// The window's size now: a turned device's fingers in the editor are let
+    /// go of, since what they held is somewhere else.
+    fn fit(&mut self, size: (u32, u32)) {
+        if self.size != size {
+            self.grips.clear();
+            self.pinch_from = None;
+            self.size = size;
+        }
+    }
+
+    pub fn save_if_requested(&mut self, keep: impl FnOnce(&Edit) -> bool) {
         if !std::mem::take(&mut self.save_requested) { return; }
         let o = self.drawn_opts();
-        if keep(&o) {
+        if keep(&self.live) {
             self.opts = o;
             self.set_edit(false);
         } else {
@@ -980,11 +1010,7 @@ impl TouchPad {
         self.shown = true;
         self.used = true;
         note_used();
-        if self.size != size {
-            self.grips.clear();
-            self.pinch_from = None;
-            self.size = size;
-        }
+        self.fit(size);
         if self.edit {
             self.edit_touch(id, phase, at, size);
             return;
@@ -1081,7 +1107,7 @@ impl TouchPad {
                     match g.action {
                         Some(EditButton::Save) => self.save_requested = true,
                         Some(EditButton::Cancel) => self.set_edit(false),
-                        Some(EditButton::Reset) => self.live = Some(reset_opts(self.drawn_opts())),
+                        Some(EditButton::Reset) => self.live[tall(self.size) as usize] = Some(reset_opts(self.drawn_opts())),
                         None => {}
                     }
                 }
@@ -1105,7 +1131,7 @@ impl TouchPad {
         } else {
             return;
         }
-        self.live = Some(o);
+        self.live[tall(self.size) as usize] = Some(o);
     }
 
     /// The pad as the fingers hold it: the buttons touched, the sticks'
@@ -1312,6 +1338,10 @@ pub fn drawn_here(o: &Opts) -> Option<[f32; 2]> {
 /// put on the layer first (`TouchPad::textures`).
 pub fn draw_pad(ui: &mut Ui, device: &render::wgpu::Device, queue: &render::wgpu::Queue, touch: &mut TouchPad, size: (u32, u32), dim: bool, parts: Option<(&vi::ui::Vui, &crate::ui::UiAssets)>) {
     WINDOW.with(|w| w.set(size));
+    // turned since the last finger: the other shape's preview is drawn
+    if tall(touch.size) != tall(size) {
+        touch.fit(size);
+    }
     COVERED.with(|c| {
         let mut c = c.borrow_mut();
         c.clear();
@@ -1326,7 +1356,7 @@ pub fn draw_pad(ui: &mut Ui, device: &render::wgpu::Device, queue: &render::wgpu
     touch.textures(ui, device, queue);
     let mut glyphs: Vec<(i32, Glyph)> = Vec::new();
     if let Some((vui, assets)) = parts {
-        for b in layout(size, &touch.opts).buttons {
+        for b in layout(size, &touch.drawn_opts()).buttons {
             let e = vui.entry(b.glyph);
             let Some(tex) = assets.surface(vui.entry_id(&e)) else { continue };
             let (w, h) = ui.texture_size(tex);
@@ -2631,7 +2661,7 @@ mod tests {
                 assert!(p.edit && p.save_failed);
                 assert_eq!(p.opts, saved);
                 tap_bar(&mut p, EditButton::Save, SIZE);
-                p.save_if_requested(|o| *o == reset_opts(saved));
+                p.save_if_requested(|e| *e == [Some(reset_opts(saved)), None]);
                 assert_eq!(p.opts, reset_opts(saved));
             }
             assert!(!p.edit && !editing());
@@ -2647,6 +2677,34 @@ mod tests {
         p.touch(1, Phase::Ended, [900.0, 400.0], t, SIZE);
         assert_eq!(p.drawn_opts(), p.opts);
         assert!(!editing() && p.take_clicks().is_empty());
+    }
+
+    #[test]
+    fn turning_the_device_in_the_editor_keeps_both_layouts_apart() {
+        let (t, tall_size) = (Instant::now(), (1080, 2400));
+        let mut p = TouchPad::new(true);
+        set_editing(true);
+        p.set_edit(true);
+        let mut moved = Vec::new();
+        for size in [SIZE, tall_size] {
+            p.fit(size);
+            assert_eq!(p.drawn_opts(), p.opts, "{size:?}: not the other shape's preview");
+            let from = p.layout().buttons.iter().find(|b| b.bit == bit::UP).unwrap().at;
+            let to = [size.0 as f32 * 0.5, size.1 as f32 * 0.6];
+            p.touch(1, Phase::Started, from, t, size);
+            p.touch(1, Phase::Moved, to, t, size);
+            p.touch(1, Phase::Ended, to, t, size);
+            moved.push(p.drawn_opts());
+        }
+        assert_ne!(moved[0], moved[1]);
+        // back sideways its own preview is there still, and Save keeps both
+        p.fit(SIZE);
+        assert_eq!(p.drawn_opts(), moved[0]);
+        tap_bar(&mut p, EditButton::Save, SIZE);
+        let mut kept = [None; 2];
+        p.save_if_requested(|e| { kept = *e; true });
+        assert_eq!(kept, [Some(moved[0]), Some(moved[1])]);
+        assert!(!p.edit && !editing());
     }
 
     #[test]

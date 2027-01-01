@@ -23,6 +23,8 @@ const FIXTURE_SPELLS: [(&str, i64, i64, i64, i64, i64, i64, i64); 8] = [
 mod pc_window_test;
 #[path = "resized_hud_test.rs"]
 mod resized_hud_test;
+#[path = "language_shots_test.rs"]
+mod language_shots_test;
 #[path = "bag_view_test.rs"]
 mod bag_view_test;
 
@@ -73,6 +75,16 @@ pub(super) fn fixture_play() -> Play {
     p.add_chat("Offline fixture: mixed-class spell examples, not a player loadout.".into(), [1.0; 4]);
     p.add_chat("Friend: Ready for adventure?".into(), [1.0; 4]);
     p
+}
+
+/// Whether the disc `fixture_play`'s tables come from is here: a build
+/// machine has none, and a test that is not its own shot then skips.
+pub(super) fn has_disc() -> bool {
+    let here = crate::disc(None).is_ok();
+    if !here {
+        eprintln!("SKIP: no disc (EQOA_ISO)");
+    }
+    here
 }
 
 pub(super) fn offline_assets() -> (esf::Library, crate::viewer::Source, std::path::PathBuf) {
@@ -164,6 +176,35 @@ fn offline_pc_and_controller_hud_png() {
     }
 }
 
+/// The chat box with LFG's tab beside Main, unread and shown, and detached, in
+/// both interfaces.
+#[test]
+#[ignore = "manual offline GPU fixture: requires local disc and output directory"]
+fn offline_lfg_tab_png() {
+    let (mut lib, src, output) = offline_assets();
+    let script = crate::viewer::Script { ms: 1000, controls: Default::default() };
+    for (pc, shown, detached, name) in [(false, 0, false, "lfg-controller-main"), (false, 4, false, "lfg-controller"), (true, 0, false, "lfg-pc-main"), (true, 4, false, "lfg-pc"), (true, 0, true, "lfg-pc-detached"), (true, 4, false, "lfg-pc-narrow"), (true, 0, true, "lfg-pc-detached-narrow")] {
+        crate::settings::testing::reset(false);
+        crate::settings::set_ui_mode(pc).unwrap();
+        crate::settings::set_client(crate::settings::ClientOptions { chat_always: true, ..crate::settings::client() });
+        if detached { crate::settings::set_chat_detached(4, true).unwrap(); }
+        if name.ends_with("narrow") {
+            for t in [0, 4] { crate::settings::keep_chat_pane_size(t, 50, 5); }
+            crate::settings::set_chat_tab_name(4, "Grouping").unwrap();
+        }
+        let mut p = fixture_play();
+        // a box with its tab chosen, which the first frame keeps
+        let opts = crate::settings::client();
+        let mut chat = crate::chat::WndChat::new();
+        chat.set_tabs(opts.chat_tabs, opts.chat_tab_names);
+        chat.show_tab(shown);
+        p.wnd_chat = Some(chat);
+        p.add_chat("Friend tells LFG: Cleric and tank for Guk, level 30".into(), crate::chat::LFG_COLOR);
+        crate::viewer::shot_with(&mut lib, &src, None, Some(script), (960, 720), output.join(format!("{name}.png")).to_str().unwrap(), Some(p)).expect("LFG tab capture");
+    }
+    crate::settings::testing::reset(false);
+}
+
 #[test]
 #[ignore = "offline touch editor visual check with a local disc and output directory"]
 fn offline_touch_layout_editor_png() {
@@ -175,6 +216,18 @@ fn offline_touch_layout_editor_png() {
         crate::viewer::shot_with(&mut lib, &src, None, Some(script), size, output.join(name).to_str().unwrap(), Some(fixture_play())).expect("touch editor capture");
         crate::touch::set_editing(false);
     }
+    // the arrows and the left stick placed on an upright phone: sideways, one
+    // layout for both (as an older client.opt's is), then one of its own
+    let old = crate::settings::ClientOptions::from_text("touch_pos.left_stick=1150,9550\ntouch_pos.up=1940,6610\ntouch_pos.down=1940,7740\ntouch_pos.left=790,7175\ntouch_pos.right=3100,7175\n");
+    let own = old.with_touch_opts(false, &crate::touch::reset_opts(old.touch_opts(false)));
+    for (c, size, name) in [(old, (844, 390), "one-layout-sideways.png"), (own, (844, 390), "own-layout-sideways.png"), (own, (390, 844), "own-layout-upright.png")] {
+        crate::settings::set_client(c);
+        crate::touch::set_editing(true);
+        let script = crate::viewer::Script { ms: 512, controls: Default::default() };
+        crate::viewer::shot_with(&mut lib, &src, None, Some(script), size, output.join(name).to_str().unwrap(), Some(fixture_play())).expect("touch layout capture");
+        crate::touch::set_editing(false);
+    }
+    crate::settings::testing::reset(false);
 }
 
 /// The focus's power bar over a target box, and the Mercenary menu's overview
@@ -228,6 +281,7 @@ fn offline_macro_window_png() {
         ("macro-window-bad.png", false, Some("/target a very long name that goes past the end of the window's own row\n/autocast on")),
         ("macro-window-empty.png", true, Some("")),
         ("macro-kind.png", true, None),
+        ("command-lfg.png", true, None),
     ] {
         crate::settings::testing::reset(false);
         crate::settings::set_ui_mode(pc).unwrap();
@@ -248,7 +302,10 @@ fn offline_macro_window_png() {
             p.mode = 30;
             p.keyboard = pc;
             crate::editbox::keyboard_pressed();
-            p.quick.testing_macro(text, name.contains("edit"));
+            if !name.contains("command") { p.quick.testing_macro(text, name.contains("edit")); }
+            if name.contains("command") {
+                p.quick.testing_command(34);
+            }
         }
         let path = output.join(name);
         crate::viewer::shot_with(&mut lib, &src, None, Some(script), (1280, 960), path.to_str().unwrap(), Some(p)).expect("offline HUD capture");
@@ -493,4 +550,31 @@ fn offline_quest_journal_png() {
     let script = crate::viewer::Script { ms: 1000, controls: Default::default() };
     let path = output.join("offline-quest-journal.png");
     crate::viewer::shot_with(&mut lib, &src, None, Some(script), (960, 540), path.to_str().unwrap(), Some(p)).expect("journal capture");
+}
+
+/// Support's form as F3 opens it, its AI notice under Submit.
+#[test]
+#[ignore = "manual offline GPU fixture: requires local disc and output directory"]
+fn offline_support_form_png() {
+    let (lib, source, out) = offline_assets();
+    let mut p = fixture_play();
+    p.session.conn = None;
+    p.session.bug_reports = true;
+    let mut world = resized_hud_test::World::new(lib, &source, &mut p);
+    let size = (1280, 960);
+    for (name, reports) in [("support-form", true), ("support-form-other-server", false)] {
+        p.mode = 0;
+        p.session.bug_reports = true;
+        assert!(p.open_bug_report());
+        p.session.bug_reports = reports;
+        for _ in 0..20 {
+            world.frame(&mut p, size);
+        }
+        // the lists never come here: the form alone, not the wait's window
+        p.support.cs.state = 0;
+        for _ in 0..20 {
+            world.frame(&mut p, size);
+        }
+        crate::texpack::write_png(&out.join(format!("{name}.png")), size.0, size.1, &world.pixels(&mut p, size)).unwrap();
+    }
 }

@@ -56,6 +56,13 @@ const NEAR_TEXELS: f32 = 8.0;
 // its distance beside the pixel, by this share of the radius (`thickness`)
 const THICKNESS: f32 = 0.1;
 const STEEP: f32 = 3.0;
+// a texel's step along its surface, as a share of the radius: drawn in full
+// up to the first, not at all past the second (`fs_ao`)
+const FINE: f32 = 0.08;
+const COARSE: f32 = 0.3;
+// two depths alike to within this (four of a float's steps near 1) tell
+// nothing apart (`step_across`)
+const EVEN: f32 = 2.4e-7;
 // the view depths the stored key spans
 const KEY_RANGE: f32 = 512.0;
 // view depths the factor fades out over (the depth's steps grow with it)
@@ -126,16 +133,38 @@ fn fs_z(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     return vec4<f32>(0.0);
 }
 
-// The surface's normal at `c` facing the eye, from the positions either side
-// of it across (`l`, `r`) and down (`t`, `b`): on each axis the nearer one,
-// so it is not taken across an edge (and not one a border clamps onto `c`).
-fn normal_from(c: vec3<f32>, l: vec3<f32>, r: vec3<f32>, t: vec3<f32>, b: vec3<f32>) -> vec3<f32> {
-    let dl = c - l;
-    let dr = r - c;
-    let dt = c - t;
-    let db = b - c;
-    let dx = select(dr, dl, dot(dl, dl) > 0.0 && (dot(dl, dl) < dot(dr, dr) || dot(dr, dr) == 0.0));
-    let dy = select(db, dt, dot(dt, dt) > 0.0 && (dot(dt, dt) < dot(db, db) || dot(db, db) == 0.0));
+// One side of a pixel along an axis of the screen: the position next to it,
+// that one's depth, and the depth of the one beyond.
+struct Side {
+    at: vec3<f32>,
+    d: f32,
+    beyond: f32,
+};
+
+// The step along the surface at `c` (depth `d`) across the screen, from the
+// side `l` or the side `r` of it. A plane's depth runs evenly across the
+// screen, so the side whose two depths carry on to the pixel's own is the one
+// its surface goes on. The nearer of the two, taken before, is the other
+// surface where ground seen low meets a wall (the ground's next pixel lies
+// farther off than the wall's): a normal leaning into the wall, and a step
+// that says nothing of how much ground a pixel covers (`fs_ao`'s `shown`).
+// With nothing to choose between them (a face seen square on, its depths
+// alike to their last bits) the nearer one; never one a border clamps onto
+// `c`.
+fn step_across(c: vec3<f32>, d: f32, l: Side, r: Side) -> vec3<f32> {
+    let dl = c - l.at;
+    let dr = r.at - c;
+    let ll = dot(dl, dl);
+    let rr = dot(dr, dr);
+    if ll == 0.0 || rr == 0.0 {
+        return select(dl, dr, ll == 0.0);
+    }
+    let off = abs(2.0 * l.d - l.beyond - d) - abs(2.0 * r.d - r.beyond - d);
+    return select(dr, dl, select(off < 0.0, ll < rr, abs(off) <= EVEN));
+}
+
+// The surface's normal at `c` facing the eye, from its steps across and down.
+fn normal_from(c: vec3<f32>, dx: vec3<f32>, dy: vec3<f32>) -> vec3<f32> {
     var n = cross(dx, dy);
     let len2 = dot(n, n);
     if len2 < 1e-20 {
@@ -145,9 +174,15 @@ fn normal_from(c: vec3<f32>, l: vec3<f32>, r: vec3<f32>, t: vec3<f32>, b: vec3<f
     return select(n, -n, dot(n, c) > 0.0);
 }
 
-fn level0_position(h: vec2<i32>) -> vec3<f32> {
-    let s = level_at(0, h);
-    return position(vec2<i32>(s.xy), s.z);
+// The side of the small texel `h` toward `one`, and of the frame's pixel `p`.
+fn side(h: vec2<i32>, one: vec2<i32>) -> Side {
+    let s = level_at(0, h + one);
+    return Side(position(vec2<i32>(s.xy), s.z), s.z, level_at(0, h + 2 * one).z);
+}
+
+fn frame_side(p: vec2<i32>, one: vec2<i32>) -> Side {
+    let d = depth_at(p + one);
+    return Side(position(p + one, d), d, depth_at(p + 2 * one));
 }
 
 // A key in [0, 1] as two bytes' worth, and back.
@@ -190,6 +225,22 @@ fn thickness(v: vec3<f32>, vv: f32, ray: vec3<f32>, radius: f32) -> f32 {
     return 1.0 - smoothstep(0.0, THICKNESS * radius, toward - STEEP * beside);
 }
 
+// How much a sample's surface is trusted by how it is faced: nothing once it
+// comes toward the eye, going on outward (`b` a texel past `a`), more than
+// three times as fast as across the screen, ground seen under about 18
+// degrees. Only a row or two of such ground lies within the radius of a
+// wall's foot, and whether they counted (`thickness`) hung on how near the
+// foot they happened to land: the wall's half of the dots (`fs_ao`).
+fn faced(a: vec3<f32>, b: vec3<f32>) -> f32 {
+    if b.z >= 1.0 || all(a.xy == b.xy) {
+        return 1.0;
+    }
+    let wa = view_depth(vec2<i32>(a.xy), a.z);
+    let wb = view_depth(vec2<i32>(b.xy), b.z);
+    let across = distance(a.xy, b.xy) * wa / u.params.w;
+    return 1.0 - smoothstep(2.0, 4.0, (wa - wb) / max(across, 1e-6));
+}
+
 // The small pass: its pixel `h` stands for the frame's pixel at its
 // coordinates times the scale (the pyramid's level 0). A sample counts by how far above
 // the pixel's plane it is (a sine) and fades to nothing at the radius, so a
@@ -208,8 +259,16 @@ fn fs_ao(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     let c = hc.xyz / hc.w;
     let w = 1.0 / hc.w;
     let one = vec2<i32>(1, 0);
-    let n = normal_from(c, level0_position(h - one), level0_position(h + one), level0_position(h - one.yx), level0_position(h + one.yx));
+    let across = step_across(c, d, side(h, -one), side(h, one));
+    let down = step_across(c, d, side(h, -one.yx), side(h, one.yx));
+    let n = normal_from(c, across, down);
     let radius = u.params.x;
+    // Where a texel covers more ground than an edge's shadow is wide (ground
+    // seen low, from afar) there is no drawing the shadow: each row came out
+    // as dark as it happened to land near the edge, a row of dark dots along
+    // every such edge that crept with the camera (live petition 8359). It
+    // fades out as a texel's step along the surface nears the radius.
+    let shown = 1.0 - smoothstep(FINE, COARSE, sqrt(max(dot(across, across), dot(down, down))) / radius);
     // the radius in small texels here
     let reach = min(radius * u.params.w / max(w, 1e-3), REACH * u.size.y) / f32(1u << u.mode.y);
     var a = 1.0;
@@ -229,17 +288,21 @@ fn fs_ao(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
             // own place would be a point that is not there (above the ground
             // at the top edge, which then reads as filled)
             let q = clamp(h + vec2<i32>(round(dir * out)), vec2<i32>(0), last);
+            let way = dir;
             dir = vec2<f32>(dir.x * step.x - dir.y * step.y, dir.x * step.y + dir.y * step.x);
-            let sq = level_at(clamp(i32(floor(log2(max(out / NEAR_TEXELS, 1.0)))), 0, 3), q);
+            let l = clamp(i32(floor(log2(max(out / NEAR_TEXELS, 1.0)))), 0, 3);
+            let sq = level_at(l, q);
             if sq.z >= 1.0 {
                 continue;
             }
             let v = position(vec2<i32>(sq.xy), sq.z) - c;
+            // the surface there, one texel of the level farther out
+            let sf = level_at(l, clamp(h + vec2<i32>(round(way * (out + f32(1 << u32(l))))), vec2<i32>(0), last));
             let vv = dot(v, v);
             let rise = max(dot(v, n) * inverseSqrt(vv + 1e-8) - u.params.z, 0.0);
-            sum += rise * max(1.0 - vv / r2, 0.0) * thickness(v, vv, ray, radius);
+            sum += rise * max(1.0 - vv / r2, 0.0) * thickness(v, vv, ray, radius) * faced(sq, sf);
         }
-        a = max(1.0 - u.params.y * 2.0 * sum / f32(SAMPLES), 0.0);
+        a = max(1.0 - shown * u.params.y * 2.0 * sum / f32(SAMPLES), 0.0);
     }
     return vec4<f32>(a, pack_key(w / KEY_RANGE), 1.0);
 }
@@ -296,7 +359,8 @@ fn fs_apply(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     }
     if mode == 4u {
         let one = vec2<i32>(1, 0);
-        let n = normal_from(position(p, d), position(p - one, depth_at(p - one)), position(p + one, depth_at(p + one)), position(p - one.yx, depth_at(p - one.yx)), position(p + one.yx, depth_at(p + one.yx)));
+        let c = position(p, d);
+        let n = normal_from(c, step_across(c, d, frame_side(p, -one), frame_side(p, one)), step_across(c, d, frame_side(p, -one.yx), frame_side(p, one.yx)));
         return vec4<f32>(n * 0.5 + 0.5, 1.0);
     }
     let f = vec2<f32>(p) / f32(1u << u.mode.y);

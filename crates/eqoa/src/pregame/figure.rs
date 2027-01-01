@@ -255,6 +255,22 @@ impl Figure {
         self.asked = n.asked;
     }
 
+    /// The same character drawn otherwise (character select's list in another
+    /// look): dressed again where it stands, in `look` and `race_look`, with
+    /// `items` in its hands, its animation going on. False, and nothing changed,
+    /// when it is another body now: that one is made anew.
+    #[allow(clippy::too_many_arguments)]
+    pub fn redress(&mut self, lib: &Library, g: &mut Gpu, model: u32, look: vi::cust::Look, race_look: Option<net::raceopts::Look>, items: [u32; 3], now: i64) -> bool {
+        let Some(n) = Figure::new_dressed(lib, g, model, look, race_look, items, self.at, self.hpr, now) else { return false };
+        if (n.model, n.body) != (self.model, self.body) {
+            return false;
+        }
+        self.items = n.items;
+        self.held = None;
+        self.dress_as(n);
+        true
+    }
+
     /// Puts on the cape `want` (`cape`: a character's on a server with capes),
     /// or takes it off, when it changes: fitted to the figure's skeleton, in
     /// Frontiers' art, drawn on its palette. A cape no art or body fits is kept
@@ -325,6 +341,16 @@ impl Figure {
                 g.renderer.set_palette(g.queue, cape, &palette);
             }
         }
+    }
+
+    /// A frame of the display's between two of the game's, on its stage: the
+    /// camera on its way (`Stage::between`), the pose, and the particles of
+    /// the arena and of its hands, all at `now`.
+    pub fn between(&mut self, lib: &Library, g: &Gpu, st: &mut super::stage::Stage, now: i64) {
+        st.between(now);
+        self.pose(g, now);
+        st.particles_frame(lib, now);
+        self.particles_frame(lib, &st.eye.position, now);
     }
 
     /// The particles of the items in its hands one frame at `now`, for a
@@ -462,6 +488,74 @@ mod tests {
         assert_eq!(plain, disc, "white is plain: the disc's glow exactly");
         assert!(!disc.is_empty() && disc.iter().all(|c| c[0] <= c[1].max(c[2]) + 0.01), "the disc's glow is a pale white, not red: {:?}", disc.first());
         assert!(!red.is_empty() && red.iter().all(|c| c[0] > 3.0 * c[1].max(c[2]) || c[0] == 0.0), "crimson: {:?}", red.iter().find(|c| c[0] <= 3.0 * c[1].max(c[2])));
+    }
+
+    /// The same character drawn otherwise (`redress`, character select's list in
+    /// another look a moment after the first): dressed again in the middle of
+    /// its swing, the swing going on, in the new look and with what is in its
+    /// hands now. The control: another body changes nothing and says so (it is
+    /// made anew), and a figure made anew stands at its swing's start again.
+    /// Needs `run/eqoa.iso` (the pregame's files) and a graphics adapter.
+    #[test]
+    fn a_figure_dressed_again_swings_on() {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../run/eqoa.iso");
+        let Ok(mut iso) = iso::Iso::open(&path) else {
+            eprintln!("SKIP: no run/eqoa.iso");
+            return;
+        };
+        let _gpu = crate::GPU_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let instance = render::wgpu::Instance::new(render::wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&render::wgpu::RequestAdapterOptions::default())) else {
+            eprintln!("SKIP: no graphics adapter");
+            return;
+        };
+        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+        let mut renderer = render::Renderer::new(&device, &queue, render::TARGET_FORMAT);
+        let mut lib = Library::new();
+        for f in crate::pregame::client::FILES {
+            if let Some(c) = iso.read(f).ok().and_then(|b| esf::Container::open(b).ok()) {
+                lib.add(*f, c);
+            }
+        }
+        let mut g = Gpu { renderer: &mut renderer, device: &device, queue: &queue };
+        let (man, woman) = (vi::hash::hash_resource_id("HumanMale"), vi::hash::hash_resource_id("HumanFemale"));
+        let look = vi::cust::Look { hair: [1, 2, 3], face: 1, robe: -1, ..Default::default() };
+        let live = vi::cust::Look { armor: [2; 6], ..look };
+        let sword = [0x88EC_092D, 0, 0];
+        // a one-handed swing, as an armed character's at select
+        let swing = crate::pregame::client::select::attack_action([1, 0, 0], 0).expect("a sword's swing");
+        let made = |g: &mut Gpu, look, items, now| {
+            let mut f = Figure::new(&lib, g, man, look, items, [1.0, 2.0, 3.0], [0.5, 0.0, 0.0], now).unwrap();
+            f.set_action(swing);
+            f
+        };
+        // where its right hand is in the swing, and the clip it plays
+        let hand = |f: &mut Figure, g: &Gpu, now: i64| {
+            f.pose(g, now);
+            let cs = f.sprite.as_ref().unwrap();
+            let w = cs.h.nodes[cs.item_node(0).unwrap() as usize].world.m[3];
+            ([w.x.0, w.y.0, w.z.0], [cs.cur[0].anim, cs.cur[1].anim])
+        };
+        let far = |a: [f32; 3], b: [f32; 3]| (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f32>().sqrt();
+        let mut plain = made(&mut g, look, [0; 3], 0);
+        let mut f = made(&mut g, look, [0; 3], 0);
+        for t in (33..=462).step_by(33) {
+            hand(&mut plain, &g, t);
+            hand(&mut f, &g, t);
+        }
+        assert!(f.redress(&lib, &mut g, man, live, None, sword, 462), "the same body");
+        assert_eq!((f.look, f.items, f.at, f.hpr), (live, sword, [1.0, 2.0, 3.0], [0.5, 0.0, 0.0]));
+        assert!(!f.attached.is_empty(), "the sword in its hand");
+        let mut anew = made(&mut g, live, sword, 462);
+        let (on, _) = (hand(&mut plain, &g, 495), ());
+        let now = hand(&mut f, &g, 495);
+        assert_eq!(now.1, on.1, "the same clip");
+        assert!(far(now.0, on.0) < 1e-4, "the swing where it was: {now:?} against {on:?}");
+        let back = hand(&mut anew, &g, 495);
+        assert!(far(back.0, on.0) > 0.05, "the control: made anew, it starts over: {back:?} against {on:?}");
+        // the control: another body
+        assert!(!f.redress(&lib, &mut g, woman, look, None, [0; 3], 495));
+        assert_eq!((f.model, f.look, f.items), (man, live, sword), "left as it was");
     }
 
     /// A figure in a body one of the server's races wears holds its items as

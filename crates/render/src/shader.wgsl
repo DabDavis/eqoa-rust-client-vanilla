@@ -258,6 +258,31 @@ fn fog_rgb(rel: vec3<f32>) -> vec3<f32> {
     return sky_look(rel, frame.fog_color.rgb);
 }
 
+// A layer's colour in the fog. The game's own fog goes to every layer, as the
+// GS mixes it before the blend. A storm's (fog.w) lies on what is behind a
+// layer already, so one that adds its light to that, or takes it away
+// (flags.y 2), only fades by it: with the fog's colour in it a glow or an
+// armour's shine added the near white of a snowstorm once more, and stood out
+// of the storm as white (Live petitions 8113 and 8114).
+fn fogged(rgb: vec3<f32>, per_vertex: f32, rel: vec3<f32>) -> vec3<f32> {
+    let c = fog_rgb(rel);
+    let mixed = mix(c, rgb, storm_fog(per_vertex, rel));
+    if (layer.flags.y < 1.5) {
+        return mixed;
+    }
+    return max(mixed - c * storm_share(rel), vec3<f32>(0.0));
+}
+
+// How much of what is seen at `rel` from the eye is a storm's fog: 0 near or
+// with no storm, up to how much the fog is the storm's (`storm_fog`'s mix).
+// None on the sky (fog.w 2 and over).
+fn storm_share(rel: vec3<f32>) -> f32 {
+    if (frame.fog.w <= 0.0 || frame.fog.w > 1.5) {
+        return 0.0;
+    }
+    return min(frame.fog.w, 1.0) * clamp((length(rel) - frame.fog.x) / (frame.fog.y - frame.fog.x), 0.0, 1.0);
+}
+
 // The skin palette, `VIRStrip4`'s: four node matrices per vertex, weighted.
 // Unskinned models carry identities and bone 255 (unused). Its size is
 // `MAX_BONES` (lib.rs), which tests/skin_palette.rs holds this to.
@@ -334,6 +359,32 @@ fn ground_alpha(a: f32, rel: vec3<f32>) -> f32 {
     }
     if (layer.flags.w == -3.0 && dot(rel.xz, rel.xz) >= 900.0) { return 0.0; }
     return a;
+}
+
+// How much of a zone's flat decal, or a strip where two grounds meet, shows through Advanced Weather's snow
+// (`tempest`: frame.fog.z, 0 without, below it for sand): one facing up is
+// under it.
+fn snowed(normal: vec3<f32>, rel: vec3<f32>) -> f32 {
+    if (frame.fog.z == 0.0 || (layer.flags.w != -1.25 && layer.flags.w != -2.0)) {
+        return 1.0;
+    }
+    let up = normal.y * inverseSqrt(max(dot(normal, normal), 1e-12));
+    // as far as the snow is laid (`fs_ground`)
+    let near = 1.0 - smoothstep(300.0, 400.0, length(rel));
+    return 1.0 - abs(frame.fog.z) * smoothstep(0.6, 0.9, up) * near;
+}
+
+// A radial plant (or its pebbles) or a grown blade of grass under the same
+// snow or sand: dusted with it, the shades of its own colour `own` showing
+// through. The storm's ground pass is before the plants and takes a blade
+// for a body, so it reaches neither.
+fn dusted(rgb: vec3<f32>, own: vec3<f32>, light: vec3<f32>) -> vec3<f32> {
+    if (frame.fog.z == 0.0 || (layer.flags.w < 0.5 && layer.flags.w != -3.0)) {
+        return rgb;
+    }
+    let dust = select(vec3<f32>(0.72, 0.57, 0.36), vec3<f32>(0.90, 0.94, 1.0), frame.fog.z > 0.0);
+    let shade = 0.65 + 0.7 * dot(own, vec3<f32>(0.299, 0.587, 0.114));
+    return mix(rgb, dust * min(light * 1.4 * shade, vec3<f32>(1.0)), abs(frame.fog.z) * 0.72);
 }
 
 // Darkening of a rain-soaked diffuse surface plus the sky's broad
@@ -456,10 +507,12 @@ fn fs_main(i: VsOut) -> @location(0) vec4<f32> {
     if (layer.flags.y < 0.5 && alpha < 0.5) {
         discard;
     }
-    var rgb = ground_colour(tinted(texel.rgb), i.uv) * i.light;
+    let own = ground_colour(tinted(texel.rgb), i.uv);
+    var rgb = own * i.light;
     rgb = wet_ground(rgb, i.rel, select(face, -face, dot(face, i.rel) > 0.0));
+    rgb = dusted(rgb, own, i.light);
     if (frame.fog_color.w > 0.5) {
-        rgb = mix(fog_rgb(i.rel), rgb, storm_fog(i.fog, i.rel));
+        rgb = fogged(rgb, i.fog, i.rel);
     }
-    return vec4<f32>(rgb, alpha);
+    return vec4<f32>(rgb, alpha * snowed(select(face, -face, dot(face, i.rel) > 0.0), i.rel));
 }

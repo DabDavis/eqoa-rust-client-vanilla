@@ -108,6 +108,12 @@ const MOVING: f32 = 0.001;
 /// (`SetCameraStyle(3)`: `SetDefOrbitPitchAngle(0.2617994)`, 15 degrees).
 pub const GAME_PITCH: f32 = 0.261_799_4;
 
+/// Steep ground's lift of a tilted camera (`clear_pitch`): found by this
+/// many halvings (under 0.1 degrees), and held this far over it (about a
+/// degree) so the ground passing under a run does not touch it at once.
+const LIFT_STEPS: usize = 10;
+const LIFT_OVER: f32 = 0.02;
+
 /// What is thin to the camera (`thin`): the side probes run this far to
 /// either side of where the sweep met it (half the sphere across: a post
 /// 0.28 wide is clear of both wherever it was met), along lines this far
@@ -179,7 +185,14 @@ impl Reach {
         let (d0, f0, spring) = (cam.cur.dist, cam.cur.flags, zooming(cam));
         // the shake's sample as `Process` found it, for the eye made again
         let sample = cam.effect.sample;
+        // the pitch the player tilted to: steep ground lifts it only as far as
+        // it must, and gives it back (`lift`)
+        let alt = cam.alt_orbit_pitch;
+        if mode == 3 && cam.def_orbit_pitch != F::new(GAME_PITCH) {
+            lift(cam, scene);
+        }
         let mut eye = cam.process(scene);
+        cam.alt_orbit_pitch = alt;
         // steered, or tilted under the game's pitch, no swing round: the
         // camera comes in instead, as far as it must (the module's doc)
         let came_in = cam.camera_mode == 3 && (self.steered || cam.def_orbit_pitch < F::new(GAME_PITCH)) && come_in(cam, scene);
@@ -241,6 +254,57 @@ impl Reach {
     }
 }
 
+/// The follow orbit at a pitch the player tilted to, before its `Process`.
+/// The game's alternate pitch (60 degrees overhead, taken on steep ground
+/// where the default is blocked at the closest collision distance) is left
+/// only once the default is clear, which a low tilt never is on the flat
+/// either: the camera stayed up there looking down on the character, the
+/// mouse moving nothing seen, until first person and back (a report
+/// of 2026-12-28). So on steep ground the alternate is the lowest pitch that
+/// clears it (`clear_pitch`), and off it the camera goes back to the tilt.
+/// The caller puts the game's alternate back.
+fn lift<S: Scene<Ee>>(cam: &mut WalkCamera<Ee>, scene: &mut S) {
+    let steep = cam.walk.phys.landscape_normal.y < F::new(0.9);
+    if steep {
+        if cam.cur.dist <= cam.min_collision_dist
+            && let Some(p) = clear_pitch(cam, scene)
+        {
+            // a snap under way to the last one goes to this one
+            if cam.cur.flags & 8 != 0 && cam.cur.snap_pitch != cam.def_orbit_pitch {
+                cam.cur.snap_pitch = p;
+                cam.last.snap_pitch = p;
+            }
+            cam.alt_orbit_pitch = p;
+        }
+    } else if cam.cur.orbit.y != cam.def_orbit_pitch {
+        for s in [&mut cam.cur, &mut cam.last] {
+            s.snap_pitch = cam.def_orbit_pitch;
+            s.flags |= 8;
+        }
+    }
+}
+
+/// The lowest pitch between the default and the game's alternate at which
+/// the orbit is clear at its distance, and `LIFT_OVER` more; none when the
+/// default is clear or the alternate is not (the game's own way then).
+fn clear_pitch<S: Scene<Ee>>(cam: &WalkCamera<Ee>, scene: &mut S) -> Option<F<Ee>> {
+    let (mut lo, mut hi) = (cam.def_orbit_pitch, cam.alt_orbit_pitch);
+    let d = cam.cur.dist;
+    if !(lo < hi) || reach_at(cam, scene, lo, d).is_none() || reach_at(cam, scene, hi, d).is_some() {
+        return None;
+    }
+    let top = hi;
+    for _ in 0..LIFT_STEPS {
+        let mid = (lo + hi) * F::new(0.5);
+        if reach_at(cam, scene, mid, d).is_some() {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    Some(vimin(hi + F::new(LIFT_OVER), top))
+}
+
 /// The distance spring moving or pushed: the stick's zoom under way.
 fn zooming(cam: &WalkCamera<Ee>) -> bool {
     cam.cur.dist_force != F::ZERO || F::new(MOVING) < cam.cur.dist_vel.abs()
@@ -251,11 +315,16 @@ fn zooming(cam: &WalkCamera<Ee>) -> bool {
 /// first meets something: how far out along the orbit, or `None` when it
 /// reaches `dist` clear.
 pub fn reach<S: Scene<Ee>>(cam: &WalkCamera<Ee>, scene: &mut S, dist: F<Ee>) -> Option<F<Ee>> {
+    reach_at(cam, scene, cam.def_orbit_pitch, dist)
+}
+
+/// `reach` along the orbit at `pitch`.
+fn reach_at<S: Scene<Ee>>(cam: &WalkCamera<Ee>, scene: &mut S, pitch: F<Ee>, dist: F<Ee>) -> Option<F<Ee>> {
     let p = &cam.walk.phys;
     let mut from = p.position;
     from.y += cam.target_height;
     let mut dir = Vect3::<Ee>::default();
-    dir.hpr(cam.cur.orbit.x, -cam.def_orbit_pitch, F::ZERO);
+    dir.hpr(cam.cur.orbit.x, -pitch, F::ZERO);
     let mut to = p.position;
     to.y += cam.target_height;
     to.add_scaled(&dir, dist);
@@ -1338,5 +1407,85 @@ mod tests {
         let swung = game.iter().map(|&(want, _, after)| (after - want).abs()).fold(0.0, f32::max);
         assert!(swung > 1.0, "the control: the game's swings round the post: {swung} degrees");
     }
-}
 
+    /// A body at `h0` with ground rising `slope` degrees behind it and the
+    /// follow orbit 11 out, stood on by hand (the walk finds no floor in
+    /// these planes): `n` frames of `ms`, each with `dy` pixels of the
+    /// mouse's drag up and down (the left button's).
+    fn on_ground(cam: &mut WalkCamera<Ee>, reach: &mut Reach, sc: &mut super::testing::Planes, slope: f32, dy: f32, n: i64, ms: i64) {
+        for _ in 0..n {
+            sc.t += ms;
+            let up = slope.to_radians().cos();
+            cam.walk.phys.landscape_normal.y = F::new(up);
+            cam.walk.committed.landscape_normal.y = F::new(up);
+            crate::mouse::look_held(cam, [true, false], 0.0, dy, false, ms as f32 / 1000.0, false);
+            reach.process(cam, sc, ms as f32 / 1000.0);
+        }
+    }
+
+    /// The camera the steep ground behind took up over the head, at the
+    /// game's own pitch.
+    fn taken_up(at: [f32; 3], h0: f32, ms: i64) -> (WalkCamera<Ee>, Reach, super::testing::Planes) {
+        // the style chooses its angle on the flat, the slope then behind it
+        let mut sc = super::testing::Planes::slope(at, behind(h0), 0.0);
+        let mut cam = WalkCamera::<Ee>::default();
+        cam.init(Vect3::of(at[0], at[1], at[2]), Vect3::of(h0, 0.0, 0.0), &mut sc);
+        crate::camstyle::set_style(&mut cam, 3, None, &mut sc);
+        cam.set_orbit_distance(F::new(11.0));
+        sc.planes = super::testing::Planes::slope(at, behind(h0), 1.0).planes;
+        let mut reach = Reach::default();
+        on_ground(&mut cam, &mut reach, &mut sc, 45.0, 0.0, 3000 / ms, ms);
+        (cam, reach, sc)
+    }
+
+    /// Untouched, steep ground behind takes the camera up to the game's
+    /// alternate pitch; the mouse then moves it from there at once, either
+    /// way (a report of 2026-12-28: the view held looking down on
+    /// the character until first person and back).
+    #[test]
+    fn taken_up_by_a_slope_the_camera_still_answers_the_mouse() {
+        for ms in [33i64, 6] {
+            for dy in [4.0f32, -4.0] {
+                let (mut cam, mut reach, mut sc) = taken_up([100.0, 0.0, 100.0], 0.5, ms);
+                let up = cam.cur.orbit.y.0;
+                assert_eq!(up, cam.alt_orbit_pitch.0, "the game's own, {ms} ms");
+                on_ground(&mut cam, &mut reach, &mut sc, 45.0, dy, 4, ms);
+                let moved = cam.cur.orbit.y.0 - up;
+                assert!((moved - 4.0 * dy * 0.008).abs() < 1e-3, "{ms} ms, dragged {dy}: moved {moved}");
+            }
+        }
+    }
+
+    /// Tilted low, a steep slope takes the camera up only as far as the
+    /// slope needs, steadily; dragged lower still it stays there, and back
+    /// the other way it answers at once. Down on the flat again the view
+    /// comes back to the player's tilt by itself.
+    #[test]
+    fn tilted_low_a_slope_lifts_the_camera_as_it_must_and_lets_it_go() {
+        let (at, h0) = ([100.0, 0.0, 100.0], 0.5);
+        for ms in [33i64, 6] {
+            for tilt in [-std::f32::consts::FRAC_PI_4, -0.2, 0.1, 0.4] {
+                let (mut cam, mut reach, mut sc) = taken_up(at, h0, ms);
+                cam.set_def_orbit_pitch_angle(F::new(tilt));
+                on_ground(&mut cam, &mut reach, &mut sc, 45.0, 0.0, 2000 / ms, ms);
+                let start = cam.cur.orbit.x.0;
+                let held = cam.cur.orbit.y.0;
+                assert!(held > tilt && held < cam.alt_orbit_pitch.0 - 0.05, "{ms} ms, tilt {tilt}: {held}");
+                // dragged lower than the slope lets it, it stays
+                for _ in 0..40 {
+                    on_ground(&mut cam, &mut reach, &mut sc, 45.0, -4.0, 1, ms);
+                    assert!((cam.cur.orbit.y.0 - held).abs() < 0.01, "{ms} ms, tilt {tilt}: rocks, {} from {held}", cam.cur.orbit.y.0);
+                }
+                assert!((cam.cur.orbit.x.0 - start).abs() < 1e-3, "{ms} ms, tilt {tilt}: swung round");
+                let was = cam.cur.orbit.y.0;
+                on_ground(&mut cam, &mut reach, &mut sc, 45.0, 4.0, 5, ms);
+                assert!((cam.cur.orbit.y.0 - was - 0.16).abs() < 0.01, "{ms} ms, tilt {tilt}: back up {}", cam.cur.orbit.y.0 - was);
+                // onto the flat, the tilt as it was before the slope
+                cam.def_orbit_pitch = F::new(tilt);
+                sc.planes = super::testing::Planes::slope(at, behind(h0), 0.0).planes;
+                on_ground(&mut cam, &mut reach, &mut sc, 0.0, 0.0, 3000 / ms, ms);
+                assert_eq!(cam.cur.orbit.y.0, tilt, "{ms} ms: free on the flat");
+            }
+        }
+    }
+}

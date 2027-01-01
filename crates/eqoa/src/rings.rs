@@ -118,16 +118,29 @@ pub struct Track<M: Model> {
     pub color: [F<M>; 4],
     /// the palette's layer colours, by material then layer
     pub layers: Vec<Vec<[u8; 4]>>,
-    /// the passes the last of the game's frames made, which the frames
-    /// between draw (the first material's second layer eased twice that
-    /// frame, its first once: they cannot be made again without easing)
+    /// the passes the last of the game's frames made (the first material's
+    /// second layer eased twice that frame, its first once: they cannot be
+    /// made again without easing), and the frame's before it: the frames
+    /// between draw from the one toward the other
     last: Option<[Pass<M>; 2]>,
+    before: Option<[Pass<M>; 2]>,
+}
+
+impl<M: Model> Pass<M> {
+    /// This pass gone `part` of the way to `to`: its scale and its colours.
+    fn toward(&self, to: &Self, part: f32) -> Self {
+        let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * part).round() as u8;
+        Pass {
+            scale: self.scale + (to.scale - self.scale) * f(part),
+            colors: self.colors.iter().zip(&to.colors).map(|(a, b)| a.iter().zip(b).map(|(a, b)| std::array::from_fn(|k| mix(a[k], b[k]))).collect()).collect(),
+        }
+    }
 }
 
 impl<M: Model> Track<M> {
     /// The constructor's (and `EnterGameLoad`'s -1) state over a palette.
     pub fn new(layers: Vec<Vec<[u8; 4]>>) -> Self {
-        Track { id: u32::MAX, t: f(1.2), p154: 0, color: grey(), layers, last: None }
+        Track { id: u32::MAX, t: f(1.2), p154: 0, color: grey(), layers, last: None, before: None }
     }
 
     /// `UpdateGame` with nothing to track (no target, no actor, the HUD off).
@@ -136,7 +149,7 @@ impl<M: Model> Track<M> {
         self.t = f(1.2);
         self.color = grey();
         self.p154 = 0;
-        self.last = None;
+        (self.last, self.before) = (None, None);
     }
 
     /// `TrackTarget` for target `id`, its rings at `at`: the billboard (the
@@ -147,16 +160,16 @@ impl<M: Model> Track<M> {
     /// screen. `con`: `m_p2BB70` while the target info is valid. `dt`: the
     /// particle system's frame delta. `step`: one of the game's frames
     /// (`frames.rs`); the clock and the colour's easing (a twentieth a call)
-    /// move only then, and between them the rings are placed for the view
-    /// with the passes as the last frame left them.
+    /// move only then. `part`: how far to draw the passes from the frame's
+    /// before to the last one's (`frames::Between`; 1, the last as it is).
     #[allow(clippy::too_many_arguments)]
-    pub fn track(&mut self, id: u32, hide_self: bool, at: &Vect3<M>, on_screen: bool, look: &Look<M>, con: Option<u8>, dt: F<M>, step: bool) -> Option<(Matrix44<M>, [Pass<M>; 2])> {
+    pub fn track(&mut self, id: u32, hide_self: bool, at: &Vect3<M>, on_screen: bool, look: &Look<M>, con: Option<u8>, dt: F<M>, step: bool, part: f32) -> Option<(Matrix44<M>, [Pass<M>; 2])> {
         if hide_self {
             self.t = f(0.2);
             self.color = grey();
             self.id = id;
             self.p154 = 0;
-            self.last = None;
+            (self.last, self.before) = (None, None);
             return None;
         }
         if !on_screen {
@@ -167,7 +180,7 @@ impl<M: Model> Track<M> {
             self.color = grey();
             self.id = id;
             self.p154 = 0;
-            self.last = None;
+            (self.last, self.before) = (None, None);
         }
         let cp = look.position;
         let mut d = Vect3::new(at.x - cp.x, at.y - cp.y, at.z - cp.z);
@@ -190,8 +203,8 @@ impl<M: Model> Track<M> {
                 Vect4::new(d.x, d.y, d.z, F::ONE),
             ],
         };
-        if !step && let Some(p) = &self.last {
-            return Some((rot, p.clone()));
+        if !step && self.last.is_some() {
+            return Some((rot, self.passes(part)?));
         }
         if step {
             self.t -= dt * f(2.5);
@@ -230,9 +243,20 @@ impl<M: Model> Track<M> {
         }
         let second = Pass { scale: F::ONE - (self.t - f(0.2)), colors: self.layers.clone() };
         if step {
-            self.last = Some([first.clone(), second.clone()]);
+            self.before = self.last.replace([first, second]);
+            return Some((rot, self.passes(part)?));
         }
         Some((rot, [first, second]))
+    }
+
+    /// The passes to draw: `part` of the way from the frame's before to the
+    /// last one's; the last one's own when it is a target's first.
+    fn passes(&self, part: f32) -> Option<[Pass<M>; 2]> {
+        let last = self.last.as_ref()?;
+        match &self.before {
+            Some(b) if part < 1.0 => Some(std::array::from_fn(|k| b[k].toward(&last[k], part))),
+            _ => Some(last.clone()),
+        }
     }
 }
 
@@ -314,6 +338,8 @@ pub struct Rings {
     looked: usize,
     track: Option<Track<Ee>>,
     delta: Delta<Ee>,
+    /// how far the display is between two of the game's frames
+    between: crate::frames::Between,
     /// `m_p2BB70`: the con colour of the last target info (the
     /// constructor's 2)
     pub con: Option<u8>,
@@ -338,6 +364,7 @@ impl Rings {
         let now = walker.scene.time;
         // the particle system's delta, a frame of the game's at a time
         let dt = if step { self.delta.step(now) } else { F::ZERO };
+        let part = self.between.part(now, step);
         if self.sprite.is_none() && self.looked != lib.files.len() {
             self.looked = lib.files.len();
             self.sprite = Sprite::load(lib);
@@ -355,7 +382,7 @@ impl Rings {
         let at = aim.slot4.unwrap_or(aim.pos);
         let look = Look::new(walker.eye.position, walker.eye.direction);
         let con = if info_valid { Some(self.con.unwrap_or(2)) } else { None };
-        let Some((rot, passes)) = track.track(aim.id, hide_self, &Vect3::of(at[0], at[1], at[2]), on_screen(view_proj, at), &look, con, dt, step) else { return Vec::new() };
+        let Some((rot, passes)) = track.track(aim.id, hide_self, &Vect3::of(at[0], at[1], at[2]), on_screen(view_proj, at), &look, con, dt, step, part) else { return Vec::new() };
         // VIHSprite::Raster, twice: the pose at the scene's time, the centre
         // transform, each attachment at its node
         sprite.anims.time = now;
@@ -445,11 +472,11 @@ mod tests {
     fn the_rings_scale_in_and_settle() {
         let mut t = Track::<Ieee>::new(palette());
         let at = Vect3::of(0.0, 0.0, 5.0);
-        let (_, p) = t.track(7, false, &at, true, &look(), None, f(0.0), true).unwrap();
+        let (_, p) = t.track(7, false, &at, true, &look(), None, f(0.0), true, 1.0).unwrap();
         assert_eq!((p[0].scale.0, p[0].colors[0][0][3], p[0].colors[1][0][3]), (0.0, 255, 255));
         assert_eq!((p[1].scale.0, p[1].colors[0][0][3], p[1].colors[1][0][3]), (0.0, 0, 255));
         // 0.2 s on: the clock at 0.7, t - 0.2 = 0.5, its square a quarter
-        let (_, p) = t.track(7, false, &at, true, &look(), None, f(0.2), true).unwrap();
+        let (_, p) = t.track(7, false, &at, true, &look(), None, f(0.2), true, 1.0).unwrap();
         assert!((t.t.0 - 0.7).abs() < 1e-6, "{:?}", t.t);
         assert!((p[0].scale.0 - 0.75 * 2.2).abs() < 1e-6, "{:?}", p[0].scale);
         assert_eq!((p[0].colors[0][0][3], p[0].colors[1][0][3]), (63, 63));
@@ -458,7 +485,7 @@ mod tests {
         // so the ring's alpha is 63, not 64
         assert_eq!((p[1].colors[0][0][3], p[1].colors[0][1][3], p[1].colors[1][0][3]), (63, 63, 63));
         // and settled: the ring at its size and half alpha, the rest gone
-        let (_, p) = t.track(7, false, &at, true, &look(), None, f(1.0), true).unwrap();
+        let (_, p) = t.track(7, false, &at, true, &look(), None, f(1.0), true, 1.0).unwrap();
         assert_eq!(t.t.0, 0.2);
         assert_eq!((p[0].scale.0, p[0].colors[0][0][3], p[0].colors[1][0][3]), (2.2, 0, 0));
         assert_eq!((p[1].scale.0, p[1].colors[0][0][3], p[1].colors[1][0][3]), (1.0, 128, 0));
@@ -475,9 +502,9 @@ mod tests {
     fn the_first_material_eases_once_a_layer() {
         let mut t = Track::<Ieee>::new(palette());
         let at = Vect3::of(0.0, 0.0, 5.0);
-        let (_, p) = t.track(7, false, &at, true, &look(), None, f(0.0), true).unwrap();
+        let (_, p) = t.track(7, false, &at, true, &look(), None, f(0.0), true, 1.0).unwrap();
         assert_eq!(p[0].colors[0][0][..3], [127, 127, 127], "grey until the info comes");
-        let (_, p) = t.track(7, false, &at, true, &look(), Some(0), f(0.0), true).unwrap();
+        let (_, p) = t.track(7, false, &at, true, &look(), Some(0), f(0.0), true, 1.0).unwrap();
         // red: 0.5 -> 0.525 -> 0.54875; green and blue 0.5 -> 0.475 -> 0.45125
         let one = 0.5f32 + (1.0 - 0.5) * 0.05;
         let two = one + (1.0 - one) * 0.05;
@@ -490,7 +517,7 @@ mod tests {
         assert_ne!((one * 255.0) as i32 as u8, (two * 255.0) as i32 as u8);
         // an index past the table eases nothing (the game reads past it)
         let before = t.color;
-        t.track(7, false, &at, true, &look(), Some(9), f(0.0), true).unwrap();
+        t.track(7, false, &at, true, &look(), Some(9), f(0.0), true, 1.0).unwrap();
         assert_eq!(t.color, before);
     }
 
@@ -510,9 +537,9 @@ mod tests {
                 let ms = (k as f64 * 1000.0 / hz) as i64;
                 let step = clock.due(ms as f64) || !gated;
                 let dt = if step { d.step(ms) } else { F::ZERO };
-                let (_, p) = t.track(7, false, &at, true, &look(), Some(0), dt, step).unwrap();
+                let (_, p) = t.track(7, false, &at, true, &look(), Some(0), dt, step, 1.0).unwrap();
                 if !step {
-                    assert_eq!(Some(&p), last.as_ref(), "between the game's frames, the last frame's passes");
+                    assert_eq!(Some(&p), last.as_ref(), "between the game's frames, the last frame's passes, drawn whole");
                 }
                 last = Some(p);
             }
@@ -527,13 +554,46 @@ mod tests {
         assert!(red > red30 + 0.1, "{red} against {red30}");
     }
 
+    /// On a display faster than the game the rings close in a little every
+    /// frame it draws, not once in five (live petition 8360): from a new
+    /// target on, the first ring's size grows by an even share a frame and
+    /// ends at its own; at 30 Hz each frame is the game's own, as it is made.
+    #[test]
+    fn the_rings_move_on_every_frame_of_the_display() {
+        let run = |hz: f64, smooth: bool| -> Vec<f32> {
+            let mut t = Track::<Ieee>::new(palette());
+            let mut d = Delta::<Ieee>::default();
+            let mut clock = crate::frames::Frames::default();
+            let mut between = crate::frames::Between::default();
+            let at = Vect3::of(0.0, 0.0, 5.0);
+            (0..(hz * 0.6) as i64)
+                .map(|k| {
+                    let ms = (k as f64 * 1000.0 / hz).round() as i64;
+                    let step = clock.due(ms as f64);
+                    let dt = if step { d.step(ms) } else { F::ZERO };
+                    let part = between.part(ms, step);
+                    let (_, p) = t.track(7, false, &at, true, &look(), Some(0), dt, step, if smooth { part } else { 1.0 }).unwrap();
+                    p[1].scale.0
+                })
+                .collect()
+        };
+        let still = |v: &[f32]| v.windows(2).take_while(|w| w[1] < 1.0).filter(|w| w[0] == w[1]).count();
+        let at165 = run(165.0, true);
+        assert!(at165.windows(2).all(|w| w[1] >= w[0]) && *at165.last().unwrap() == 1.0, "{at165:?}");
+        assert!(still(&at165) <= 6, "still for {} of the frames it grows in: {at165:?}", still(&at165));
+        // control: drawn as the last of the game's frames left them, still on
+        // four frames of five
+        assert!(still(&run(165.0, false)) > 40);
+        assert_eq!(run(30.0, true), run(30.0, false), "at the game's own rate, as it is made");
+    }
+
     /// The rings go along the line to the target, at its distance less one,
     /// but no further than 9 and no nearer than 2.
     #[test]
     fn the_rings_are_pulled_toward_the_camera() {
         let at_dist = |d: f32| {
             let mut t = Track::<Ieee>::new(palette());
-            let (rot, _) = t.track(7, false, &Vect3::of(0.0, 0.0, d), true, &look(), None, f(0.0), true).unwrap();
+            let (rot, _) = t.track(7, false, &Vect3::of(0.0, 0.0, d), true, &look(), None, f(0.0), true, 1.0).unwrap();
             rot.m[3].z.0
         };
         assert_eq!(at_dist(50.0), 9.0);
@@ -549,7 +609,7 @@ mod tests {
     fn the_rings_face_the_camera() {
         let l = Look::<Ieee>::new(Vect3::of(1.0, 2.0, 3.0), Vect3::of(1.0, 0.0, 0.0));
         let mut t = Track::<Ieee>::new(palette());
-        let (rot, _) = t.track(7, false, &Vect3::of(11.0, 2.0, 3.0), true, &l, None, f(0.0), true).unwrap();
+        let (rot, _) = t.track(7, false, &Vect3::of(11.0, 2.0, 3.0), true, &l, None, f(0.0), true, 1.0).unwrap();
         // looking along +x: forward x, right = x × y = z, up = z × x = y
         assert_eq!(rot.m[0].xyz().to_array(), [0.0, 0.0, 1.0]);
         assert_eq!(rot.m[1].xyz().to_array(), [0.0, 1.0, 0.0]);
@@ -565,19 +625,19 @@ mod tests {
     fn hidden_off_screen_new_and_none() {
         let mut t = Track::<Ieee>::new(palette());
         let at = Vect3::of(0.0, 0.0, 5.0);
-        assert!(t.track(1, true, &at, true, &look(), Some(5), f(0.0), true).is_none());
+        assert!(t.track(1, true, &at, true, &look(), Some(5), f(0.0), true, 1.0).is_none());
         assert_eq!((t.id, t.t.0, t.color[0].0), (1, 0.2, 0.5));
-        let (_, p) = t.track(1, false, &at, true, &look(), None, f(0.0), true).unwrap();
+        let (_, p) = t.track(1, false, &at, true, &look(), None, f(0.0), true, 1.0).unwrap();
         assert_eq!(p[1].colors[0][0][3], 128, "settled at once");
-        t.track(2, false, &at, true, &look(), None, f(0.1), true).unwrap();
+        t.track(2, false, &at, true, &look(), None, f(0.1), true, 1.0).unwrap();
         let clock = t.t;
-        assert!(t.track(2, false, &at, false, &look(), Some(5), f(0.1), true).is_none());
+        assert!(t.track(2, false, &at, false, &look(), Some(5), f(0.1), true, 1.0).is_none());
         assert_eq!((t.id, t.t), (2, clock), "off the screen the clock stands still");
         assert!((clock.0 - 1.2).abs() < 1e-6 || clock.0 < 1.2);
         t.reset();
         assert_eq!((t.id, t.t.0, t.p154), (u32::MAX, 1.2, 0));
         // control: had the hidden branch drawn, the first call returns Some
-        assert!(Track::<Ieee>::new(palette()).track(1, false, &at, true, &look(), None, f(0.0), true).is_some());
+        assert!(Track::<Ieee>::new(palette()).track(1, false, &at, true, &look(), None, f(0.0), true, 1.0).is_some());
     }
 
     /// The renderer's depth runs 0..1: a point in front of the camera is on
