@@ -30,6 +30,10 @@ use crate::{DEPTH_FORMAT, Draw, GpuGroup, Part, Renderer, Shade, in_view, lit, m
 /// on have their position marked (`placed`).
 static MARKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+pub(crate) fn mark_from_now_on() {
+    MARKED.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// A lit module's text as it is made: where the depth is drawn first, its
 /// vertex's position `@invariant`, so that no compiler works it out in two ways
 /// in two programs. Elsewhere the text as it is.
@@ -59,7 +63,6 @@ pub(crate) fn built_in(info: &wgpu::AdapterInfo) -> bool {
 
 impl DepthFirst {
     pub(crate) fn new(device: &wgpu::Device, layouts: [&wgpu::BindGroupLayout; 3], glow: Option<&skyglow::SkyGlow>, format: wgpu::TextureFormat) -> DepthFirst {
-        MARKED.store(true, std::sync::atomic::Ordering::Relaxed);
         let module = crate::kept::shader_module(device, wgpu::ShaderModuleDescriptor { label: Some("lit"), source: wgpu::ShaderSource::Wgsl(placed(lit::LIT_WGSL).into()) });
         let layout = crate::kept::pipeline_layout(device, &wgpu::PipelineLayoutDescriptor {
             label: Some("depth first"),

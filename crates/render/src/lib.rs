@@ -1671,6 +1671,8 @@ pub struct Renderer {
     /// The zones' solid layers' depth before the frame's colours, where it
     /// pays (`depthfirst`).
     depth_first: Option<depthfirst::DepthFirst>,
+    /// Whether it is wanted (`set_depth_first`).
+    first_wanted: bool,
     frame_buf: wgpu::Buffer,
     frame_bg: wgpu::BindGroup,
     sky_frame_buf: wgpu::Buffer,
@@ -2317,6 +2319,7 @@ impl Renderer {
             pipelines,
             sky_pipelines,
             depth_first: None,
+            first_wanted: false,
             frame_buf,
             frame_bg,
             sky_frame_buf,
@@ -2426,10 +2429,24 @@ impl Renderer {
     }
 
     /// Whether the zones' solid layers' depth is drawn before the frame's
-    /// colours (`depthfirst`): where it pays, unless set. The groups uploaded
-    /// from now on are recorded for it.
+    /// colours (`depthfirst`) while Dynamic Lighting is on: where it pays,
+    /// unless set. To be set before the lit programs are made; the groups
+    /// uploaded before Dynamic Lighting is on are recorded for it in `relight`.
     pub fn set_depth_first(&mut self, device: &wgpu::Device, on: bool) {
-        self.depth_first = on.then(|| depthfirst::DepthFirst::new(device, [&self.frame_layout, &self.material_layout, &self.palette_layout], self.skyglow.as_ref(), self.format));
+        self.first_wanted = on;
+        self.depth_first = None;
+        if on {
+            depthfirst::mark_from_now_on();
+        }
+        self.make_depth_first(device);
+    }
+
+    /// Its programs, made once the lit ones are drawn through: no other frame
+    /// has a use for them.
+    fn make_depth_first(&mut self, device: &wgpu::Device) {
+        if self.first_wanted && self.lit_on && self.depth_first.is_none() {
+            self.depth_first = Some(depthfirst::DepthFirst::new(device, [&self.frame_layout, &self.material_layout, &self.palette_layout], self.skyglow.as_ref(), self.format));
+        }
     }
 
     /// The runs whose depth the last frame drew before its colours.
@@ -4633,7 +4650,7 @@ impl Renderer {
             None => !m.water.is_empty(),
         };
         let wet = members.iter().any(|m| m.instances > 0 && water(m));
-        let first = self.depth_first.as_ref().and_then(|d| d.bundle(self, device, group, &part));
+        let first = self.depth_first.as_ref().filter(|_| self.lit_on).and_then(|d| d.bundle(self, device, group, &part));
         Run { bounds: part.bounds, part, bundles, first, drawn: (drawn, n), lit, sun, points, both, wet, water_gen: self.water_gen }
     }
 
@@ -4670,6 +4687,7 @@ impl Renderer {
         self.make_sun(device);
         self.make_points(device);
         self.make_water(device);
+        self.make_depth_first(device);
     }
 
     /// Turns Sun Shadows on or off (`sunshadow`): drawn only while Dynamic
@@ -5129,6 +5147,8 @@ impl Renderer {
             if g.runs[k].lit.is_none() {
                 let (bundles, _) = self.record(device, g, &part, Shade::Lit(l));
                 g.runs[k].lit = Some(bundles);
+                // and the depth drawn before them
+                g.runs[k].first = self.depth_first.as_ref().and_then(|d| d.bundle(self, device, g, &part));
             }
             // and Sun Shadows' while they are on
             if let Some(s) = sun.filter(|_| g.runs[k].sun.is_none()) {

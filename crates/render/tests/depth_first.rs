@@ -5,9 +5,10 @@
 //! blended layer, a prop moved between frames, a body among them, under a sky
 //! of three blends and Improved Sky's; under the PS2's light, Dynamic
 //! Lighting and the shadow maps. The controls: it draws some run in every lit
-//! frame and none under the PS2's, the views differ, and a wall taken for
-//! solid that is not would show (`the_control`). Needs a graphics adapter;
-//! without one it says so and passes.
+//! frame and none under the PS2's, and the views differ; with the cut-outs taken
+//! for solid, planted by hand, it fails. And a zone
+//! uploaded before Dynamic Lighting is on is drawn first once it is. Needs a
+//! graphics adapter; without one it says so and passes.
 
 use glam::{Mat4, Vec3};
 use render::{Draw, GroupPart, Lights, PointLight, Renderer, View};
@@ -84,13 +85,18 @@ fn view(k: usize) -> View {
 }
 
 /// Each view's picture, and the runs drawn first.
-fn pictures(device: &wgpu::Device, queue: &wgpu::Queue, lit: bool, shadows: bool, first: bool, pieces: bool) -> Vec<(Vec<u8>, u32)> {
+fn pictures(device: &wgpu::Device, queue: &wgpu::Queue, lit: bool, shadows: bool, first: bool, pieces: bool, late: bool) -> Vec<(Vec<u8>, u32)> {
     let mut r = Renderer::new(device, queue, render::TARGET_FORMAT);
     r.set_depth_first(device, first);
     r.set_pieces(pieces);
-    r.set_dynamic_lighting(device, lit);
-    r.set_sun_shadows(device, shadows);
-    r.set_light_shadows(device, shadows);
+    let light = |r: &mut Renderer| {
+        r.set_dynamic_lighting(device, lit);
+        r.set_sun_shadows(device, shadows);
+        r.set_light_shadows(device, shadows);
+    };
+    if !late {
+        light(&mut r);
+    }
     r.scroll_time = Some(0.0);
     let here = |x: f32, y: f32, z: f32| Mat4::from_translation(AT + Vec3::new(x, y, z)).to_cols_array_2d();
     // the same wall twice, and its second solid layer
@@ -102,7 +108,11 @@ fn pictures(device: &wgpu::Device, queue: &wgpu::Queue, lit: bool, shadows: bool
     let some: Vec<_> = ring.iter().copied().step_by(3).collect();
     let (floor, prop) = ([here(0.0, -8.0, 0.0)], [here(6.0, 3.0, 9.0)]);
     let part = |model, instances, moves| GroupPart { model, instances, statics: &[], moves, baked: false };
-    let group = r.upload_group(device, queue, &[part(&cut, &cuts, false), part(&wall, &ring, false), part(&ground, &floor, false), part(&over, &some, false), part(&wall, &prop, true)], &image);
+    let mut group = r.upload_group(device, queue, &[part(&cut, &cuts, false), part(&wall, &ring, false), part(&ground, &floor, false), part(&over, &some, false), part(&wall, &prop, true)], &image);
+    if late {
+        light(&mut r);
+        r.relight(device, &mut group);
+    }
     let body = r.upload(device, queue, &over, &[here(-7.0, 1.0, 5.0)], &image);
     let mut sky = r.upload(device, queue, &block(5.0, 5.0, true, &[vec![layer(6, 0)], vec![layer(5, 3)], vec![layer(5, 1)]]), &[Mat4::IDENTITY.to_cols_array_2d()], &image);
     sky.sky = true;
@@ -138,7 +148,7 @@ fn the_depth_drawn_first_changes_no_byte() {
     for sky in [false, true] {
         render::skyglow::set_look(sky.then(|| render::skyglow::SkyLook { sky: Vec3::new(0.3, 0.5, 0.8), to_sun: Vec3::new(-0.5, 1.0, -0.3).normalize(), sun: Vec3::ONE, strength: 1.0, clear: 1.0, band: 0.5 }));
         for (lit, shadows, pieces) in [(false, false, false), (true, false, false), (true, true, false), (true, true, true)] {
-            let (old, new) = (pictures(&device, &queue, lit, shadows, false, pieces), pictures(&device, &queue, lit, shadows, true, pieces));
+            let (old, new) = (pictures(&device, &queue, lit, shadows, false, pieces, false), pictures(&device, &queue, lit, shadows, true, pieces, pieces));
             for (k, (a, b)) in old.iter().zip(&new).enumerate() {
                 let n = a.0.iter().zip(&b.0).filter(|(x, y)| x != y).count();
                 assert_eq!(n, 0, "view {k}, lit {lit}, shadows {shadows}, pieces {pieces}, sky {sky}: bytes that differ");
