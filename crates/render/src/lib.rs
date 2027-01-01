@@ -2716,6 +2716,12 @@ impl Renderer {
                     self.let_go(key);
                 }
             }
+        } else {
+            // the pack turned off: its memory the card's again (only a
+            // pack's textures are counted in `pack`)
+            for key in self.pack.stale(0) {
+                self.let_go(key);
+            }
         }
         let mut model_textures = std::mem::take(&mut self.model_textures);
         model_textures.advance(self, device, queue, pack.as_deref());
@@ -5975,6 +5981,41 @@ mod tests {
         let small = [image(4)];
         assert!(super::made_safely(&device, || super::upload_levels(&device, &queue, &small)).is_some());
         assert_eq!(raised.load(Ordering::SeqCst), 0, "caught, not raised");
+    }
+
+    fn a_renderer() -> Option<(wgpu::Device, wgpu::Queue, super::Renderer)> {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
+            eprintln!("SKIP: no graphics adapter");
+            return None;
+        };
+        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+        let r = super::Renderer::new(&device, &queue, super::TARGET_FORMAT);
+        Some((device, queue, r))
+    }
+
+    /// Texture Packs turned off: the pack's textures go once nothing holds
+    /// them, and the game's own stay.
+    #[test]
+    fn a_pack_turned_off_gives_its_memory_back() {
+        let _globals = super::PACK_GLOBALS.lock().unwrap_or_else(|e| e.into_inner());
+        let Some((device, queue, mut r)) = a_renderer() else { return };
+        assert!(super::pack().is_none());
+        let (held, free, own) = ((3u64 << 40) | 1, (3u64 << 40) | 2, 7u64);
+        let hold = r.pack.insert(held, 1000, 1000);
+        drop(r.pack.insert(free, 500, 500));
+        for key in [held, free, own] {
+            r.textures.insert(key, None);
+        }
+        r.pack.next_frame();
+        r.take_stand_ins(&device, &queue);
+        assert_eq!(r.pack.used(), 1000, "the one a model still holds");
+        assert!(r.textures.contains_key(&held) && !r.textures.contains_key(&free) && r.textures.contains_key(&own));
+        drop(hold);
+        r.pack.next_frame();
+        r.take_stand_ins(&device, &queue);
+        assert_eq!(r.pack.used(), 0);
+        assert!(!r.textures.contains_key(&held) && r.textures.contains_key(&own));
     }
 
     /// A pack's stand-ins (larger than their surfaces) within the pack's
