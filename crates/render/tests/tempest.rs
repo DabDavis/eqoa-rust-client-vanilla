@@ -249,6 +249,48 @@ fn snow_lies_on_the_blue_shade_first() {
     assert!(blue(&light) < 2, "under a light snow: {}%", blue(&light));
 }
 
+/// A low sun looked at through a storm's air leaves the sky its colour: the
+/// light it scatters there has a ceiling, or the whole sky goes to white (and
+/// Glow then spreads that over the land). The sun is the game's at about seven
+/// (`vi::tod`). Air already bright has little room for more; the controls: in
+/// dimmer air it is brighter toward the sun than away, and sand keeps its hue.
+#[test]
+fn a_low_sun_does_not_white_out_a_storm() {
+    let Some(mut s) = scene() else { return };
+    s.cover(AT.y);
+    let proj = glam::camera::rh::proj::directx::perspective(50f32.to_radians(), SIZE.0 as f32 / SIZE.1 as f32, 0.3, 6000.0);
+    let low = Vec3::new(0.0, 0.12, -1.0).normalize();
+    s.view.sun_dir = -low;
+    s.view.sun = Vec3::new(1.0, 0.85, 0.44);
+    for air in [Vec3::new(0.72, 0.6, 0.42), Vec3::new(0.4, 0.33, 0.23)] {
+        s.view.clear = air;
+        s.view.fog = Some((40.0, 400.0, air));
+        for (name, storm) in [("sand", Storm { sand: 0.5, at: AT, ..Default::default() }), ("rain", Storm { rain: 0.5, at: AT, ..Default::default() }), ("snow", Storm { snow: 0.5, at: AT, ..Default::default() })] {
+            // the upper half's pixels at full light in a hundred, and its mean colour
+            let mut sky = |to: f32| {
+                let eye = AT + Vec3::Y * 6.0;
+                s.view.view_proj = proj * glam::camera::rh::view::look_at_mat4(eye, eye + Vec3::new(0.0, 0.05, -to), Vec3::Y);
+                s.view.eye = eye;
+                let px = s.shot(Some(storm.clone()));
+                let up = &px[..px.len() / 2];
+                let n = (up.len() / 4) as f32;
+                let white = up.chunks_exact(4).filter(|p| p[..3].iter().any(|&c| c >= 254)).count() as f32 * 100.0 / n;
+                let mean = [0, 1, 2].map(|k| up.chunks_exact(4).map(|p| p[k] as f32).sum::<f32>() / n);
+                (white, mean)
+            };
+            let ((white, toward), (_, away)) = (sky(1.0), sky(-1.0));
+            println!("{name} in {air}: {white:.1}% at full light, {toward:?} toward the sun, {away:?} away");
+            assert!(white < 2.0, "{name}: {white}% of the sky at full light");
+            let more = toward.iter().sum::<f32>() - away.iter().sum::<f32>();
+            assert!(more > if air.x < 0.5 { 9.0 } else { -1.0 }, "{name} in {air}: brighter toward the sun: {toward:?} {away:?}");
+            if name == "sand" {
+                // (which of a picture's channels is red is the target's: the ends differ)
+                assert!((toward[0] - toward[2]).abs() > 15.0, "sand keeps its colour: {toward:?}");
+            }
+        }
+    }
+}
+
 /// Ground gone into the fog stays the fog's colour, wet or white.
 #[test]
 fn far_ground_stays_in_the_fog() {
