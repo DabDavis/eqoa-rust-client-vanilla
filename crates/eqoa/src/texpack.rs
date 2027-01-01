@@ -1176,17 +1176,17 @@ impl render::Pack for Pack {
     }
 }
 
-/// A picture for the dumps' writer: its file, its size and its RGBA.
-type Job = (PathBuf, u32, u32, Vec<u8>);
+/// A texture for the dumps' writer: its folder, and the game's own levels.
+type Job = (PathBuf, esf::pcsx2::GsTexture);
 
 /// The dumps' folders (by disc) and the thread that writes them.
 struct Dumper {
     dirs: [Option<PathBuf>; 2],
     tx: Mutex<std::sync::mpsc::Sender<Job>>,
-    /// The names dumped (or found on the disk) this run.
-    seen: Mutex<HashSet<Name>>,
+    /// The surfaces handed to the writer this run (`key`).
+    seen: Mutex<HashSet<Key>>,
     written: Arc<AtomicUsize>,
-    /// Pictures handed to the writer and not yet written.
+    /// Textures handed to the writer and not yet done with.
     pending: Arc<AtomicUsize>,
 }
 
@@ -1211,12 +1211,20 @@ impl Dumper {
         std::thread::Builder::new()
             .name("texture dumps".into())
             .spawn(move || {
-                for (path, w, h, rgba) in rx {
-                    if !path.exists() {
-                        if let Some(dir) = path.parent().filter(|d| !d.is_dir()) {
-                            let _ = std::fs::create_dir_all(dir);
+                texcache::lower_priority();
+                // the names dumped, or found on the disk, this run
+                let mut done: HashSet<PathBuf> = HashSet::new();
+                for (dir, t) in rx {
+                    for (name, level) in t.names() {
+                        let path = dir.join(name.file_name(0));
+                        if !done.insert(path.clone()) || path.exists() {
+                            continue;
                         }
-                        match write_png(&path, w, h, &rgba) {
+                        if !dir.is_dir() {
+                            let _ = std::fs::create_dir_all(&dir);
+                        }
+                        let l = &t.levels[level];
+                        match write_png(&path, l.width, l.height, &t.rgba(level)) {
                             Ok(()) => {
                                 count.fetch_add(1, Ordering::Relaxed);
                             }
@@ -1230,28 +1238,25 @@ impl Dumper {
         Some(Dumper { dirs, tx: Mutex::new(tx), seen: Mutex::new(HashSet::new()), written, pending })
     }
 
-    /// Every name PCSX2 gives the surface's texture, each with its picture
-    /// (its first level's), to the writer: the names not dumped yet.
+    /// The surface's texture to the writer, once a run: it writes every name
+    /// PCSX2 gives it, each with its picture (its first level's), that is not
+    /// there yet. Only its bytes are copied here: this runs on the frame, for
+    /// every texture of a zone coming into view, and working out the names
+    /// (each level swizzled and hashed) and looking for the files was done
+    /// here too, for what had long been dumped as for what was new.
     fn dump(&self, d: &[u8], s: &esf::Surface, era: esf::Era) {
         let Some(dir) = &self.dirs[(era == esf::Era::Y2002) as usize] else { return };
+        if !self.seen.lock().unwrap_or_else(|e| e.into_inner()).insert(key(d, s, era)) {
+            return;
+        }
+        // only ever the game's own picture as the disc has it (the user,
+        // 2026-11-09: "it should only dump the raw, not the upscaled or
+        // replacements"): out of the surface's record (`s.gs`), never a
+        // stand-in or anything drawn from one
         let Some(t) = s.gs(d) else { return };
-        for (name, level) in t.names() {
-            if !self.seen.lock().unwrap_or_else(|e| e.into_inner()).insert(name) {
-                continue;
-            }
-            let path = dir.join(name.file_name(0));
-            if path.exists() {
-                continue;
-            }
-            let l = &t.levels[level];
-            // only ever the game's own picture as the disc has it (the user,
-            // 2026-11-09: "it should only dump the raw, not the upscaled or
-            // replacements"): out of the surface's record (`s.gs`), never a
-            // stand-in or anything drawn from one
-            self.pending.fetch_add(1, Ordering::Relaxed);
-            if self.tx.lock().unwrap_or_else(|e| e.into_inner()).send((path, l.width, l.height, t.rgba(level))).is_err() {
-                self.pending.fetch_sub(1, Ordering::Relaxed);
-            }
+        self.pending.fetch_add(1, Ordering::Relaxed);
+        if self.tx.lock().unwrap_or_else(|e| e.into_inner()).send((dir.clone(), t)).is_err() {
+            self.pending.fetch_sub(1, Ordering::Relaxed);
         }
     }
 }
@@ -2360,8 +2365,10 @@ mod tests {
         std::fs::write(&kept, b"mine").unwrap();
         let dumper = Dumper::new([Some(dir.clone()), None]).unwrap();
         dumper.dump(d, &s, esf::Era::Frontiers);
+        assert_eq!(dumper.seen.lock().unwrap().len(), 1);
         dumper.dump(d, &s, esf::Era::Frontiers);
         dumper.dump(d, &s, esf::Era::Y2002);
+        assert_eq!(dumper.seen.lock().unwrap().len(), 1, "handed over once; the 2002 disc's has no folder");
         let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while dumper.pending.load(Ordering::Relaxed) > 0 && std::time::Instant::now() < until {
             std::thread::sleep(std::time::Duration::from_millis(5));

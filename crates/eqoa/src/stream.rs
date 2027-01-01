@@ -521,12 +521,48 @@ pub struct Streamer {
     source: Option<Box<dyn ZoneSource>>,
     /// Zones asked for whose bytes have not come yet.
     requested: BTreeSet<usize>,
+    /// And those whose reads failed.
+    failed: Failed,
 }
 
 pub struct Gpu<'a> {
     pub renderer: &'a mut Renderer,
     pub device: &'a wgpu::Device,
     pub queue: &'a wgpu::Queue,
+}
+
+/// The zones whose reads failed, each asked for again only after a wait:
+/// [`Failed::FIRST`], twice as long after each failure, [`Failed::MOST`] at
+/// most. Asked for again on the next frame, a zone that cannot be read (a bad
+/// spot in the disc image, its drive unplugged, a damaged file) was read
+/// whole, on the frame, and said in the log, every frame it was near; and
+/// past the game's radius, where a frame asks for one zone alone
+/// ([`read_count`]), it was that one every time, and no zone farther off came.
+#[derive(Default)]
+struct Failed(BTreeMap<usize, (u32, web_time::Instant)>);
+
+impl Failed {
+    const FIRST: std::time::Duration = std::time::Duration::from_millis(250);
+    const MOST: std::time::Duration = std::time::Duration::from_secs(30);
+
+    /// Zone `zi`'s read failed at `now`. Returns how long it waits.
+    fn put(&mut self, zi: usize, now: web_time::Instant) -> std::time::Duration {
+        let (times, until) = self.0.entry(zi).or_insert((0, now));
+        let wait = (Self::FIRST * (1 << (*times).min(10))).min(Self::MOST);
+        *times += 1;
+        *until = now + wait;
+        wait
+    }
+
+    /// Whether zone `zi` is not to be asked for yet.
+    fn waits(&self, zi: usize, now: web_time::Instant) -> bool {
+        self.0.get(&zi).is_some_and(|&(_, until)| now < until)
+    }
+
+    /// Zone `zi` came in.
+    fn came(&mut self, zi: usize) {
+        self.0.remove(&zi);
+    }
 }
 
 /// The zones a streamer had in and the grass on them (`Streamer::into_zones`).
@@ -540,7 +576,7 @@ impl Streamer {
     /// `source` (`None`: read whole); `pending` are zones already asked of
     /// it (what [`fill`] left in flight).
     pub fn new(file: usize, source: Option<Box<dyn ZoneSource>>, pending: Vec<usize>) -> Self {
-        Streamer { file, zones: BTreeMap::new(), ground: Default::default(), source, requested: pending.into_iter().collect() }
+        Streamer { file, zones: BTreeMap::new(), ground: Default::default(), source, requested: pending.into_iter().collect(), failed: Failed::default() }
     }
 
     /// Its zones, the world gone, to be let go off the window's thread
@@ -557,6 +593,8 @@ impl Streamer {
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pub fn set_source(&mut self, s: Box<dyn ZoneSource>) {
         self.source = Some(s);
+        // (another source: what the last could not read it may)
+        self.failed = Failed::default();
     }
 
     /// Asks for the zones within [`PREFETCH`] of `at` (times World Distance,
@@ -566,11 +604,12 @@ impl Streamer {
         let Some(src) = self.source.as_mut() else { return };
         let p = Vect3::<Ee>::of(at.x, at.y, at.z);
         let prefetch = Radii::now().prefetch;
+        let now = web_time::Instant::now();
         let mut want: Vec<(f32, usize)> = world
             .zone_bounds
             .iter()
             .enumerate()
-            .filter(|&(k, _)| !world.loaded.get(k).copied().unwrap_or(true) && !self.requested.contains(&k))
+            .filter(|&(k, _)| !world.loaded.get(k).copied().unwrap_or(true) && !self.requested.contains(&k) && !self.failed.waits(k, now))
             .map(|(k, b)| (b.distance_squared(&p).0, k))
             .filter(|&(d, _)| d < prefetch * prefetch)
             .collect();
@@ -592,7 +631,7 @@ impl Streamer {
     /// player is within the inner radius of it, as any zone is).
     pub fn want(&mut self, zi: usize, world: &World<Ee>, lib: &Library) {
         let Some(src) = self.source.as_mut() else { return };
-        if world.loaded.get(zi).copied().unwrap_or(true) || self.requested.contains(&zi) {
+        if world.loaded.get(zi).copied().unwrap_or(true) || self.requested.contains(&zi) || self.failed.waits(zi, web_time::Instant::now()) {
             return;
         }
         if let Some((off, len)) = lib.zone_range(self.file, zi) {
@@ -612,9 +651,13 @@ impl Streamer {
             self.requested.remove(&zi);
             match r.map_err(|e| e.to_string()).and_then(|b| install_with(lib, self.file, zi, b, src.as_mut())) {
                 Ok(()) => {
+                    self.failed.came(zi);
                     world.add_zone(lib, self.file, zi);
                 }
-                Err(e) => eprintln!("zone {zi}: {e}"),
+                Err(e) => {
+                    let wait = self.failed.put(zi, web_time::Instant::now());
+                    eprintln!("zone {zi}: {e}; asked for again in {wait:.0?}");
+                }
             }
         }
         (world.actors.len() > first).then_some(first)
@@ -888,6 +931,86 @@ mod tests {
         assert_eq!(read_count(&far), 4, "the game's three and one farther");
         assert_eq!(read_count(&far[3..]), 1, "past the game's alone: one");
         assert_eq!(read_count(&[]), 0);
+    }
+
+    /// A zone that cannot be read waits longer after each failure, half a
+    /// minute at most, and no other zone waits for it; one that came in and
+    /// fails again later starts over.
+    #[test]
+    fn a_zone_that_cannot_be_read_waits_before_it_is_asked_for_again() {
+        let ms = std::time::Duration::from_millis;
+        let mut f = Failed::default();
+        let t = web_time::Instant::now();
+        assert!(!f.waits(7, t), "the control: never failed");
+        assert_eq!(f.put(7, t), ms(250));
+        assert!(f.waits(7, t) && f.waits(7, t + ms(249)) && !f.waits(7, t + ms(250)));
+        assert!(!f.waits(8, t), "its neighbour does not wait");
+        let waits: Vec<_> = (0..9).map(|_| f.put(7, t).as_millis()).collect();
+        assert_eq!(waits, [500, 1000, 2000, 4000, 8000, 16000, 30000, 30000, 30000]);
+        for _ in 0..100 {
+            f.put(7, t);
+        }
+        assert!(f.waits(7, t + ms(29_999)) && !f.waits(7, t + ms(30_000)), "never longer, however often");
+        f.came(7);
+        assert!(!f.waits(7, t));
+        assert_eq!(f.put(7, t), ms(250), "from the start again");
+    }
+
+    /// A source that gives one zone's bytes wrong and every other's as they
+    /// are, and counts what it is asked.
+    struct OneBad {
+        src: FileZones,
+        bad: usize,
+        asked: std::rc::Rc<RefCell<Vec<usize>>>,
+    }
+
+    impl ZoneSource for OneBad {
+        fn request(&mut self, zi: usize, off: u64, len: usize) {
+            self.asked.borrow_mut().push(zi);
+            self.src.request(zi, off, len);
+        }
+        fn poll(&mut self) -> Option<(usize, std::io::Result<Vec<u8>>)> {
+            let (zi, r) = self.src.poll()?;
+            Some((zi, if zi == self.bad { Err(std::io::Error::other("a bad spot")) } else { r }))
+        }
+    }
+
+    /// The streamer itself, off the disc: with the zone under the player
+    /// unreadable, a second's worth of frames run at once ask for it once,
+    /// not every frame, and its neighbours come in. The control: the same
+    /// frames with its wait forgotten ask for it every time.
+    #[test]
+    fn a_bad_zone_is_not_read_every_frame() {
+        let image = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../run/eqoa.iso");
+        if !image.exists() {
+            eprintln!("SKIP: no run/eqoa.iso");
+            return;
+        }
+        let at = Vec3::new(25393.7, 54.0, 15749.5);
+        let run = |forget: bool| {
+            let mut lib = Library::new();
+            let f = lib.add("TUNARIA.ESF", open_file(&image, "TUNARIA.ESF").unwrap());
+            let mut world = World::<Ee>::load(&lib, f).unwrap();
+            let bad = world.zone_bounds.iter().position(|b| b.distance_squared(&Vect3::of(at.x, at.y, at.z)).0 == 0.0).unwrap();
+            let asked = std::rc::Rc::new(RefCell::new(Vec::new()));
+            let src = OneBad { src: FileZones::open(&image, "TUNARIA.ESF").unwrap(), bad, asked: asked.clone() };
+            let mut s = Streamer::new(f, Some(Box::new(src)), Vec::new());
+            // (time does not pass here: a wait set far ahead stands for it)
+            for _ in 0..30 {
+                s.fetch(at, &world, &lib);
+                s.install(&mut lib, &mut world);
+                if forget {
+                    s.failed = Failed::default();
+                } else if let Some(w) = s.failed.0.get_mut(&bad) {
+                    w.1 = web_time::Instant::now() + Failed::MOST;
+                }
+            }
+            let others = world.loaded.iter().filter(|&&l| l).count();
+            assert!(!world.loaded[bad] && others >= 3, "{others} neighbours in");
+            asked.borrow().iter().filter(|&&z| z == bad).count()
+        };
+        assert_eq!(run(false), 1);
+        assert_eq!(run(true), 30, "the control");
     }
 
     /// F9's world (`reopen`): Tunaria off the 2002 disc put under a walk
