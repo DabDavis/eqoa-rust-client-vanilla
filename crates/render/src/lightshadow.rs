@@ -927,7 +927,7 @@ impl Points {
         drop(bound);
         drop(tlas);
         let source = receivers_wgsl_traced(sun.is_some(), sun.is_some_and(|s| s.traced()), filter)?;
-        let module = crate::kept::shader_module(device, wgpu::ShaderModuleDescriptor { label: Some("light shadows"), source: wgpu::ShaderSource::Wgsl(source.as_str().into()) });
+        let module = crate::kept::shader_module(device, wgpu::ShaderModuleDescriptor { label: Some("light shadows"), source: wgpu::ShaderSource::Wgsl(crate::depthfirst::placed(&source).into()) });
         let layout = crate::kept::pipeline_layout(device, &wgpu::PipelineLayoutDescriptor {
             label: Some("light shadowed model"),
             bind_group_layouts: &[Some(layouts[0]), Some(layouts[1]), Some(layouts[2]), Some(&layout3)],
