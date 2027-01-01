@@ -624,13 +624,17 @@ fn fs_ground(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
 // --- the air ---------------------------------------------------------------
 
 // How thick the storm is at `rel` (what of the light is lost in a unit).
-fn thick(rel: vec3<f32>, fine: bool) -> f32 {
+// `long`: the march's step there. One longer than the banks' own cells (32
+// units) takes them for even: a point of it in one bank or the next showed the
+// march's dither as a weave, on the sea most.
+fn thick(rel: vec3<f32>, fine: bool, long: f32) -> f32 {
     let w = vec3<f32>(rel.x + u.air_eye.x + u.wind.x, rel.y + u.eye.y, rel.z + u.air_eye.z + u.wind.y);
     let h = max(rel.y + u.eye.y - u.fog.w, 0.0);
     var bank = soft3(w, 0.03125, 100);
     if (fine) {
         bank = bank * 0.68 + soft3(w, 0.125, 130) * 0.32;
     }
+    bank = mix(bank, 0.5, smoothstep(8.0, 32.0, long));
     var s = (u.weather.x * 0.0042 + u.weather.y * 0.0085) * (0.35 + 1.3 * bank);
     if (u.weather.z + u.weather.w > 0.0) {
         let wall = smoothstep(0.32, 0.78, bank);
@@ -647,6 +651,23 @@ fn thick(rel: vec3<f32>, fine: bool) -> f32 {
 fn phase(c: f32) -> f32 {
     let g = 0.62;
     return (1.0 - g * g) / pow(1.0 + g * g - 2.0 * g * c, 1.5) * 0.5 + 0.25;
+}
+
+// The sun's light in air of the colour `air`, looked at along `c` from it: as
+// `phase` has it up to where the two are nearly full light, then ever less
+// more. Straight at a low sun `phase` is near six times the light, over air
+// already bright: a storm's whole sky was white, and with each step of the
+// march so far past white, its dither showed as a weave on the sea.
+fn sun_in_air(air: vec3<f32>, c: f32) -> vec3<f32> {
+    let lit = u.sun.rgb * phase(c);
+    let most = max(lit.r, max(lit.g, lit.b));
+    let room = max(0.86 - max(air.r, max(air.g, air.b)), 0.12);
+    let knee = room * 0.6;
+    if (most <= knee) {
+        return lit;
+    }
+    let rest = room - knee;
+    return lit * ((knee + rest * (1.0 - exp((knee - most) / rest))) / most);
 }
 
 // The clouds along `dir`: their colour, and how much of the sky they hide.
@@ -690,7 +711,7 @@ fn air_at(pos: vec4<f32>) -> vec4<f32> {
     var sum = vec3<f32>(0.0);
     let air_rgb = u.fog_color.rgb;
     let toward = -dot(dir, u.sun_dir.xyz);
-    let sun_rgb = u.sun.rgb * phase(toward);
+    let sun_rgb = sun_in_air(air_rgb, toward);
     let sunny = dot(u.sun.rgb, vec3<f32>(1.0)) > 0.03;
     var before = 0.0;
     var seen = 1.0;
@@ -702,7 +723,7 @@ fn air_at(pos: vec4<f32>) -> vec4<f32> {
         let end = reach * f * (0.22 + 0.78 * f);
         let t = mix(before, end, start);
         let rel = dir * t;
-        var s = thick(rel, t < 55.0);
+        var s = thick(rel, t < 55.0, end - before);
         if (t < 66.0) {
             // a room keeps the storm out
             s *= mix(0.06, 1.0, open_air(rel, aside));
@@ -747,7 +768,7 @@ fn air_at(pos: vec4<f32>) -> vec4<f32> {
         if (open <= 0.0) {
             continue;
         }
-        let s = (max(thick(lamp.xyz, false), 0.0015) + (u.weather.x + u.weather.y) * 0.012) * open;
+        let s = (max(thick(lamp.xyz, false, 0.0), 0.0015) + (u.weather.x + u.weather.y) * 0.012) * open;
         let glow = max(along, 0.0) * s * edge * edge * 11.0 * exp(-mean * max(b, 0.0));
         sum += u.lamps[j * 2u + 1u].rgb * glow;
     }
