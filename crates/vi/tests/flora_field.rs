@@ -1,12 +1,12 @@
 //! `vi::field` (the flora denser or farther than the game's) against
 //! `flora::System::render`, which draws the game's: the same plants, each as
-//! far faded and grown in, the farthest ring first; and what the field adds:
-//! a model's plants in a ring one run, a share of the plants, the leans, and
-//! its following the grid as it moves. Over flora_density.rs's scene.
+//! far faded and grown in, the farthest ring first and the near ones farthest
+//! first; and what the field adds: a model's plants in a ring one run, a share
+//! of the plants, the leans, and its following the grid as it moves. Over flora_density.rs's scene.
 
 use ee::libm::{cosf, sinf};
 use std::collections::BTreeMap;
-use vi::field::{Field, LEAN_MOST, Mover, bent, ease, key, lean, ring};
+use vi::field::{Field, LEAN_MOST, Mover, SORTED, bent, ease, key, lean, ring};
 use vi::flora::{Dist, FloraModel, FloraScene, Frustum, QueryTriList, Set, System, ZoneFlora};
 use vi::fpu::{Ee, F};
 use vi::geom::{BBox, Plane, Sphere};
@@ -186,9 +186,12 @@ fn the_same_plants_as_the_games_own_way() {
     }
 }
 
-/// The runs go from the farthest ring in, each one model's; every plant is in
-/// one run, and there are few of them where `render`'s sorted list has one
-/// for nearly every plant. The control: that list's runs.
+/// The runs go from the farthest ring in, each one model's, and the plants
+/// nearer than `SORTED` after all the others, farthest first to the bit (they
+/// blend with no depth: out of order they flickered as the camera went round);
+/// every plant is in one run, and there are few of them farther out where
+/// `render`'s sorted list has one for nearly every plant. The control: that
+/// list's runs.
 #[test]
 fn few_runs_farthest_first() {
     let mut sc = scene();
@@ -199,6 +202,7 @@ fn few_runs_farthest_first() {
     let stands: Vec<_> = f.stands().map(|(p, s)| (p, s.places.clone())).collect();
     let far = |m: &[[f32; 4]; 4]| ((m[3][0] - AT[0]).powi(2) + (m[3][1] - AT[1]).powi(2) + (m[3][2] - AT[2]).powi(2)).sqrt();
     let (mut last, mut n) = (u32::MAX, 0);
+    let (mut last_near, mut near, mut far_runs) = (f32::MAX, 0, 0);
     let mut next = vec![0u32; stands.len()];
     for (model, r) in f.runs() {
         assert!(!r.is_empty() && r.start == next[*model], "a model's runs follow on");
@@ -208,13 +212,23 @@ fn few_runs_farthest_first() {
         assert!(rings[0] <= last && rings.windows(2).all(|w| w[1] <= w[0]), "the farthest first");
         last = *rings.last().unwrap();
         n += r.len();
+        let dists: Vec<f32> = stands[*model].1[r.start as usize..r.end as usize].iter().map(far).collect();
+        for &d in &dists {
+            if d < SORTED {
+                assert!(d <= last_near, "the near ones farthest first: {d} after {last_near}");
+                (last_near, near) = (d, near + 1);
+            } else {
+                assert!(near == 0, "a plant {d} off drawn over the near ones");
+            }
+        }
+        far_runs += dists.iter().any(|&d| d >= SORTED) as usize;
     }
     assert_eq!(next, stands.iter().map(|(_, s)| s.len() as u32).collect::<Vec<_>>(), "every plant in a run");
     assert_eq!(n, f.drawn().0);
     let list = sys.render(&frustum(&view), &eye(AT));
     let theirs = 1 + list.windows(2).filter(|w| w[0].prim != w[1].prim).count();
-    eprintln!("{n} plants in {} runs; {theirs} down the sorted list", f.runs().len());
-    assert!(f.runs().len() < 400 && theirs > n / 4, "the control: {theirs}");
+    eprintln!("{n} plants in {} runs ({near} nearer than {SORTED}, {far_runs} runs farther); {theirs} down the sorted list", f.runs().len());
+    assert!(near > 100 && far_runs < 400 && theirs > n / 4 && f.runs().len() < theirs / 2, "the control: {theirs}");
 }
 
 /// The rings: each deeper than the one inside it past the near ones, none

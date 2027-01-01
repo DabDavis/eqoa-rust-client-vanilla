@@ -11,9 +11,12 @@
 //!
 //! - each swatch's roots and spheres are kept as plain floats, a column each
 //!   (`Patch`), tested against the radius and the view several at a time;
-//! - the plants are not sorted but put in rings by distance (`ring`), half a
-//!   unit deep near the eye and wider farther out, the farthest ring first,
-//!   and in a ring model by model: a model's plants in a ring are one draw;
+//! - the plants `SORTED` or farther are not sorted but put in rings by
+//!   distance (`ring`), each a twentieth deeper than the one inside it, the
+//!   farthest ring first, and in a ring model by model: a model's plants in a
+//!   ring are one draw;
+//! - the nearer ones are sorted and drawn over those, farthest first, as the
+//!   game draws them;
 //! - a plant's lean (Foliage Reacts) is worked out only in the swatches a
 //!   body stands near, or where one still eases back.
 //!
@@ -157,6 +160,8 @@ struct Pick {
     plant: u32,
     ring: u32,
     dist: f32,
+    /// Where it goes among its model's.
+    slot: u32,
 }
 
 /// What is drawn of one model this frame: each plant's instance matrix, and
@@ -182,9 +187,18 @@ pub struct Field {
     near: Vec<(f32, u16)>,
     outside: Vec<f32>,
     away: Vec<f32>,
+    /// This frame's: the plants in rings, and those nearer than `SORTED`.
     picks: Vec<Pick>,
+    close: Vec<Pick>,
     count: Vec<u32>,
 }
+
+/// Nearer than this the plants are drawn farthest first, one by one. They are
+/// blended with no depth written, so a plant drawn out of its place covers a
+/// nearer one; in rings, which ring a plant is in changes as the camera goes
+/// round the player, and plants flickered (Slagbreath petition 8214). Farther,
+/// they are small enough that it does not show.
+pub const SORTED: f32 = 25.0;
 
 /// To here a ring is `NEAR_RING` deep, then each a twentieth deeper than the
 /// one inside it.
@@ -299,6 +313,7 @@ impl Field {
         }
         self.near.sort_by(|a, b| a.0.total_cmp(&b.0));
         self.picks.clear();
+        self.close.clear();
         let most = sys.drawn_most();
         'full: for &(_, k) in &self.near {
             let p = &self.patches[k as usize];
@@ -330,14 +345,18 @@ impl Field {
                 if out[i] > 0.0 || away[i] >= r * r || keep.is_some_and(|keep| !keep(key([x[i], y[i], z[i]]))) {
                     continue;
                 }
-                if self.picks.len() >= most {
+                if self.picks.len() + self.close.len() >= most {
                     break 'full;
                 }
                 let dist = away[i].sqrt();
-                let ring = self.rings.1[(dist / STEP) as usize];
                 let model = p.model[i];
+                if dist < SORTED {
+                    self.close.push(Pick { patch: k, model, plant: i as u32, ring: 0, dist, slot: 0 });
+                    continue;
+                }
+                let ring = self.rings.1[(dist / STEP) as usize];
                 self.count[ring as usize * models + model as usize] += 1;
-                self.picks.push(Pick { patch: k, model, plant: i as u32, ring, dist });
+                self.picks.push(Pick { patch: k, model, plant: i as u32, ring, dist, slot: 0 });
             }
         }
         // the farthest ring first, in a ring model by model: where each
@@ -355,13 +374,30 @@ impl Field {
                 *c = from;
             }
         }
+        for k in &mut self.picks {
+            let next = &mut self.count[k.ring as usize * models + k.model as usize];
+            k.slot = *next;
+            *next += 1;
+        }
+        // the near ones over them, farthest first: each after its model's
+        // before it, one run while the model stays the same
+        self.close.sort_by(|a, b| b.dist.total_cmp(&a.dist));
+        for k in &mut self.close {
+            let m = k.model as usize;
+            k.slot = at[m];
+            at[m] += 1;
+            match self.runs.last_mut() {
+                Some((was, r)) if *was == m => r.end = at[m],
+                _ => self.runs.push((m, k.slot..at[m])),
+            }
+        }
         for (s, &n) in self.stands.iter_mut().zip(&at) {
             s.places.resize(n as usize, [[0.0; 4]; 4]);
             s.fades.resize(n as usize, [0.0; 4]);
         }
         let farther = sys.distance() != crate::flora::DISTANCE_RETAIL;
         let q = r * 0.25;
-        for k in &self.picks {
+        for k in self.picks.iter().chain(&self.close) {
             let p = &self.patches[k.patch as usize];
             let Some(i) = sys.swatches[p.slot].as_ref().and_then(|s| s.insts.get(k.plant as usize)) else { continue };
             let mut cols = i.world.to_cols();
@@ -380,11 +416,9 @@ impl Field {
             if p.leaning {
                 cols = bent(cols, p.lean[k.plant as usize]);
             }
-            let slot = &mut self.count[k.ring as usize * models + k.model as usize];
             let s = &mut self.stands[k.model as usize];
-            s.places[*slot as usize] = cols;
-            s.fades[*slot as usize] = [0.0, 0.0, 0.0, fade];
-            *slot += 1;
+            s.places[k.slot as usize] = cols;
+            s.fades[k.slot as usize] = [0.0, 0.0, 0.0, fade];
         }
     }
 
@@ -401,6 +435,6 @@ impl Field {
 
     /// How many plants are drawn, and how many of all lean.
     pub fn drawn(&self) -> (usize, usize) {
-        (self.picks.len(), self.patches.iter().filter(|p| p.leaning).flat_map(|p| &p.lean).filter(|l| **l != [0.0, 0.0]).count())
+        (self.picks.len() + self.close.len(), self.patches.iter().filter(|p| p.leaning).flat_map(|p| &p.lean).filter(|l| **l != [0.0, 0.0]).count())
     }
 }
