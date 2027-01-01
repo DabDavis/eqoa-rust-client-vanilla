@@ -585,6 +585,8 @@ fn kept_or(kept: Option<wgpu::AdapterInfo>, ask: impl FnOnce() -> wgpu::AdapterI
 static PACK_LIMITS: std::sync::Mutex<PackLimits> = std::sync::Mutex::new(PackLimits { budget: 256 << 20, max_side: 1024 });
 /// How many times the device has run out of memory this run.
 static OUT_OF_MEMORY: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// How long a refusal stands for those that come after it (`Renderer::ran_out`).
+const SHORT: std::time::Duration = std::time::Duration::from_secs(3);
 /// The options' Texture Pack Memory in MB (`set_pack_memory`): 0 for Auto,
 /// the device's (`PackLimits::for_adapter`).
 static PACK_MEMORY_MB: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -1730,6 +1732,8 @@ pub struct Renderer {
     collecting: Option<std::collections::HashMap<u64, packmem::Hold>>,
     /// Whether `ran_out` has said so.
     said_out_of_memory: bool,
+    /// When `ran_out` last halved the pack's budget.
+    ran_out_at: Option<web_time::Instant>,
     /// Whether the device makes BCn textures (`packed::bc_supported`): a
     /// pack's compressed stand-ins made as they are.
     bc: bool,
@@ -2279,6 +2283,7 @@ impl Renderer {
             pack: Default::default(),
             collecting: None,
             said_out_of_memory: false,
+            ran_out_at: None,
             bc,
             upload_budget: Default::default(),
             sweep: Default::default(),
@@ -2465,7 +2470,9 @@ impl Renderer {
         let key = src.key(id);
         // a stand-in made smaller, or as the game's own, for want of room,
         // that nothing holds now: made again, at its size if there is room
-        if self.pack.retry(key, pack_limits().budget) {
+        // (not while the device has just refused one: by the budget's count
+        // there is room, and every frame would ask for it again)
+        if !self.short_lately() && self.pack.retry(key, pack_limits().budget) {
             self.let_go(key);
         }
         if let Some(t) = self.textures.get(&key) {
@@ -2686,14 +2693,25 @@ impl Renderer {
     }
 
     /// The device refused `what` for want of memory: the pack's budget
-    /// halved (`out_of_memory`), said once a renderer.
+    /// halved (`out_of_memory`), said once a renderer. Once in `SHORT`: a
+    /// shortage refuses whatever is asked for next too, and a halving each
+    /// would leave the pack nothing for the rest of the run.
     fn ran_out(&mut self, what: &str) {
+        if self.short_lately() {
+            return;
+        }
+        self.ran_out_at = Some(web_time::Instant::now());
         let n = out_of_memory();
         // what this renderer has made counts against the smaller budget
         if !self.said_out_of_memory {
             self.said_out_of_memory = true;
             eprintln!("graphics: out of memory making {what} ({n} times this run): a texture pack's budget now {} MB, its textures past it drawn as the game's own", pack_limits().budget >> 20);
         }
+    }
+
+    /// Whether the device refused a texture in the last `SHORT`.
+    fn short_lately(&self) -> bool {
+        self.ran_out_at.is_some_and(|t| t.elapsed() < SHORT)
     }
 
     /// The stand-ins a pack has read since (`Pack::take_ready`) written over
@@ -6016,6 +6034,30 @@ mod tests {
         r.take_stand_ins(&device, &queue);
         assert_eq!(r.pack.used(), 0);
         assert!(!r.textures.contains_key(&held) && r.textures.contains_key(&own));
+    }
+
+    /// A shortage halves the pack's budget once, however many textures it
+    /// refuses, and nothing is made again meanwhile; a later one halves it
+    /// again.
+    #[test]
+    fn one_shortage_halves_the_budget_once() {
+        use std::sync::atomic::Ordering::Relaxed;
+        let _globals = super::PACK_GLOBALS.lock().unwrap_or_else(|e| e.into_inner());
+        let Some((_device, _queue, mut r)) = a_renderer() else { return };
+        r.said_out_of_memory = true;
+        let before = super::OUT_OF_MEMORY.load(Relaxed);
+        assert!(!r.short_lately());
+        for _ in 0..8 {
+            r.ran_out("a test");
+        }
+        let (once, short) = (super::OUT_OF_MEMORY.load(Relaxed), r.short_lately());
+        r.ran_out_at = r.ran_out_at.and_then(|t| t.checked_sub(super::SHORT));
+        let over = !r.short_lately();
+        r.ran_out("a test");
+        let twice = super::OUT_OF_MEMORY.load(Relaxed);
+        super::OUT_OF_MEMORY.store(before, Relaxed);
+        assert!(short && over);
+        assert_eq!((once, twice), (before + 1, before + 2));
     }
 
     /// A pack's stand-ins (larger than their surfaces) within the pack's
