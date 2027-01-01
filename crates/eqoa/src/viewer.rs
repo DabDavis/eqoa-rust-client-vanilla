@@ -1843,6 +1843,19 @@ fn window_view(frame: &Option<wgpu::SurfaceTexture>, offscreen: &Option<wgpu::Te
     Some(t.create_view(&Default::default()))
 }
 
+/// What a new renderer's graphics refused of it (Improved Sky, on a page's
+/// WebGL2): said, and left off.
+fn say_refused(renderer: &mut Renderer) {
+    for r in renderer.refusals() {
+        crate::say(&format!("graphics refused by the browser's WebGL2: {r}"));
+        #[cfg(target_arch = "wasm32")]
+        {
+            let (what, why) = r.split_once(": ").unwrap_or((r.as_str(), ""));
+            crate::web::problem("sky", &format!("{what} left off: this browser's graphics (WebGL2) would not take it ({why}). The rest of the game draws as before."));
+        }
+    }
+}
+
 /// The texture an `EQOA_OFFSCREEN` run draws into (read back for
 /// `EQOA_SHOTS`).
 fn offscreen_target(device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) -> wgpu::Texture {
@@ -5760,6 +5773,7 @@ impl App {
         // a device lost is made again (`gpulost`, `recover`)
         crate::gpulost::watch(&device, false);
         let mut renderer = Renderer::new(&device, &queue, config.format);
+        say_refused(&mut renderer);
         renderer.set_ps2_sums(ps2_sums);
         renderer.set_ps2_sequential(fog_sequential());
         if !ps2_sums {
@@ -6009,6 +6023,7 @@ impl App {
         }
         crate::freeze::doing("the graphics made again after a loss: the renderer");
         let mut renderer = Renderer::new(&device, &queue, config.format);
+        say_refused(&mut renderer);
         renderer.set_ps2_sums(ps2_sums);
         renderer.set_ps2_sequential(fog_sequential());
         if let Some(f) = arial(&self.lib) {

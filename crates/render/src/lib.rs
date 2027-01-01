@@ -1505,8 +1505,9 @@ pub struct Renderer {
     mirror_frame_buf: wgpu::Buffer,
     mirror_frame_bg: wgpu::BindGroup,
     mirror_plane: std::cell::Cell<Option<f32>>,
-    /// Improved Sky's pass over the dome (`skyglow`).
-    skyglow: skyglow::SkyGlow,
+    /// Improved Sky's pass over the dome (`skyglow`); `None` where a page's
+    /// WebGL2 refused it (`guarded`).
+    skyglow: Option<skyglow::SkyGlow>,
     material_layout: wgpu::BindGroupLayout,
     palette_layout: wgpu::BindGroupLayout,
     /// The frame uniform's layout, which Dynamic Lighting's pipelines share.
@@ -2070,7 +2071,11 @@ impl Renderer {
                 wgpu::BindGroupEntry { binding: 2, resource: nothing.as_entire_binding() },
             ],
         });
-        let skyglow = skyglow::SkyGlow::new(device, format, &material_layout);
+        // left off where a page's WebGL2 refuses it, as a lighting feature
+        // is (`guarded`): on an Adreno 619 its shader failed to link on a
+        // context the browser had given back, and the client stopped there
+        let (mut refused, mut refusals) = (Vec::new(), Vec::new());
+        let skyglow = guarded(device, &Default::default(), &mut refused, &mut refusals, SKY, || Some(skyglow::SkyGlow::new(device, format, &material_layout)));
         Renderer {
             pipelines,
             sky_pipelines,
@@ -2098,8 +2103,8 @@ impl Renderer {
             rt_means: Default::default(),
             points: None,
             points_on: false,
-            refused: Vec::new(),
-            refusals: Vec::new(),
+            refused,
+            refusals,
             shadow_scale: 1.0,
             samplers,
             white,
@@ -2874,15 +2879,20 @@ impl Renderer {
 /// Improved Sky's cloud layer (`skyglow::Clouds`, `None` none): its
     /// texture bound when it changes.
     pub fn set_sky_clouds(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, clouds: Option<skyglow::Clouds>, textures: &Textures) {
+        let Some(sky) = self.skyglow.as_mut() else { return };
         let Some(c) = clouds else {
-            self.skyglow.clouds = None;
+            sky.clouds = None;
             return;
         };
-        if let Some((old, _)) = self.skyglow.clouds.as_mut().filter(|(o, _)| o.texture == c.texture) {
+        if let Some((old, _)) = sky.clouds.as_mut().filter(|(o, _)| o.texture == c.texture) {
             *old = c;
             return;
         }
-        self.skyglow.clouds = self.texture_shifted(device, queue, c.texture, textures).map(|(view, _)| (c, self.layer_group(device, &view, &self.skyglow.layer_buf, 0)));
+        let view = self.texture_shifted(device, queue, c.texture, textures);
+        let group = self.skyglow.as_ref().zip(view).map(|(sky, (view, _))| (c, self.layer_group(device, &view, &sky.layer_buf, 0)));
+        if let Some(sky) = self.skyglow.as_mut() {
+            sky.clouds = group;
+        }
     }
 
     pub fn set_layer_rgb(&self, queue: &wgpu::Queue, m: &GpuModel, rgb: Vec3) {
@@ -3289,7 +3299,7 @@ impl Renderer {
         // (`View::from_eye`).
         let rel = view.from_eye().as_dmat4();
         // Improved Sky (`skyglow`): the world's frame only, under a sky
-        let sky_look = skyglow::look().filter(|_| view.sky_view_proj.is_some() && rect.is_none());
+        let sky_look = skyglow::look().filter(|_| self.skyglow.is_some() && view.sky_view_proj.is_some() && rect.is_none());
         if rect.is_none() {
             self.storm.set(view.fog.filter(|_| view.storm_fog > 0.0).map(|(n, f, c)| (n, f.max(n + 1e-3), view.storm_fog.min(1.0), c)));
         }
@@ -3331,8 +3341,8 @@ impl Renderer {
             let mut sky = FrameUniform { view_proj: vp.to_cols_array_2d(), eye: [0.0, 0.0, 0.0, uniform.eye[3]], ..uniform };
             // the dome as the game draws it: Improved Sky's pass shades it after
             sky.ambient[3] = 0.0;
-            if let Some(l) = &sky_look {
-                self.skyglow.write(queue, vp, l, time);
+            if let (Some(l), Some(glow)) = (&sky_look, &self.skyglow) {
+                glow.write(queue, vp, l, time);
             }
             // the dome is fogged by its share below, never by its distance
             sky.fog[3] = 0.0;
@@ -3448,15 +3458,15 @@ impl Renderer {
                         pass.draw_indexed(0..*count, 0, 0..m.instance_count);
                     }
                 }
-                if !shaded {
-                    self.skyglow.draw(&mut pass);
+                if !shaded && let Some(glow) = &self.skyglow {
+                    glow.draw(&mut pass);
                     // the sky's frame back for the sun, corona and moon
                     pass.set_bind_group(0, &self.sky_frame_bg, &[]);
                     shaded = true;
                 }
             }
-            if !shaded {
-                self.skyglow.draw(&mut pass);
+            if !shaded && let Some(glow) = &self.skyglow {
+                glow.draw(&mut pass);
             }
         }
         // Dynamic Lighting: this view's lights, its models through the lit
@@ -4894,6 +4904,7 @@ fn layer_state(l: &esf::Layer, textured: bool) -> (usize, LayerUniform, usize) {
 
 /// The lighting features' names, as `Renderer::refusals` says them.
 const LIT: &str = "Dynamic Lighting";
+const SKY: &str = "Improved Sky";
 const SUN: &str = "Sun Shadows";
 const RT: &str = "Ray Tracing";
 const POINTS: &str = "Light Shadows";
