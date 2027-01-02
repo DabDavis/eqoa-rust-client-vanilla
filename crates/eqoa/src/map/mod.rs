@@ -60,12 +60,12 @@
 //! takes it away, as reaching it does.
 //!
 //! The markers (`markers`, F3 pass 18, the user's): EQOA-Data's XP camps, a
-//! red badge with "XP", and every coach, the horseshoe the game's stable signs
-//! carry, each with a card of what it is (a camp's levels, the guide's note,
+//! cream badge with its levels, and every coach, a little horse,
+//! each with a card of what it is (a camp's levels, the guide's note,
 //! rare creatures and drops; a coach's town, coachman and route) under the
 //! mouse, under a finger that tapped it (tapped again, the waypoint goes on
-//! it; a click puts it there at once) or under the pad's middle cross. X (○ on
-//! a pad) shows or hides them, as Extended's Map Markers does.
+//! it; a click puts it there at once) or under the pad's middle cross. X
+//! shows or hides them, as Extended's Map Markers does.
 //!
 //! The community's markers (`community`, the user's: "Players can submit
 //! waypoints to be added to the in-game map. Submissions would require
@@ -80,12 +80,14 @@
 //! Over them the quest marks a server sends, or the client's own guide makes
 //! on a server that sends none (`quests`, `questguide`; the user's: "add quest
 //! markers for givers to the map too"): a gold "!" at a giver of a quest the
-//! player may take, a "?" where a step is to be done, each with a card of its
-//! quests that answers the pointer as a marker's does and before it. J (R3 on
-//! a pad, the Quests button) shows or hides them, as Extended's Quest Markers
-//! does; on a server that takes a quest filter it opens the Quests list
-//! instead (`quests::FilterList`): every quest, Spells, Armour, New Places,
-//! Epic & Path, Hunt & Gather, Weres & Vampires, or Hide Quests.
+//! player may take, a "?" where a step can be done now, crossed swords where one is hunted for, each with a card of its
+//! quests that answers the pointer as a marker's does and before it. On a
+//! server that takes a quest filter the kinds of quest (`quests::Filter`: Hunt
+//! & Gather, Spells, Armor and the rest) are buttons beside the map, and J's list.
+//!
+//! What is shown, and where to go (`panel`, Jibrish, 2027-01-01): a switch for
+//! each kind of mark, the player's own quests and what is near listed under
+//! them, worked by a mouse, a finger or a pad each its own way (`panel::Way`).
 
 // the names of a world's dark corners (`beyond`: Tunaria's south-west, "Frontiers")
 pub mod beyond;
@@ -105,6 +107,7 @@ pub mod mini;
 pub mod picture;
 mod ports;
 // the list of places another world or a town is shown from (`places`)
+pub mod panel;
 pub mod places;
 pub mod planes;
 pub mod quests;
@@ -254,8 +257,14 @@ pub struct Context<'a> {
     /// the world)
     pub quest_marks: Option<&'a [net::session::QuestMark]>,
     /// the server takes a quest filter (`net::session::QUEST_MARKS_FILTERS`):
-    /// the Quests button opens the Quests list (`quests::FilterList`)
+    /// the Quests button opens the Quests list (`quests::FilterList`); and the
+    /// class masteries' and the gear's (`net::session::QUEST_MARKS_FILTERS_MORE`)
     pub quest_filters: bool,
+    pub quest_filters_more: bool,
+    /// the player's level (the camps near it are shown), none not known
+    pub level: Option<u8>,
+    /// a finger was used last, on no keyboard (`panel::Way`)
+    pub touch: bool,
 }
 
 /// A world's map.
@@ -350,14 +359,25 @@ pub struct Map {
     /// Quests button shows or hides the marks as before
     pub quest_list: quests::FilterList,
     quest_filters: bool,
+    quest_filters_more: bool,
+    /// the list beside the map (`panel`), what works it, the player's level and
+    /// group, and how many quests to take there are, shown or not
+    pub panel: panel::Panel,
+    way: panel::Way,
+    level: Option<u8>,
+    in_group: bool,
+    new_quests: usize,
+    /// the d-pad held on the list: which way and until its next step
+    step_hold: Option<(i32, f32)>,
     /// the marker whose card a finger tapped up (`click`), and whether the
     /// mouse is over the map (its cursor's card); `hover_world`, a world
     /// point taken as the pointer's (`mapshot`'s `EQOA_MAP_HOVER`)
     pinned: Option<markers::Marker>,
     pointer_seen: bool,
     pub hover_world: Option<[f32; 2]>,
-    /// the coaches' horseshoe, off the disc (`find_icon`)
-    icon: markers::Icon,
+    /// the coaches' horse (`markers::horse`), on the map's layer, made again
+    /// with it
+    horse: Option<usize>,
     /// the build's time a frame, open or not, in place of the usual
     /// (`EQOA_MAP_BUDGET` in ms, `mapshot`'s measurements)
     pub budget: Option<Duration>,
@@ -412,7 +432,7 @@ pub struct Map {
     town: Option<usize>,
     town_back: Option<View>,
     /// the camp level filter (Heirloom petition 3889, `markers::fits`): a
-    /// creature level, the camps whose levels hold it lit and the rest faded;
+    /// creature level, the camps whose levels hold it shown and no others;
     /// and whether the map asked Play's edit box for one (`take_level_ask`)
     pub camp_level: Option<u8>,
     level_ask: bool,
@@ -440,6 +460,37 @@ pub const KEY_M: i32 = 0x7E31_0003;
 /// (`Map::camp_level`). No pad key has it (every one is the map's): the
 /// button, or `/camplevel`.
 pub const KEY_LEVEL: i32 = 0x7E31_0004;
+/// A keyboard's own keys and the chrome's buttons, no pad's: the map panned,
+/// zoomed a step, back on the player, every marker (X) and the towns' names
+/// (T) shown or hidden, the quests' kinds (J), More and the list itself.
+pub const KEY_PAN: i32 = 0x7E31_0010;
+pub const KEY_IN: i32 = 0x7E31_0014;
+pub const KEY_OUT: i32 = 0x7E31_0015;
+pub const KEY_FIND: i32 = 0x7E31_0016;
+pub const KEY_MARKERS: i32 = 0x7E31_0017;
+pub const KEY_TOWNS: i32 = 0x7E31_0018;
+pub const KEY_QUESTS: i32 = 0x7E31_0019;
+pub const KEY_MORE: i32 = 0x7E31_001A;
+pub const KEY_LIST: i32 = 0x7E31_001B;
+/// The list's (`panel`): the panel itself (nothing), its search, the camps of
+/// the player's level or of every one, its rows moved.
+pub const KEY_PANEL: i32 = 0x7E31_0020;
+pub const KEY_SEARCH: i32 = 0x7E31_0021;
+pub const KEY_SEARCH_OFF: i32 = 0x7E31_0022;
+pub const KEY_LEVEL_MINE: i32 = 0x7E31_0023;
+pub const KEY_LEVEL_ALL: i32 = 0x7E31_0024;
+pub const KEY_ROWS_UP: i32 = 0x7E31_0025;
+pub const KEY_ROWS_DOWN: i32 = 0x7E31_0026;
+/// A kind's switch, a pad's tab, a row of More and a row of the list, the
+/// index past it.
+pub const KEY_KIND: i32 = 0x7E34_0000;
+pub const KEY_TAB: i32 = 0x7E35_0000;
+pub const KEY_MORE_ROW: i32 = 0x7E36_0000;
+pub const KEY_ROW: i32 = 0x7E37_0000;
+/// The index of key `k` past `base`, if it is one of its.
+fn past(k: i32, base: i32) -> Option<usize> {
+    (base..base + 0x1_0000).contains(&k).then(|| (k - base) as usize)
+}
 /// The highest level the filter takes.
 pub const LEVEL_MAX: u8 = 75;
 
@@ -521,6 +572,8 @@ impl Map {
         self.town_back = None;
         self.places.open = false;
         self.quest_list.open = false;
+        self.panel.close();
+        self.step_hold = None;
         // the player's own world's map again (`places`)
         self.unpick();
         self.open = false;
@@ -544,7 +597,7 @@ impl Map {
         self.layers = None;
         self.world = None;
         self.home = None;
-        self.icon.tex = None;
+        self.horse = None;
     }
 
     /// Extended's Map off (`Play::map_frame`, every frame it is): closed, and
@@ -565,7 +618,7 @@ impl Map {
         self.home = None;
         self.shown = None;
         self.indoor.forget();
-        self.icon.tex = None;
+        self.horse = None;
         self.reported = None;
     }
 
@@ -584,48 +637,340 @@ impl Map {
         if self.quest_list.open && self.quest_list_key(k, down) {
             return true;
         }
+        if self.panel.more.is_some() && self.more_key(k, down) {
+            return true;
+        }
+        if !down && matches!(k, key::UP | key::DOWN) {
+            self.step_hold = None;
+        }
+        // a press anywhere else ends the typing
+        if down && !matches!(k, KEY_SEARCH | KEY_PANEL | KEY_ROWS_UP | KEY_ROWS_DOWN) {
+            self.panel.typing = false;
+        }
         match k {
-            KEY_PLACES | key::START if down => self.toggle_places(),
-            k if down && (KEY_PLACE_ROW..KEY_PLACE_ROW + 0x1_0000).contains(&k) => self.take_place((k - KEY_PLACE_ROW) as usize),
-            k if down && (KEY_QUEST_ROW..KEY_QUEST_ROW + 0x1_0000).contains(&k) => self.take_quest_row((k - KEY_QUEST_ROW) as usize),
-            key::TRIANGLE if down => self.close(),
+            KEY_PAN..KEY_IN => hold(&mut self.held, (k - KEY_PAN) as usize),
+            key::R2 => hold(&mut self.held, 4),
+            key::L2 => hold(&mut self.held, 5),
+            key::SQUARE => self.square_key(down),
+            _ if !down => {}
+            KEY_PLACES => self.toggle_places(),
+            key::START | KEY_MORE => {
+                (self.places.open, self.quest_list.open) = (false, false);
+                self.panel.more = Some(0);
+            }
+            key::TRIANGLE => self.close(),
             // M: from the town's map the world's view, else closed
-            KEY_M if down => {
+            KEY_M => {
                 if !self.world_view() {
                     self.close();
                 }
             }
-            // Center: the player again, back on its own world (`places`);
+            // Find me: the player again, back on its own world (`places`);
             // from the town's map, the world's view about the player
-            key::CROSS if down => {
+            KEY_FIND | key::R3 => {
                 self.unpick();
                 self.world_view();
                 self.follow = true;
+                self.panel.sel = None;
             }
-            key::SQUARE => self.square_key(down),
-            KEY_GROUP if down => self.group_square(),
-            KEY_LEVEL if down => self.level_ask = true,
-            key::CIRCLE if down => self.toggle_markers(),
-            key::R3 if down => {
+            // the list's row, the waypoint put there or taken away
+            key::CROSS => self.take_row(self.panel.selected().unwrap_or(0)),
+            KEY_GROUP => self.group_square(),
+            KEY_LEVEL => self.level_ask = true,
+            KEY_MARKERS => self.toggle_markers(),
+            KEY_QUESTS => {
                 if self.quest_filters && crate::settings::quest_helper() {
                     self.toggle_quest_list();
                 } else {
-                    self.toggle_quests();
+                    self.turn_kind(panel::Kind::New);
                 }
             }
-            key::SELECT if down => self.toggle_towns(),
-            key::L3 if down => self.suggest(),
-            key::R1 if down => self.steps -= 1,
-            key::L1 if down => self.steps += 1,
-            key::UP => hold(&mut self.held, 0),
-            key::DOWN => hold(&mut self.held, 1),
-            key::LEFT => hold(&mut self.held, 2),
-            key::RIGHT => hold(&mut self.held, 3),
-            key::R2 => hold(&mut self.held, 4),
-            key::L2 => hold(&mut self.held, 5),
-            _ => {}
+            KEY_TOWNS | key::SELECT => self.toggle_towns(),
+            key::L3 => self.suggest(),
+            KEY_IN => self.steps -= 1,
+            KEY_OUT => self.steps += 1,
+            KEY_LIST => {
+                let on = !crate::settings::client().map_list;
+                self.keep(crate::settings::set_map_part(|c| c.map_list = on), &format!("the list {}", if on { "shown" } else { "hidden" }));
+            }
+            key::L1 | key::R1 => self.tab(if k == key::R1 { 1 } else { -1 }),
+            key::UP | key::DOWN => {
+                let d = if k == key::UP { -1 } else { 1 };
+                self.step_hold = Some((d, STEP_FIRST));
+                self.step_row(d);
+            }
+            key::LEFT | key::RIGHT => self.sideways(if k == key::RIGHT { 1 } else { -1 }),
+            key::CIRCLE => self.turn_kind(self.kind()),
+            KEY_SEARCH => {
+                self.panel.typing = true;
+                self.held = [false; 6];
+            }
+            KEY_SEARCH_OFF => self.search(String::new()),
+            KEY_LEVEL_MINE | KEY_LEVEL_ALL => self.every_level(k == KEY_LEVEL_ALL),
+            KEY_ROWS_UP | KEY_ROWS_DOWN => {
+                let page = self.panel.shown.saturating_sub(1).max(1) as i32;
+                self.panel.scroll(if k == KEY_ROWS_UP { -page } else { page });
+            }
+            k => {
+                if let Some(i) = past(k, KEY_PLACE_ROW) {
+                    self.take_place(i);
+                } else if let Some(i) = past(k, KEY_QUEST_ROW) {
+                    self.take_quest_row(i);
+                } else if let Some(i) = past(k, KEY_MORE_ROW) {
+                    self.take_more(i);
+                } else if let Some(i) = past(k, KEY_ROW) {
+                    self.take_row(i);
+                } else if let Some(&kind) = past(k, KEY_KIND).and_then(|i| panel::KINDS.get(i)) {
+                    self.turn_kind(kind);
+                } else if let Some(i) = past(k, KEY_TAB).filter(|&i| i < panel::KINDS.len()) {
+                    self.tab(i as i32 - self.panel.tab as i32);
+                }
+            }
         }
         true
+    }
+
+    /// What was turned said in the log, and that it was not kept.
+    fn keep(&self, kept: Result<(), String>, what: &str) {
+        match kept {
+            Ok(()) => crate::say(&format!("map: {what}")),
+            Err(e) => crate::say(&format!("map: {what}, not kept: {e}")),
+        }
+    }
+
+    /// The pad's kind of thing (`panel::KINDS`).
+    fn kind(&self) -> panel::Kind {
+        panel::KINDS[self.panel.tab.min(panel::KINDS.len() - 1)]
+    }
+
+    /// The pad's kind moved `d`, round the ends; its list from the top.
+    fn tab(&mut self, d: i32) {
+        let n = panel::KINDS.len() as i32;
+        self.panel.tab = (self.panel.tab as i32 + d).rem_euclid(n) as usize;
+        (self.panel.sel, self.panel.top) = (None, 0);
+    }
+
+    fn turn_kind(&mut self, kind: panel::Kind) {
+        kind.turn();
+        (self.pinned, self.quests.pinned, self.community.pinned) = (None, None, None);
+        self.panel.top = 0;
+    }
+
+    /// The camps of every level, or those near the player's; a level asked for
+    /// let go.
+    fn every_level(&mut self, all: bool) {
+        self.camp_level = None;
+        self.keep(crate::settings::set_map_part(|c| c.map_all_levels = all), if all { "camps of every level" } else { "camps near the player's level" });
+        (self.pinned, self.panel.top) = (None, 0);
+    }
+
+    /// The d-pad's left and right: the quests' kinds, the camps' levels, else a
+    /// page of the list.
+    fn sideways(&mut self, d: i32) {
+        match self.kind() {
+            panel::Kind::New if self.quest_filters => {
+                let kinds: Vec<quests::Row> = self.quest_rows().into_iter().filter(|r| *r != quests::Row::Hide).collect();
+                let now = kinds.iter().position(|&r| r == quests::Row::Show(self.quest_kind())).unwrap_or(0) as i32;
+                if let quests::Row::Show(f) = kinds[(now + d).rem_euclid(kinds.len() as i32) as usize] {
+                    self.show_quests(f);
+                }
+            }
+            panel::Kind::Camps => self.every_level(self.camp_level.is_some() || !crate::settings::client().map_all_levels),
+            _ => self.panel.scroll(d * self.panel.shown.max(1) as i32),
+        }
+    }
+
+    /// The quests' kind in force: the one kept, every quest where the server
+    /// does not sort that one.
+    fn quest_kind(&self) -> quests::Filter {
+        let f = crate::settings::quest_filter();
+        if !self.quest_filters || f.more() && !self.quest_filters_more { quests::Filter::All } else { f }
+    }
+
+    /// The Quests list's rows, those the server sorts.
+    fn quest_rows(&self) -> Vec<quests::Row> {
+        quests::rows().into_iter().filter(|r| self.quest_filters_more || !matches!(r, quests::Row::Show(f) if f.more())).collect()
+    }
+
+    /// The quests to take of kind `f` shown, and kept.
+    fn show_quests(&mut self, f: quests::Filter) {
+        let kept = crate::settings::set_quest_filter(f).and_then(|()| crate::settings::set_map_part(|c| c.map_new_quests = true));
+        self.keep(kept, &format!("quests: {}", f.label()));
+        (self.quests.pinned, self.panel.sel, self.panel.top) = (None, None, 0);
+    }
+
+    fn search(&mut self, words: String) {
+        self.panel.search = words;
+        (self.panel.sel, self.panel.top) = (None, 0);
+    }
+
+    /// The list's row `d` on from the one selected (the first with none), the
+    /// map brought to it.
+    fn step_row(&mut self, d: i32) {
+        let n = self.panel.rows.len() as i32;
+        if n == 0 {
+            return;
+        }
+        let i = self.panel.selected().map_or(0, |i| (i as i32 + d).clamp(0, n - 1)) as usize;
+        self.show_row(i);
+    }
+
+    /// Row `i` selected and its place shown in the middle, near enough to see
+    /// what is round it.
+    fn show_row(&mut self, i: usize) {
+        /// World units a window pixel, at most.
+        const NEAR: f32 = 8.0;
+        let Some(e) = self.panel.rows.get(i) else { return };
+        let (id, at) = (e.id, e.at);
+        self.panel.sel = Some((id, at));
+        self.panel.reveal(i);
+        (self.pinned, self.quests.pinned, self.community.pinned) = (None, None, None);
+        if matches!(id, panel::Id::Filter(_)) {
+            return;
+        }
+        self.follow = false;
+        if let Some(v) = self.view.as_mut() {
+            v.center = at;
+            v.scale = v.scale.min(NEAR);
+        }
+    }
+
+    /// Row `i` taken: its place shown and the waypoint put there, or taken away
+    /// where it is there already; a kind of quest's (a search's), that kind
+    /// shown.
+    fn take_row(&mut self, i: usize) {
+        let Some(e) = self.panel.rows.get(i) else { return };
+        let (id, at) = (e.id, e.at);
+        if let panel::Id::Filter(f) = id {
+            self.show_quests(f);
+            return self.search(String::new());
+        }
+        let Some(world) = self.world.as_ref().map(|w| w.index) else { return };
+        self.show_row(i);
+        self.read_waypoints();
+        let there = self.waypoints.get(&world) == Some(&at);
+        self.set_waypoint(world, (!there).then_some(at));
+    }
+
+    /// More's rows now: the group's only in one, the quests' kinds only where
+    /// the server sorts them.
+    fn more_rows(&self) -> Vec<(panel::More, &'static str, &'static str, i32)> {
+        panel::MORE.into_iter().filter(|m| match m.0 {
+            panel::More::Group => self.in_group,
+            panel::More::Quests => self.quest_filters,
+            _ => true,
+        }).collect()
+    }
+
+    /// A key while More is up: up and down move it, ✕ takes the row, △, Start
+    /// and its button close it. Whether it took the key.
+    fn more_key(&mut self, k: i32, down: bool) -> bool {
+        let Some(sel) = self.panel.more else { return false };
+        let n = self.more_rows().len() as i32;
+        match k {
+            key::UP | key::DOWN | key::CROSS | key::TRIANGLE | key::START | KEY_MORE if !down => {}
+            key::UP | key::DOWN => self.panel.more = Some((sel as i32 + if k == key::UP { -1 } else { 1 }).clamp(0, n - 1) as usize),
+            key::CROSS => self.take_more(sel),
+            key::TRIANGLE | key::START | KEY_MORE => self.panel.more = None,
+            _ => return false,
+        }
+        true
+    }
+
+    fn take_more(&mut self, i: usize) {
+        self.panel.more = None;
+        if let Some(&(_, _, _, k)) = self.more_rows().get(i) {
+            self.key(k, true);
+            self.key(k, false);
+        }
+    }
+
+    /// What the map's switches let through now (`panel::show`).
+    fn shown_now(&self) -> markers::Show {
+        panel::show(self.level, self.camp_level)
+    }
+
+    /// Everything the list could name of the world shown, and how many of each
+    /// kind (`panel::KINDS`' order).
+    fn entries(&self) -> (Vec<panel::Entry>, [usize; 6]) {
+        let Some(w) = self.world.as_ref() else { return Default::default() };
+        let (world, plane) = (w.index, self.plane());
+        let from = self.player_at.filter(|_| self.home.is_none());
+        let away = |at: [f32; 2]| from.map(|p| (at[0] - p[0]).hypot(at[1] - p[1]));
+        let searching = !self.panel.search.trim().is_empty();
+        let mut counts = [0; 6];
+        let mut out = Vec::new();
+        for (i, m) in self.quests.of_world(world).filter(|(_, m)| planes::shows(plane, [m.x, m.z])) {
+            let e = panel::quest_entry(i, m, away([m.x, m.z]));
+            counts[(e.kind == panel::Kind::New) as usize] += m.quests.len().max(1);
+            out.push(e);
+        }
+        counts[1] = self.new_quests;
+        let levels = markers::Show { camps: Some(self.shown_now().camps.unwrap_or_else(|| panel::levels(self.level, self.camp_level))), travel: true };
+        for m in markers::of_world(world).filter(|m| planes::shows(plane, m.at())) {
+            let camp = matches!(m, markers::Marker::Camp(_));
+            if levels.has(m) {
+                counts[if camp { 2 } else { 3 }] += 1;
+            } else if !searching {
+                continue;
+            }
+            out.push(panel::marker_entry(m, away(m.at())));
+        }
+        for (i, t) in markers::towns_of(world).filter(|(_, t)| planes::shows(plane, t.at)) {
+            counts[4] += 1;
+            out.push(panel::Entry { id: panel::Id::Town(i), kind: panel::Kind::Towns, at: t.at, name: t.name.into(), sub: lang::text("Town").into(), away: away(t.at), icon: panel::Icon::Town, more: String::new() });
+        }
+        for (i, m) in self.community.of_world(world).filter(|(_, m)| planes::shows(plane, m.at)) {
+            counts[5] += 1;
+            out.push(panel::Entry { id: panel::Id::Tip(i), kind: panel::Kind::Tips, at: m.at, name: m.name.clone(), sub: m.note.clone(), away: away(m.at), icon: panel::Icon::Tip(m.kind), more: String::new() });
+        }
+        if searching && self.quest_filters {
+            out.extend(self.quest_rows().into_iter().filter_map(|r| if let quests::Row::Show(f) = r { Some(panel::filter_entry(f)) } else { None }));
+        }
+        (out, counts)
+    }
+
+    /// The list as it is to be drawn (`panel::draw`), its rows kept for what
+    /// presses them; none while it is hidden and no list is up in its place.
+    fn sheet(&mut self, words: Option<&vi::strtab::StringTable>) -> Option<panel::Sheet> {
+        let c = crate::settings::client();
+        let (all, counts) = self.entries();
+        let (rows, mine) = panel::rows(all, self.way, self.kind(), &self.panel.search);
+        self.panel.rows = rows;
+        self.panel.scroll(0);
+        let menu = if self.places.open {
+            let shown = self.shown_index();
+            let rows = self.place_rows().iter().map(|&r| (self.place_label(r, words), "", r == places::Row::World(shown.unwrap_or(-1)) || (r == places::Row::Here && self.shown.is_none()))).collect();
+            Some(panel::Menu { title: "Change map", rows, sel: self.places.sel, top: self.places.top, row_key: KEY_PLACE_ROW, close_key: KEY_PLACES })
+        } else if self.quest_list.open {
+            let now = if panel::Kind::New.on() { quests::Row::Show(self.quest_kind()) } else { quests::Row::Hide };
+            let rows = self.quest_rows().into_iter().map(|r| (quests::row_label(r).to_string(), "", r == now)).collect();
+            Some(panel::Menu { title: "Kinds of quest", rows, sel: self.quest_list.sel, top: 0, row_key: KEY_QUEST_ROW, close_key: KEY_QUESTS })
+        } else {
+            self.panel.more.map(|sel| panel::Menu { title: "More", rows: self.more_rows().into_iter().map(|m| (m.1.to_string(), m.2, false)).collect(), sel, top: 0, row_key: KEY_MORE_ROW, close_key: KEY_MORE })
+        };
+        if !c.map_list && menu.is_none() {
+            return None;
+        }
+        let kinds = if self.quest_filters { self.quest_rows().into_iter().enumerate().filter_map(|(i, r)| if let quests::Row::Show(f) = r { Some((f, i)) } else { None }).collect() } else { Vec::new() };
+        Some(panel::Sheet {
+            way: self.way,
+            tab: self.panel.tab,
+            kinds: panel::KINDS.iter().zip(counts).map(|(&k, n)| (k, k.on(), n)).collect(),
+            level: self.level,
+            asked: self.camp_level,
+            all_levels: c.map_all_levels,
+            quest_kinds: kinds,
+            quest_kind: self.quest_kind(),
+            search: self.panel.search.clone(),
+            typing: self.panel.typing,
+            rows: self.panel.rows.clone(),
+            mine,
+            from: self.player_at.filter(|_| self.home.is_none()),
+            sel: self.panel.selected(),
+            top: self.panel.top,
+            menu,
+        })
     }
 
     /// A mouse button on the map: a drag pans it; let go undragged, a click
@@ -652,7 +997,8 @@ impl Map {
         let d = [at[0] - self.cursor[0], at[1] - self.cursor[1]];
         self.cursor = at;
         self.pointer_seen = true;
-        if let Some(p) = self.press.as_mut() {
+        let listed = self.press.is_some_and(|p| self.over_panel(p.at));
+        if let Some(p) = self.press.as_mut().filter(|_| !listed) {
             if p.dragged {
                 self.drag(d);
             } else if ((at[0] - p.at[0]).powi(2) + (at[1] - p.at[1]).powi(2)).sqrt() > SLOP {
@@ -681,6 +1027,10 @@ impl Map {
         if lines == 0.0 {
             return;
         }
+        // over the list: its rows
+        if at.is_some_and(|at| self.over_panel(at)) {
+            return self.panel.scroll(if lines > 0.0 { -2 } else { 2 });
+        }
         let size = self.size;
         let middle = [size.0 as f32 / 2.0, size.1 as f32 / 2.0];
         let at = at.unwrap_or(middle);
@@ -688,6 +1038,12 @@ impl Map {
             self.follow = false;
         }
         self.zoom(ZOOM_STEP.powf(-lines), at);
+    }
+
+    /// Whether window pixel `at` is on the list beside the map.
+    fn over_panel(&self, at: [f32; 2]) -> bool {
+        let f = frame_from_window(self.size, at);
+        self.buttons.iter().any(|(r, k)| *k == KEY_PANEL && f[0] >= r[0] as f32 && f[0] < r[2] as f32 && f[1] >= r[1] as f32 && f[1] < r[3] as f32)
     }
 
     /// A finger's drag (window pixels) and a pinch (the wheel's lines, apart
@@ -802,6 +1158,7 @@ impl Map {
         let (true, Some(v), Some(w)) = (self.open, self.view, self.world.as_ref()) else { return false };
         let (world, extent, size) = (w.index, self.extent().unwrap_or_else(|| w.builder.cells.extent()), self.size);
         let plane = self.plane();
+        self.panel.typing = false;
         if self.ctrl && self.travel && !finger {
             let Some(at) = self.spot_under(s, finger) else { return false };
             self.travel_ask = Some(community::Spot { world, at });
@@ -843,7 +1200,7 @@ impl Map {
         self.quests.pinned = None;
         // a community marker (`community`), over the camps and coaches, as a
         // marker is
-        if let Some(i) = crate::settings::map_markers().then(|| self.community.under(world, v, size, s, view::marker_reach(size, finger), self.pin_size(v))).flatten().filter(|&i| planes::shows(plane, self.community.marks[i].at)) {
+        if let Some(i) = panel::Kind::Tips.on().then(|| self.community.under(world, v, size, s, view::marker_reach(size, finger), self.pin_size(v))).flatten().filter(|&i| planes::shows(plane, self.community.marks[i].at)) {
             self.pinned = None;
             if finger && self.community.pinned != Some(i) {
                 self.community.pinned = Some(i);
@@ -857,12 +1214,22 @@ impl Map {
         self.community.pinned = None;
         // a marker: a tap shows its card, a click (or a second tap) puts the
         // waypoint on it
-        if let Some(m) = crate::settings::map_markers().then(|| markers::under(world, v, size, s, finger)).flatten().filter(|m| planes::shows(plane, m.at())) {
+        if let Some(m) = markers::under(world, v, size, s, finger, self.shown_now()).filter(|m| planes::shows(plane, m.at())) {
             if finger && self.pinned != Some(m) {
                 self.pinned = Some(m);
                 return true;
             }
             self.pinned = None;
+            // several camps in one badge: closer in, where they come apart
+            let many = matches!(m, markers::Marker::Camp(i) if markers::camp_groups(world, v, size, self.shown_now()).iter().any(|g| g[0] == i && g.len() > 1));
+            if many && v.scale > view::MIN_SCALE * 1.01 {
+                self.follow = false;
+                if let Some(v) = self.view.as_mut() {
+                    v.center = m.at();
+                    v.scale = (v.scale * 0.5).max(view::MIN_SCALE);
+                }
+                return true;
+            }
             self.set_waypoint(world, Some(m.at()));
             return true;
         }
@@ -887,13 +1254,11 @@ impl Map {
         if let Some(i) = self.quests.under(world, v, size, s, reach).filter(|&i| planes::shows(plane, [self.quests.marks[i].x, self.quests.marks[i].z])) {
             return Some([self.quests.marks[i].x, self.quests.marks[i].z]);
         }
-        if crate::settings::map_markers() {
-            if let Some(i) = self.community.under(world, v, size, s, reach, self.pin_size(v)).filter(|&i| planes::shows(plane, self.community.marks[i].at)) {
-                return Some(self.community.marks[i].at);
-            }
-            if let Some(m) = markers::under(world, v, size, s, finger).filter(|m| planes::shows(plane, m.at())) {
-                return Some(m.at());
-            }
+        if let Some(i) = panel::Kind::Tips.on().then(|| self.community.under(world, v, size, s, reach, self.pin_size(v))).flatten().filter(|&i| planes::shows(plane, self.community.marks[i].at)) {
+            return Some(self.community.marks[i].at);
+        }
+        if let Some(m) = markers::under(world, v, size, s, finger, self.shown_now()).filter(|m| planes::shows(plane, m.at())) {
+            return Some(m.at());
         }
         let at = v.to_world(size, s);
         (at[0] >= extent[0] && at[0] <= extent[2] && at[1] >= extent[1] && at[1] <= extent[3]).then_some(at)
@@ -1046,34 +1411,7 @@ impl Map {
         crate::say(&format!("map: markers {}", if on { "shown" } else { "hidden" }));
     }
 
-    /// R3 (J on a keyboard, the Quests button): the quest marks shown or
-    /// hidden, kept (the Quest Helper's own Quest Markers); hidden, the server
-    /// is told to send none (`Play`'s `agree_quests`). With the Quest Helper
-    /// off the button is there unlit, and turns it on, its marks shown: a
-    /// player who hid it by its key (U) found no button here to bring the marks
-    /// back with (Live petitions 7409, 7443, 7445).
-    fn toggle_quests(&mut self) {
-        if !crate::settings::quest_helper() {
-            for (what, kept) in [("quest helper", crate::settings::set_quest_helper(true)), ("quest marks", crate::settings::set_quest_markers(true))] {
-                if let Err(e) = kept {
-                    crate::say(&format!("map: {what} shown, not kept: {e}"));
-                }
-            }
-            crate::say("map: the quest helper shown");
-            return;
-        }
-        let on = !crate::settings::quest_markers();
-        if let Err(e) = crate::settings::set_quest_markers(on) {
-            crate::say(&format!("map: quest marks {}, not kept: {e}", if on { "shown" } else { "hidden" }));
-        }
-        if !on {
-            self.quests.set(&[]);
-        }
-        self.quests.pinned = None;
-        crate::say(&format!("map: quest marks {}", if on { "shown" } else { "hidden" }));
-    }
-
-    /// R3 (J on a keyboard, the Quests button) on a server that takes a
+    /// Kinds of quest (J on a keyboard, More's) on a server that takes a
     /// quest filter: the Quests list opened on what is shown (the list of
     /// places closed), or closed.
     fn toggle_quest_list(&mut self) {
@@ -1082,7 +1420,10 @@ impl Map {
             return;
         }
         self.places.open = false;
-        self.quest_list.show(crate::settings::quest_markers(), crate::settings::quest_filter());
+        self.panel.more = None;
+        let now = if panel::Kind::New.on() { quests::Row::Show(self.quest_kind()) } else { quests::Row::Hide };
+        self.quest_list.open = true;
+        self.quest_list.sel = self.quest_rows().iter().position(|&r| r == now).unwrap_or(0);
         self.held = [false; 6];
     }
 
@@ -1092,7 +1433,8 @@ impl Map {
         match k {
             key::UP | key::DOWN => {
                 if down {
-                    self.quest_list.step(if k == key::UP { -1 } else { 1 });
+                    let n = self.quest_rows().len() as i32;
+                    self.quest_list.sel = (self.quest_list.sel as i32 + if k == key::UP { -1 } else { 1 }).clamp(0, n - 1) as usize;
                 }
                 true
             }
@@ -1102,7 +1444,7 @@ impl Map {
                 }
                 true
             }
-            key::TRIANGLE | key::R3 => {
+            key::TRIANGLE | KEY_QUESTS => {
                 if down {
                     self.quest_list.open = false;
                 }
@@ -1112,23 +1454,21 @@ impl Map {
         }
     }
 
-    /// The Quests list's row `i` taken: a filter shows the marks with it (the
-    /// server told by Play's `agree_quests`), Hide Quests hides them; kept
-    /// either way, and the list closed.
+    /// The quests' kinds' row `i` taken, off the list or its button beside the
+    /// map: a kind shows its quests to take (the server told by Play's
+    /// `agree_quests`; its button pressed again, every quest), Hide New Quests
+    /// hides the quests to take. The player's own quests stay, whichever.
     fn take_quest_row(&mut self, i: usize) {
-        let Some(&row) = quests::rows().get(i) else { return };
-        self.quest_list.open = false;
-        self.quests.pinned = None;
-        let (kept, said) = match row {
-            quests::Row::Show(f) => (crate::settings::set_quest_filter(f), format!("map: quests: {}", f.label())),
+        let Some(&row) = self.quest_rows().get(i) else { return };
+        let listed = std::mem::take(&mut self.quest_list.open);
+        match row {
+            quests::Row::Show(f) if !listed && f == self.quest_kind() => self.show_quests(quests::Filter::All),
+            quests::Row::Show(f) => self.show_quests(f),
             quests::Row::Hide => {
-                self.quests.set(&[]);
-                (crate::settings::set_quest_markers(false), "map: quest marks hidden".to_string())
+                if panel::Kind::New.on() {
+                    self.turn_kind(panel::Kind::New);
+                }
             }
-        };
-        match kept {
-            Ok(()) => crate::say(&said),
-            Err(e) => crate::say(&format!("{said}, not kept: {e}")),
         }
     }
 
@@ -1146,23 +1486,24 @@ impl Map {
     /// one under the middle cross once the map is panned; none while the
     /// markers are hidden.
     fn card_marker(&self, keyboard: bool) -> Option<markers::Marker> {
-        let (true, Some(v), Some(w)) = (crate::settings::map_markers(), self.view, self.world.as_ref()) else { return None };
-        let size = self.size;
+        let (Some(v), Some(w)) = (self.view, self.world.as_ref()) else { return None };
+        let (size, show) = (self.size, self.shown_now());
         let plane = self.plane();
-        if let Some(m) = self.pinned.filter(|m| m.world() == w.index && planes::shows(plane, m.at())) {
+        if let Some(m) = self.pinned.filter(|m| show.has(*m) && m.world() == w.index && planes::shows(plane, m.at())) {
             return Some(m);
         }
         if let Some(p) = self.hover_world {
-            return markers::under(w.index, v, size, v.to_window(size, p), false).filter(|m| planes::shows(plane, m.at()));
+            return markers::under(w.index, v, size, v.to_window(size, p), false, show).filter(|m| planes::shows(plane, m.at()));
         }
         if self.pointer_seen
+            && !self.on_chrome()
             && !self.press.is_some_and(|p| p.dragged)
-            && let Some(m) = markers::under(w.index, v, size, self.cursor, false).filter(|m| planes::shows(plane, m.at()))
+            && let Some(m) = markers::under(w.index, v, size, self.cursor, false, show).filter(|m| planes::shows(plane, m.at()))
         {
             return Some(m);
         }
         if !self.follow && !keyboard {
-            return markers::under(w.index, v, size, [size.0 as f32 / 2.0, size.1 as f32 / 2.0], false).filter(|m| planes::shows(plane, m.at()));
+            return markers::under(w.index, v, size, [size.0 as f32 / 2.0, size.1 as f32 / 2.0], false, show).filter(|m| planes::shows(plane, m.at()));
         }
         None
     }
@@ -1176,7 +1517,7 @@ impl Map {
         if let Some(p) = self.hover_world {
             return Some(p);
         }
-        if self.pointer_seen {
+        if self.pointer_seen && !self.on_chrome() {
             return Some(v.to_world(size, self.cursor));
         }
         (!self.follow && !keyboard).then(|| v.to_world(size, [size.0 as f32 / 2.0, size.1 as f32 / 2.0]))
@@ -1197,6 +1538,7 @@ impl Map {
             return self.quests.under(world, v, size, v.to_window(size, p), reach);
         }
         if self.pointer_seen
+            && !self.on_chrome()
             && !self.press.is_some_and(|p| p.dragged)
             && let Some(i) = self.quests.under(world, v, size, self.cursor, reach)
         {
@@ -1211,7 +1553,7 @@ impl Map {
     /// The community marker whose card shows (`community`), as `card_quest`
     /// picks a quest mark's; none while the markers are hidden.
     fn card_community(&self, keyboard: bool) -> Option<usize> {
-        let (true, Some(v), Some(w)) = (crate::settings::map_markers(), self.view, self.world.as_ref()) else { return None };
+        let (true, Some(v), Some(w)) = (panel::Kind::Tips.on(), self.view, self.world.as_ref()) else { return None };
         let (size, world) = (self.size, w.index);
         let (reach, r) = (view::marker_reach(size, false), self.pin_size(v));
         if let Some(i) = self.community.pinned.filter(|&i| self.community.marks.get(i).is_some_and(|m| m.world == world)) {
@@ -1221,6 +1563,7 @@ impl Map {
             return self.community.under(world, v, size, community::head(v.to_window(size, p), r), reach, r);
         }
         if self.pointer_seen
+            && !self.on_chrome()
             && !self.press.is_some_and(|p| p.dragged)
             && let Some(i) = self.community.under(world, v, size, self.cursor, reach, r)
         {
@@ -1248,56 +1591,10 @@ impl Map {
         if quest.is_some() { (quest, None) } else { (None, marker) }
     }
 
-    /// The coaches' horseshoe: the map's cache first (`ICON_FILE` under
-    /// "icons", kept from an earlier run), else off the disc: a file of the
-    /// library holding it (Freeport's zones round the player), a zone the
-    /// builder reads, or, Tunaria's map drawn and still none, the sign's zone
-    /// read once for it (`Builder::peek`); then onto the layer. Off the 2002
-    /// disc's Tunaria none is read; the drawn horseshoe stands in meanwhile.
-    fn find_icon(&mut self, cx: &Context) {
-        let icon = &mut self.icon;
-        if icon.image.is_none() && icon.store.is_none() && !icon.answered {
-            icon.store = store::open("icons");
-            match icon.store.as_mut() {
-                Some(s) => s.get(markers::ICON_FILE),
-                None => icon.answered = true,
-            }
-        }
-        if let Some(s) = icon.store.as_mut() {
-            let mut got = Vec::new();
-            while let Some(g) = s.poll() {
-                got.push(g);
-            }
-            for g in got {
-                if let store::Got::File(name, bytes) = g
-                    && name == markers::ICON_FILE
-                {
-                    icon.cached(bytes);
-                }
-            }
-        }
-        if icon.image.is_none()
-            && icon.answered
-            && let Some((c, s)) = cx.lib.surface(markers::ICON)
-            && let Some(im) = s.decode(&c.data)
-        {
-            icon.take(&im, "off the disc, out of a zone in play");
-        }
-        if let Some(w) = self.world.as_mut() {
-            let tunaria = w.name.eq_ignore_ascii_case("TUNARIA.ESF") && w.era == esf::Era::Frontiers;
-            w.builder.want_icon(icon.image.is_none() && tunaria);
-            if let Some(im) = w.builder.icon.take() {
-                icon.take(&im, "off the disc, out of a zone the map read");
-            }
-            if icon.image.is_none() && icon.answered && tunaria && !icon.peeked && w.builder.done() {
-                icon.peeked = true;
-                if let Some(zi) = w.builder.cells.at(markers::ICON_AT[0], markers::ICON_AT[1]).and_then(|c| w.builder.cells.zone_at[c]) {
-                    w.builder.peek(zi);
-                }
-            }
-        }
-        if let (Some((iw, ih, px)), None, Some(l)) = (icon.image.as_ref(), icon.tex, self.layers.as_mut()) {
-            icon.tex = Some(l.ui.add_texture(cx.device, cx.queue, *iw, *ih, px));
+    /// The coaches' horse put on the map's layer, once it is there.
+    fn put_horse(&mut self, cx: &Context) {
+        if let (None, Some(l)) = (self.horse, self.layers.as_mut()) {
+            self.horse = Some(l.ui.add_texture(cx.device, cx.queue, markers::HORSE, markers::HORSE, &markers::horse()));
         }
     }
 
@@ -1347,6 +1644,17 @@ impl Map {
     /// Whether the map asked for a camp level (`KEY_LEVEL`), once.
     pub fn take_level_ask(&mut self) -> bool {
         std::mem::take(&mut self.level_ask)
+    }
+
+    /// The d-pad held on the list: another row after a while, then quicker.
+    fn hold_step(&mut self, dt: f32) {
+        let Some((d, left)) = self.step_hold else { return };
+        if left > dt {
+            self.step_hold = Some((d, left - dt));
+            return;
+        }
+        self.step_hold = Some((d, STEP_NEXT));
+        self.step_row(d);
     }
 
     /// Whether the map follows the player.
@@ -1776,11 +2084,22 @@ impl Map {
         self.target = cx.target;
         self.player_world = cx.world;
         self.player_at = cx.player.map(|(p, _)| [p[0], p[2]]);
+        self.way = if cx.touch && !cx.keyboard { panel::Way::Touch } else if cx.keyboard { panel::Way::Mouse } else { panel::Way::Pad };
+        (self.level, self.in_group) = (cx.level.filter(|&n| n > 0), cx.in_group);
         if self.open {
             self.hold(cx.dt);
+            self.hold_step(cx.dt);
         }
-        self.quests.set(cx.quest_marks.unwrap_or_default());
-        self.quest_filters = cx.quest_filters;
+        // the quests to take only while their switch is on; the player's own
+        // always (`panel::Kind::New`)
+        let marks = cx.quest_marks.unwrap_or_default();
+        self.new_quests = marks.iter().filter(|m| m.kind == 1 && m.world as i32 == cx.world).map(|m| m.quests.len().max(1)).sum();
+        if panel::Kind::New.on() || self.new_quests == 0 && marks.iter().all(|m| m.kind != 1) {
+            self.quests.set(marks);
+        } else {
+            self.quests.set(&marks.iter().filter(|m| m.kind != 1).cloned().collect::<Vec<_>>());
+        }
+        (self.quest_filters, self.quest_filters_more) = (cx.quest_filters, cx.quest_filters && cx.quest_filters_more);
         if !self.quest_filters {
             self.quest_list.open = false;
         }
@@ -1809,7 +2128,7 @@ impl Map {
             self.indoor.forget();
             self.layers = None;
             self.world = None;
-            self.icon.tex = None;
+            self.horse = None;
         }
         self.layers(cx);
         if r.world {
@@ -1845,7 +2164,7 @@ impl Map {
         if let Some(b) = budget {
             w.builder.step(lib, &build::Gpu { device: cx.device, queue: cx.queue }, focus, b);
         }
-        self.find_icon(cx);
+        self.put_horse(cx);
         let Some(w) = self.world.as_mut() else { return };
         let progress = w.builder.progress();
         if w.builder.done() && self.reported != Some(progress) {
@@ -2038,16 +2357,10 @@ impl Map {
         // tapped keeps its own
         let shared = if quest.is_none() { self.card_community(cx.keyboard).filter(|&i| self.community.marks.get(i).is_some_and(|m| planes::shows(self.plane(), m.at))).filter(|_| card.is_none() || card != self.pinned) } else { None };
         let pointer = self.pointer_world(cx.keyboard).map(|p| format!("x {:.0}, z {:.0}", p[0], p[1]));
-        let icon = self.icon.tex;
+        let horse = self.horse;
         let target = self.target_spot();
-        // the list of places' rows, when it is up: their words, whether each
-        // is what is shown, the selected and the first shown (`places`)
-        let place_rows = self.places.open.then(|| {
-            let rows = self.place_rows();
-            let shown = self.shown_index();
-            let words: Vec<(String, bool)> = rows.iter().map(|&r| (self.place_label(r, cx.words), r == places::Row::World(shown.unwrap_or(-1)) || (r == places::Row::Here && self.shown.is_none()))).collect();
-            chrome::Places { rows: words, sel: self.places.sel, top: self.places.top }
-        });
+        let sheet = self.sheet(cx.words);
+        let show = self.shown_now();
         let opening = self.shown.as_ref().filter(|s| s.lib.is_none()).map(|s| s.index);
         let opening = opening.map(|i| format!("Opening {}...", self.place_label(places::Row::World(i), cx.words)));
         let plane = self.plane();
@@ -2141,13 +2454,17 @@ impl Map {
                 }
             }
         }
+        // a name many squares share (Open Sea) says nothing where it stands: the
+        // title has it under the player
+        const SHARED: usize = 6;
+        let ids: Vec<Option<i32>> = (0..cells.len()).map(|c| { let (c, r) = cells.col_row(c); cells::name(w.index, bounds, c, r).map(|n| n as i32) }).collect();
         for cell in (0..cells.len()).filter(|&c| !sky && on_plane(c)) {
-            let (c, r) = cells.col_row(cell);
             let rect = rect_of(cells.rect(cell));
             if rect[2] < 0.0 || rect[0] > size.0 as f32 || rect[3] < 0.0 || rect[1] > size.1 as f32 {
                 continue;
             }
-            let Some(n) = cells::name(w.index, bounds, c, r).and_then(|n| word(n as i32)) else { continue };
+            let Some(id) = ids[cell].filter(|id| ids.iter().filter(|i| **i == Some(*id)).count() < SHARED) else { continue };
+            let Some(n) = word(id) else { continue };
             let tw = font.map_or(0, |(_, fo)| ui.fonts[fo].string_width(&vi::ui::wide(&n))) as f32 / k;
             let mid = [(rect[0] + rect[2]) / 2.0, (rect[1] + rect[3]) / 2.0];
             let on = (0.0..size.0 as f32).contains(&mid[0]) && (0.0..size.1 as f32).contains(&mid[1]);
@@ -2206,26 +2523,13 @@ impl Map {
                 (None, None) => world_name,
             },
             names,
-            keyboard: cx.keyboard,
             progress: (built < of).then_some((built, of)),
-            // the Quest Helper off: unlit, and it turns it on (`toggle_quests`)
-            quests: if crate::settings::quest_helper() { cx.quest_marks.map(|_| crate::settings::quest_markers()) } else { Some(false) },
-            quest_filter: Some(crate::settings::quest_filter()).filter(|f| self.quest_filters && *f != quests::Filter::All).map(quests::Filter::label),
-            quest_list: self.quest_list.open.then(|| {
-                let (shown, filter) = (crate::settings::quest_markers(), crate::settings::quest_filter());
-                let rows = quests::rows().into_iter().map(|r| (quests::row_label(r).to_string(), r == if shown { quests::Row::Show(filter) } else { quests::Row::Hide })).collect();
-                chrome::Places { rows, sel: self.quest_list.sel, top: 0 }
-            }),
+            sheet,
+            way: self.way,
             pointer,
             notice: opening.or_else(|| self.community.notice_now().map(str::to_string)),
-            group: cx.in_group,
             travel: self.travel,
-            places: place_rows,
             town: self.town.is_some(),
-            filter: self.camp_level.map(|n| {
-                let here = markers::of_world(w.index).filter(|&m| markers::fits(m, n) && shows(m.at())).count();
-                format!("Camps for level {n}: {here} on this map lit ({}Level to change)", if cx.keyboard { "L or " } else { "" })
-            }),
         };
         let fallback;
         let vui = match cx.vui {
@@ -2237,7 +2541,10 @@ impl Map {
         };
         // the isles' names clear of the chrome's panels and words (its legend, its title)
         if !sky_names.is_empty() {
-            let panels = chrome::footprint(&l.assets.raster(ui), vui, &c);
+            let panels = match font {
+                Some(font) => chrome::footprint(&panel::UiPen { ui: &mut *ui, white, font, horse, vui, glyphs: Vec::new() }, &c),
+                None => Vec::new(),
+            };
             let h = font.map_or(16.0, |f| f.0);
             for (at, n) in sky_names {
                 let half = font.map_or(0, |(_, fo)| ui.fonts[fo].string_width(&vi::ui::wide(&n))) as f32 / 2.0;
@@ -2249,7 +2556,10 @@ impl Map {
         }
         // the dark corners' names in the middle of what is shown of them, clear of the chrome (`beyond`)
         if !corners.is_empty() {
-            let panels = chrome::footprint(&l.assets.raster(ui), vui, &c);
+            let panels = match font {
+                Some(font) => chrome::footprint(&panel::UiPen { ui: &mut *ui, white, font, horse, vui, glyphs: Vec::new() }, &c),
+                None => Vec::new(),
+            };
             let h = font.map_or(16.0, |f| f.0);
             let window = [c.corners[0][0], c.corners[0][1], c.corners[1][0], c.corners[1][1]];
             for (pieces, n) in corners {
@@ -2260,16 +2570,22 @@ impl Map {
             }
         }
         // where the chrome will go, for what keeps clear of it
-        let footprint = chrome::footprint(&l.assets.raster(ui), vui, &c);
+        let footprint = match font {
+                Some(font) => chrome::footprint(&panel::UiPen { ui: &mut *ui, white, font, horse, vui, glyphs: Vec::new() }, &c),
+                None => Vec::new(),
+            };
         // the names, then the group and the player over them, then the rest
         chrome::names(&mut l.assets.raster(ui), vui, &c, crate::settings::map_towns().then_some(w.index));
-        // the markers (`markers`): the coach routes, the coaches' horseshoes,
+        // the markers (`markers`): the coach routes, the coaches' horses,
         // then the camps' badges over them, under the group and the player
-        if crate::settings::map_markers() {
+        let camps: Vec<(Vec<usize>, [f32; 2])>;
+        // what the words under the quests' marks keep clear of: the coaches first
+        let mut taken: Vec<[f32; 4]> = Vec::new();
+        {
             let (lo, hi) = ([-40.0, -40.0], [size.0 as f32 + 40.0, size.1 as f32 + 40.0]);
             let (on, off, half, shade) = view::route_dash(size);
             let mut pieces = Vec::new();
-            for r in markers::routes_of(w.index).filter(|r| shows(r.a) && shows(r.b)) {
+            for r in markers::routes_of(w.index).filter(|r| show.travel && shows(r.a) && shows(r.b)) {
                 let lit = r.of(card);
                 let (a, b) = (v.to_window(size, r.a), v.to_window(size, r.b));
                 for (p, q) in markers::dashes(a, b, [lo[0], lo[1], hi[0], hi[1]], on, if lit { 0.0 } else { off }) {
@@ -2277,27 +2593,37 @@ impl Map {
                 }
             }
             markers::draw_routes(ui, white, &pieces, half * k, shade * k);
-            let level = self.camp_level;
-            let shown: Vec<(markers::Marker, [f32; 2])> = markers::of_world(w.index)
-                .filter(|&m| shows(m.at()) && (m.shown_at(v.scale) || level.is_some_and(|n| markers::fits(m, n))))
-                .map(|m| (m, v.to_window(size, m.at())))
-                .filter(|(_, p)| p[0] >= lo[0] && p[1] >= lo[1] && p[0] <= hi[0] && p[1] <= hi[1])
-                .map(|(m, p)| (m, f(p)))
-                .collect();
-            let (r, o) = view::horseshoe_radius(size, v.scale > markers::COMPACT_FROM);
-            for &(m, p) in &shown {
-                if matches!(m, markers::Marker::Coach(_)) {
-                    markers::draw_horseshoe(ui, white, icon, p, r * k, o * k);
+            let inside = |p: [f32; 2]| p[0] >= lo[0] && p[1] >= lo[1] && p[0] <= hi[0] && p[1] <= hi[1];
+            let (r, o) = view::horse_radius(size, v.scale > markers::COMPACT_FROM);
+            for m in markers::of_world(w.index).filter(|&m| show.has(m) && shows(m.at())) {
+                let p = v.to_window(size, m.at());
+                match m {
+                    markers::Marker::Coach(_) if inside(p) => {
+                        let (q, e) = (f(p), (r + o) * k);
+                        taken.push([q[0] - e, q[1] - e, q[0] + e, q[1] + e]);
+                        markers::draw_horse(ui, white, horse, q, r * k, o * k);
+                    }
+                    markers::Marker::Port(_) if inside(p) => markers::draw_port(ui, white, f(p), r * k * 0.85),
+                    _ => {}
                 }
             }
-            markers::draw_ports(ui, &l.assets, vui, white, font, &shown, v.scale);
-            let camps: Vec<(markers::Marker, [f32; 2])> = shown.iter().copied().filter(|(m, _)| matches!(m, markers::Marker::Camp(_))).collect();
-            markers::draw_badges(ui, &l.assets, vui, white, font, &camps, v.scale, level);
+            camps = markers::camp_groups(w.index, v, size, show)
+                .into_iter()
+                .filter(|g| shows(markers::Marker::Camp(g[0]).at()))
+                .map(|g| {
+                    let p = v.to_window(size, markers::Marker::Camp(g[0]).at());
+                    (g, p)
+                })
+                .collect();
+            if let Some(font) = font {
+                let near: Vec<(Vec<usize>, [f32; 2])> = camps.iter().filter(|(_, p)| inside(*p)).map(|(g, p)| (g.clone(), f(*p))).collect();
+                markers::draw_camps(ui, white, font, &near, v.scale);
+            }
             // the community's pins (`community`) over the camps
             let pins: Vec<(community::Kind, [f32; 2])> = self
                 .community
                 .of_world(w.index)
-                .filter(|(_, m)| shows(m.at))
+                .filter(|(_, m)| panel::Kind::Tips.on() && shows(m.at))
                 .map(|(_, m)| (m.kind, v.to_window(size, m.at)))
                 .filter(|(_, p)| p[0] >= lo[0] && p[1] >= lo[1] && p[0] <= hi[0] && p[1] <= hi[1])
                 .map(|(k, p)| (k, f(p)))
@@ -2308,6 +2634,19 @@ impl Map {
         // the towns' names over them, the biggest first, clear of the
         // player's arrow, the chrome and the map's own names (a town the map
         // names itself is left to it)
+        let quest_rects: Vec<[f32; 4]> = self
+            .quests
+            .of_world(w.index)
+            .filter(|(_, m)| quests::drawn(m.kind) && shows([m.x, m.z]))
+            .map(|(_, m)| {
+                let p = f(v.to_window(size, [m.x, m.z]));
+                let (r, o) = view::quest_radius(size);
+                let e = (r + o * 2.0) * k;
+                // (and the word under one to take)
+                let under = if m.kind == 1 { font.map_or(0.0, |f| f.0 * markers::WORD_SIZE) } else { 0.0 };
+                [p[0] - e, p[1] - e, p[0] + e, p[1] + e + under]
+            })
+            .collect();
         let mut town_rects: Vec<[f32; 4]> = Vec::new();
         if let (true, Some((h, fo))) = (crate::settings::map_towns(), font) {
             let t = markers::name_scale(v.scale);
@@ -2321,6 +2660,7 @@ impl Map {
                 })
                 .collect();
             obstacles.extend_from_slice(&footprint);
+            obstacles.extend_from_slice(&quest_rects);
             if let Some((p, _)) = player {
                 let at = f(v.to_window(size, [p[0], p[2]]));
                 let (r, o) = view::marker_radius(size);
@@ -2337,13 +2677,15 @@ impl Map {
                 })
                 .collect();
             let gap = view::name_gap(size, v.scale > markers::COMPACT_FROM) * k;
-            let placed = markers::place_names(&cands, gap, &obstacles, [c.corners[0][0], c.corners[0][1], c.corners[1][0], c.corners[1][1]]);
+            let (bw, bh) = (view::badge_room(size).0 * 0.5 * k, view::badge_room(size).1 * 0.6 * k);
+            let badges: Vec<[f32; 4]> = camps.iter().map(|(_, p)| f(*p)).map(|p| [p[0] - bw, p[1] - bh, p[0] + bw, p[1] + bh]).collect();
+            let placed = markers::place_names(&cands, gap, &obstacles, &badges, [c.corners[0][0], c.corners[0][1], c.corners[1][0], c.corners[1][1]]);
             markers::draw_towns(ui, white, fo, &placed, t, pad);
             town_rects.extend(placed.iter().map(|(_, r)| *r));
         }
         // the community markers' names in close (`community`), as the towns'
         // are, clear of them too
-        if let (true, true, Some((h, fo))) = (crate::settings::map_markers(), v.scale < markers::NAMES_FROM, font) {
+        if let (true, true, Some((h, fo))) = (panel::Kind::Tips.on(), v.scale < markers::NAMES_FROM, font) {
             let t = markers::name_scale(v.scale);
             let pad = [3.0 * t, 1.0 * t];
             let mut obstacles: Vec<[f32; 4]> = c
@@ -2375,7 +2717,7 @@ impl Map {
                     (names.len() - 1, f(community::head(v.to_window(size, m.at), r)), [width + pad[0] * 2.0, h * t + pad[1] * 2.0])
                 })
                 .collect();
-            let placed = markers::place_names(&cands, r * k * 1.6, &obstacles, [c.corners[0][0], c.corners[0][1], c.corners[1][0], c.corners[1][1]]);
+            let placed = markers::place_names(&cands, r * k * 1.6, &obstacles, &[], [c.corners[0][0], c.corners[0][1], c.corners[1][0], c.corners[1][1]]);
             community::draw_names(ui, white, fo, &placed, &names, t, pad);
         }
         // the quest marks (`quests`) over the markers and the towns' names,
@@ -2385,15 +2727,50 @@ impl Map {
         let mut marks: Vec<quests::Shown> = self
             .quests
             .of_world(w.index)
-            .filter(|(_, m)| shows([m.x, m.z]))
-            .map(|(_, m)| (m.kind, m.ability(), m.later(), v.to_window(size, [m.x, m.z])))
+            .filter(|(_, m)| quests::drawn(m.kind) && shows([m.x, m.z]))
+            .map(|(_, m)| (m.kind, m.later(), m.repeat(), v.to_window(size, [m.x, m.z])))
             .filter(|(_, _, _, p)| p[0] >= lo[0] && p[1] >= lo[1] && p[0] <= hi[0] && p[1] <= hi[1])
-            .map(|(kind, ability, later, p)| (kind, ability, later, f(p)))
+            .map(|(kind, later, repeat, p)| (kind, later, repeat, f(p)))
             .collect();
-        // the quests to take first, those for later under them
-        marks.sort_by_key(|&(kind, _, later, _)| (kind != 1, !later));
+        // the pictures first, under every letter, then the quests to take,
+        // those for later under them
+        marks.sort_by_key(|&(kind, later, _, _)| (!quests::pictured(kind), kind != 1, !later));
         let (r, o) = view::quest_radius(size);
-        quests::draw_marks(ui, &l.assets, vui, white, &marks, r * k, o * k);
+        // marks of one look that would cover one another are one, with how many
+        // quests there are there
+        let counts: Vec<([f32; 2], usize)> = {
+            let mut kept: Vec<(quests::Shown, usize, Vec<net::session::QuestSide>)> = Vec::new();
+            for m in marks {
+                let of = self.quests.of_world(w.index).find(|(_, q)| q.kind == m.0 && f(v.to_window(size, [q.x, q.z])) == m.3).map(|(_, q)| q);
+                let n = of.map_or(1, |q| q.quests.len().max(1));
+                // whose the quests to take are; the player's own are its already
+                let sides: Vec<net::session::QuestSide> = of.filter(|q| q.kind == 1).map(|q| q.quests.iter().map(|q| q.side).collect()).unwrap_or_default();
+                let e = (r + o * 2.0) * 2.0 * k;
+                match kept.iter_mut().find(|(q, _, _)| (q.0, q.1, q.2) == (m.0, m.1, m.2) && (q.3[0] - m.3[0]).abs() < e && (q.3[1] - m.3[1]).abs() < e) {
+                    Some(q) => {
+                        q.1 += n;
+                        q.2.extend(sides);
+                    }
+                    None => kept.push((m, n, sides)),
+                }
+            }
+            // the words first, so that no mark beside one is under it
+            if let Some(font) = font {
+                for (m, _, sides) in &kept {
+                    if let Some((word, color)) = quests::sides_words(sides.iter().copied()) {
+                        markers::draw_word(ui, white, font, [m.3[0], m.3[1] + (r + o * 2.0) * k], &word, color, &mut taken);
+                    }
+                }
+            }
+            let shown: Vec<quests::Shown> = kept.iter().map(|q| q.0).collect();
+            quests::draw_marks(ui, &l.assets, vui, white, &shown, r * k, o * k);
+            kept.into_iter().map(|(m, n, _)| (m.3, n)).collect()
+        };
+        if let Some(font) = font {
+            for (p, n) in counts {
+                markers::draw_count(ui, white, font, [p[0] + r * k + 1.0, p[1] - r * k], n);
+            }
+        }
         // the group's members, their compass colours (1 green, 2 blue, 3 cyan, the rest yellow)
         for (pos, index) in group.iter().filter(|(p, _)| shows([p[0], p[2]])) {
             let p = v.to_window(size, [pos[0], pos[2]]);
@@ -2416,6 +2793,18 @@ impl Map {
             for (grow, color) in [(o, OUTLINE), (0.0, [1.0; 4])] {
                 let (a, t) = (rr + grow, th + grow * 2.0);
                 for e in [[p[0] - a, p[1] - a, p[0] + a, p[1] - a + t], [p[0] - a, p[1] + a - t, p[0] + a, p[1] + a], [p[0] - a, p[1] - a, p[0] - a + t, p[1] + a], [p[0] + a - t, p[1] - a, p[0] + a, p[1] + a]] {
+                    solid(&mut *ui, e, color);
+                }
+            }
+        }
+        // the list's row last taken or moved to: a white ring, wide enough for a
+        // camp's badge
+        if let Some((_, at)) = self.panel.sel.filter(|&(id, at)| !matches!(id, panel::Id::Filter(_)) && shows(at)) {
+            let p = v.to_window(size, at);
+            let ((w, h), o) = (view::badge_room(size), view::member_radius(size).1.max(1.0) * 1.5);
+            let (x, y) = (w * 0.62, h * 0.8);
+            for (g, color) in [(o * 0.6, OUTLINE), (0.0, [1.0; 4])] {
+                for e in [[p[0] - x - g, p[1] - y - g, p[0] + x + g, p[1] - y + o + g], [p[0] - x - g, p[1] + y - o - g, p[0] + x + g, p[1] + y + g], [p[0] - x - g, p[1] - y - g, p[0] - x + o + g, p[1] + y + g], [p[0] + x - o - g, p[1] - y - g, p[0] + x + g, p[1] + y + g]] {
                     solid(&mut *ui, e, color);
                 }
             }
@@ -2454,18 +2843,33 @@ impl Map {
         // the card of the quest mark or the marker under the pointer, over the
         // rest but the chrome (between the chrome's title and its legend)
         let band = chrome::clear_band(&footprint, c.corners);
-        let win = [[c.corners[0][0], band[0]], [c.corners[1][0], band[1]]];
+        let left = c.corners[0][0] + if c.sheet.is_some() { panel::width(self.way) + 6.0 } else { 0.0 };
+        let win = [[left, band[0]], [c.corners[1][0], band[1]]];
         if let Some(m) = quest.and_then(|i| self.quests.marks.get(i)) {
             markers::draw_lines_card(ui, &l.assets, vui, white, quests::card(m), f(v.to_window(size, [m.x, m.z])), win);
         } else if let Some(m) = shared.and_then(|i| self.community.marks.get(i)) {
             let r = view::pin_radius(size, v.scale > markers::COMPACT_FROM).0;
             markers::draw_lines_card(ui, &l.assets, vui, white, m.card(), f(community::head(v.to_window(size, m.at), r)), win);
         } else if let Some(m) = card {
-            markers::draw_card(ui, &l.assets, vui, white, m, f(v.to_window(size, m.at())), win);
+            // a camp drawn with others: what is there
+            let group = match m {
+                markers::Marker::Camp(i) => camps.iter().find(|(g, _)| g.len() > 1 && g.contains(&i)),
+                _ => None,
+            };
+            let (lines, p) = group.map_or_else(|| (m.card(), v.to_window(size, m.at())), |(g, p)| (markers::group_card(g), *p));
+            markers::draw_lines_card(ui, &l.assets, vui, white, lines, f(p), win);
         }
-        let mut r = l.assets.raster(ui);
-        self.buttons = chrome::draw(&mut r, vui, &c);
-        self.glyphs = r.glyphs;
+        if let Some(font) = font {
+            let mut pen = panel::UiPen { ui: &mut *ui, white, font, horse, vui, glyphs: Vec::new() };
+            let (buttons, shown) = chrome::draw(&mut pen, &c);
+            let glyphs = pen.glyphs;
+            (self.buttons, self.panel.shown) = (buttons, shown);
+            let mut r = l.assets.raster(ui);
+            for (g, at) in glyphs {
+                vui.blit(&mut r, g, at);
+            }
+            self.glyphs = r.glyphs;
+        }
         // laid out against the window: cut to it, not to the frame
         for q in &mut ui.quads {
             q.clip = Some(WHOLE);
@@ -2570,38 +2974,44 @@ fn wanted_tiles(cells: &cells::Cells, v: View, size: (u32, u32)) -> Vec<usize> {
 /// each press and repeat, `Press::Held` while it is down.
 pub fn keyboard(name: &str) -> Option<(i32, Hold)> {
     Some(match name {
-        // X is the map's ○: the markers shown or hidden; T its Select: the
-        // towns' names
-        "x" => (key::CIRCLE, Hold::Once),
-        "t" => (key::SELECT, Hold::Once),
+        // X: the markers shown or hidden; T: the towns' names
+        "x" => (KEY_MARKERS, Hold::Once),
+        "t" => (KEY_TOWNS, Hold::Once),
         "escape" | "backspace" => (key::TRIANGLE, Hold::Once),
         // M: the world's view from the town's map (Town Map First), else
         // closed as Escape closes it
         "m" => (KEY_M, Hold::Once),
-        "space" | "enter" | "home" => (key::CROSS, Hold::Once),
+        "space" | "enter" | "home" => (KEY_FIND, Hold::Once),
         // Q is the keyboard's □ (`binds`' "talk" row): the waypoint, held
         // the group's (its release counts, `Map::square_key`)
         "q" => (key::SQUARE, Hold::Held),
         // O: the group's waypoint at once (`binds`' "map_group_waypoint" row;
         // G was its key till the attack took G, 2026-11-09)
         "o" => (KEY_GROUP, Hold::Once),
-        // J (the journal's letter) is R3: the quest marks shown or hidden
-        "j" => (key::R3, Hold::Once),
+        // J (the journal's letter): the quests' kinds
+        "j" => (KEY_QUESTS, Hold::Once),
         // N is L3: a community marker suggested (`community`)
         "n" => (key::L3, Hold::Once),
         // P: the list of places (`places`)
         "p" => (KEY_PLACES, Hold::Once),
         // L: the camp level filter (petition 3889)
         "l" => (KEY_LEVEL, Hold::Once),
-        "+" | "=" | "pageup" => (key::R1, Hold::Step),
-        "-" | "_" | "pagedown" => (key::L1, Hold::Step),
-        "up" | "w" => (key::UP, Hold::Held),
-        "down" | "s" => (key::DOWN, Hold::Held),
-        "left" | "a" => (key::LEFT, Hold::Held),
-        "right" | "d" => (key::RIGHT, Hold::Held),
+        // H: the list beside the map; F: its search
+        "h" => (KEY_LIST, Hold::Once),
+        "f" | "/" => (KEY_SEARCH, Hold::Once),
+        "+" | "=" | "pageup" => (KEY_IN, Hold::Step),
+        "-" | "_" | "pagedown" => (KEY_OUT, Hold::Step),
+        "up" | "w" => (KEY_PAN, Hold::Held),
+        "down" | "s" => (KEY_PAN + 1, Hold::Held),
+        "left" | "a" => (KEY_PAN + 2, Hold::Held),
+        "right" | "d" => (KEY_PAN + 3, Hold::Held),
         _ => return None,
     })
 }
+
+/// The d-pad held on the list: seconds to its second row, and between the rest.
+const STEP_FIRST: f32 = 0.35;
+const STEP_NEXT: f32 = 0.09;
 
 /// How a keyboard key acts (`keyboard`).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -2612,10 +3022,65 @@ pub enum Hold {
 }
 
 impl Map {
+    /// A list is up in the rows' place: the places, the quests' kinds or More.
+    fn menu_up(&self) -> bool {
+        self.places.open || self.quest_list.open || self.panel.more.is_some()
+    }
+
+    /// A key typed into the search: a letter, Space, Backspace; Enter takes the
+    /// row selected, else the first, the arrows move through them, Escape lets
+    /// the search go. Whether it was the search's.
+    fn type_key(&mut self, name: &str) -> bool {
+        const MOST: usize = 24;
+        let mut words = self.panel.search.clone();
+        match name {
+            "escape" => {
+                self.panel.typing = false;
+                self.search(String::new());
+            }
+            "enter" => {
+                self.panel.typing = false;
+                self.take_row(self.panel.selected().unwrap_or(0));
+            }
+            "up" => self.step_row(-1),
+            "down" => self.step_row(1),
+            "backspace" => {
+                words.pop();
+                self.search(words);
+            }
+            "space" | " " => {
+                words.push(' ');
+                self.search(words);
+            }
+            n if n.chars().count() == 1 => {
+                if words.chars().count() < MOST {
+                    words.push_str(n);
+                    self.search(words);
+                }
+            }
+            _ => {}
+        }
+        true
+    }
+
     /// A keyboard key by name (`keyboard`), pressed or let go, `repeat` when
     /// the system repeats it: the map's key, as it acts.
     pub fn keyboard_key(&mut self, name: &str, down: bool, repeat: bool) {
+        if down && self.panel.typing && self.type_key(name) {
+            return;
+        }
+        // Escape lets a search go before the map
+        if down && matches!(name, "escape" | "backspace") && !self.panel.search.is_empty() && !self.menu_up() {
+            return self.search(String::new());
+        }
         match keyboard(name) {
+            // a list up in the rows' place takes the arrows and Enter
+            Some((k, _)) if self.menu_up() && (k == KEY_FIND || k == KEY_PAN || k == KEY_PAN + 1) => {
+                let k = if k == KEY_FIND { key::CROSS } else { [key::UP, key::DOWN][(k - KEY_PAN) as usize] };
+                if k != key::CROSS || !repeat {
+                    self.key(k, down);
+                }
+            }
             Some((k, Hold::Once)) if down && !repeat => {
                 self.key(k, true);
             }

@@ -2330,6 +2330,18 @@ pub struct ClientOptions {
     /// map too", `map::markers`): the map's own key (T, Select) turns them,
     /// kept as Map Markers is; on by default.
     pub map_towns: bool,
+    /// The map's own switches (Jibrish, 2027-01-01, "perhaps better filters"),
+    /// turned on the map itself: the quests to take (a quest already taken is
+    /// never hidden by them), the camps, the coaches and ports, the players'
+    /// tips, and the list beside the map; on by default.
+    pub map_new_quests: bool,
+    pub map_camps: bool,
+    pub map_travel: bool,
+    pub map_tips: bool,
+    pub map_list: bool,
+    /// The map's camps of every level, in place of those near the player's;
+    /// off by default.
+    pub map_all_levels: bool,
     /// Town Map First (Live petition 5650: "pressing M in a city should open
     /// that city's map"): M inside a town (`map::places::town_at`) opens the
     /// map close in on the town, the world's view a press of M (✕ on a pad)
@@ -3042,6 +3054,12 @@ impl Default for ClientOptions {
             map_pointer: crate::map::Pointer::Facing,
             map_markers: true,
             map_towns: true,
+            map_new_quests: true,
+            map_camps: true,
+            map_travel: true,
+            map_tips: true,
+            map_list: true,
+            map_all_levels: false,
             town_map: true,
             quest_helper: true,
             quest_markers: true,
@@ -3532,6 +3550,11 @@ impl ClientOptions {
             (self.finder_button, "finder_button"),
             (self.map_markers, "map_markers"),
             (self.map_towns, "map_towns"),
+            (self.map_new_quests, "map_new_quests"),
+            (self.map_camps, "map_camps"),
+            (self.map_travel, "map_travel"),
+            (self.map_tips, "map_tips"),
+            (self.map_list, "map_list"),
             (self.town_map, "town_map"),
             (self.quest_helper, "quest_helper"),
             (self.quest_markers, "quest_markers"),
@@ -3542,7 +3565,7 @@ impl ClientOptions {
             }
         }
         // the game's own UI's Map and Minimap only when on (`qol::MAP`)
-        for (on, key) in [(self.map_here, "map_here"), (self.minimap_here, "minimap_here"), (self.item_links_here, "item_links_here")] {
+        for (on, key) in [(self.map_here, "map_here"), (self.minimap_here, "minimap_here"), (self.item_links_here, "item_links_here"), (self.map_all_levels, "map_all_levels")] {
             if on {
                 s.push_str(&format!("{key}=on\n"));
             }
@@ -4179,6 +4202,18 @@ impl ClientOptions {
                 ("town_map", "on") => c.town_map = true,
                 ("town_map", "off") => c.town_map = false,
                 ("map_towns", "off") => c.map_towns = false,
+                ("map_new_quests", "on") => c.map_new_quests = true,
+                ("map_new_quests", "off") => c.map_new_quests = false,
+                ("map_camps", "on") => c.map_camps = true,
+                ("map_camps", "off") => c.map_camps = false,
+                ("map_travel", "on") => c.map_travel = true,
+                ("map_travel", "off") => c.map_travel = false,
+                ("map_tips", "on") => c.map_tips = true,
+                ("map_tips", "off") => c.map_tips = false,
+                ("map_list", "on") => c.map_list = true,
+                ("map_list", "off") => c.map_list = false,
+                ("map_all_levels", "on") => c.map_all_levels = true,
+                ("map_all_levels", "off") => c.map_all_levels = false,
                 ("quest_helper", "on") => c.quest_helper = true,
                 ("quest_helper", "off") => c.quest_helper = false,
                 ("quest_markers", "on") => c.quest_markers = true,
@@ -5835,6 +5870,14 @@ pub fn map_hd() -> bool {
 /// Town Map First now (`ClientOptions::town_map`).
 pub fn town_map() -> bool {
     client().town_map
+}
+
+/// One of the map's own switches turned (`map::panel`), and kept at once.
+pub fn set_map_part(turn: impl FnOnce(&mut ClientOptions)) -> Result<(), String> {
+    let mut c = client();
+    turn(&mut c);
+    set_client(c);
+    save_client()
 }
 
 /// The map's town names turned (its own key), and kept at once.
@@ -7840,7 +7883,7 @@ mod tests {
     fn the_map_and_the_quest_helper_kept_only_when_off() {
         let d = ClientOptions::default();
         assert!(d.map && d.minimap && d.minimap_scroll && d.finder_button && d.map_markers && d.map_towns && d.quest_helper && d.quest_markers && d.quest_tracker, "on by default");
-        for key in ["map", "minimap", "minimap_scroll", "finder_button", "map_markers", "map_towns", "quest_helper", "quest_markers", "quest_tracker"] {
+        for key in ["map", "minimap", "minimap_scroll", "finder_button", "map_markers", "map_towns", "map_new_quests", "map_camps", "map_travel", "map_tips", "map_list", "quest_helper", "quest_markers", "quest_tracker"] {
             let off = ClientOptions::from_text(&format!("{key}=off"));
             assert_ne!(off, d, "{key}=off read");
             assert_eq!(off.to_text(), format!("lod=on\nbrightness=5\ncamera_distance=11\n{key}=off\n"), "{key}: only when off");

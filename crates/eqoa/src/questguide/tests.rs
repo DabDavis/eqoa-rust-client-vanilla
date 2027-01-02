@@ -207,6 +207,9 @@ fn the_tracker_counts_what_is_held() {
     // the control: not held, 0 of 1
     let bare = Input { items: &[], ..input };
     assert_eq!(estimate(&bare, &matches, &kept, &[1]).tracker[0].goals[0].have, 0);
+    // its mark: a "?" while it is held, a grey one while not
+    let kind = |e: &Estimate| e.marks.iter().find(|m| m.npc == format!("Commander Nothard{GUIDE}") && m.kind != 1).map(|m| m.kind);
+    assert_eq!((kind(&e), kind(&estimate(&bare, &matches, &kept, &[1]))), (Some(2), Some(4)));
     // a loot step's drops; a talk step's line
     let journal = vec!["Bring Norgram 2 slashed orc pawn belts .".to_string(), "Speak with Coachman Ronks.".to_string()];
     let items = [item("Slashed Pawn Belt", 1, false)];

@@ -1,14 +1,14 @@
 //! The map's markers (F3 pass 18, the user: "mark popular xp camps on map with
 //! an XP icon and hover tooltip with level range, rare items, etc.", "also add
-//! all coaches to the map", "let the coaches have a horseshoe icon like they
-//! have on the stables"): EQOA-Data's XP camps and every coach, each where it
+//! all coaches to the map", "put a little horse for coachman"): EQOA-Data's XP camps and every coach, each where it
 //! is in its world (`markers_data`, written by `tools/gen_map_markers.py`:
 //! EQOA-Data's map guide, github.com/Jadiction/EQOA-Data, MIT, at the places
 //! go-eqoa-server gives the camps and its coachmen stand).
 //!
-//! A camp is a red badge with "XP" in gold; a coach the horseshoe the game's
-//! stable signs carry (`ICON`, off the player's own disc: `Icon`), or one of
-//! ours drawn the same way until the disc's is to hand. A marker's card (what
+//! A camp is a cream badge with its levels, those near the player's level unless
+//! asked for more (`Levels`), several that would cover one another one badge
+//! with their number (`camp_groups`); a coach a little
+//! horse (`horse`). A marker's card (what
 //! it is: a camp's levels, the guide's note, the rare creatures near it and
 //! notable drops; a coach's town, coachman and where it runs) shows for the
 //! one under the mouse, the one a finger tapped (tapped again, the waypoint
@@ -127,26 +127,19 @@ pub enum Marker {
     Port(usize),
 }
 
-/// The stable sign's texture (record 0x1000's DictID): the horseshoe on the
-/// board by Coachman Ronks in Freeport (TUNARIA.ESF zone 84, sprite
-/// 0x75498C8D, 14 units from him), on no other file of the disc.
-pub const ICON: i32 = 0x9BE5_7886_u32 as i32;
-/// Where that sign stands (world 0, x and z), so the map can read its zone.
-pub const ICON_AT: [f32; 2] = [25281.0, 15707.0];
-/// The name the horseshoe is kept under in the map's cache (`store`'s "icons").
-pub const ICON_FILE: &str = "horseshoe.png";
-
 /// The card's colours: its title, its lines, a rare creature, the drops.
 pub const TITLE: [f32; 4] = [1.0, 0.86, 0.45, 1.0];
 pub const TEXT: [f32; 4] = [0.95, 0.93, 0.86, 1.0];
 pub const RARE: [f32; 4] = [1.0, 0.62, 0.35, 1.0];
 pub const DROPS: [f32; 4] = [0.72, 0.9, 1.0, 1.0];
-/// The XP badge: its fill and its letters.
-pub const BADGE: [f32; 4] = [0.6, 0.07, 0.07, 1.0];
-pub const BADGE_TEXT: [f32; 4] = [1.0, 0.86, 0.3, 1.0];
-/// An other camp's badge (not the guide's): darker, its letters paler.
-pub const BADGE_OTHER: [f32; 4] = [0.33, 0.13, 0.1, 1.0];
-pub const BADGE_OTHER_TEXT: [f32; 4] = [0.88, 0.78, 0.55, 1.0];
+/// A camp's badge: dark letters on cream. Red is a hunt's (`quests::HUNT`),
+/// and gold, green and blue are the quests' to take.
+pub const BADGE: [f32; 4] = [0.93, 0.89, 0.78, 1.0];
+pub const BADGE_TEXT: [f32; 4] = [0.11, 0.1, 0.07, 1.0];
+/// The ring of one of the guide's popular camps.
+const POPULAR: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
+/// A port's ring.
+pub const PORT: [f32; 4] = [0.34, 0.84, 0.82, 1.0];
 
 impl Marker {
     /// Where it is, (x, z).
@@ -163,17 +156,6 @@ impl Marker {
             Marker::Camp(i) => CAMPS[i].world,
             Marker::Coach(i) => COACHES[i].world,
             Marker::Port(i) => PORTS[i].world,
-        }
-    }
-
-    /// Whether it is drawn (and answers the pointer) at a zoom of `scale`,
-    /// world units a window pixel: out past `OTHERS_FROM` the guide's camps
-    /// and the coaches alone, so that the map's 150 other camps do not crowd
-    /// it; in from there every one.
-    pub fn shown_at(self, scale: f32) -> bool {
-        match self {
-            Marker::Camp(i) => CAMPS[i].guide || scale <= OTHERS_FROM,
-            Marker::Coach(_) | Marker::Port(_) => true,
         }
     }
 
@@ -241,20 +223,101 @@ impl Marker {
     }
 }
 
-/// Whether marker `m` is a camp whose levels hold creature level `level` (the
-/// camp level filter, Heirloom petition 3889).
-pub fn fits(m: Marker, level: u8) -> bool {
-    matches!(m, Marker::Camp(i) if (CAMPS[i].levels.0..=CAMPS[i].levels.1).contains(&level))
+/// How far under and over the player's level a camp's creatures may be for the
+/// map to show it unasked: what still pays, and what can be fought.
+const UNDER: u8 = 3;
+const OVER: u8 = 2;
+
+/// Which camps the map shows (Jibrish, 2027-01-01: sixty "XP" boxes hid the
+/// map under them): every one, those near the player's level, or those that
+/// hold a level asked for (petition 3889).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Levels {
+    #[default]
+    All,
+    Near(u8),
+    At(u8),
 }
 
-/// The camp level filter's ring round a camp that fits, and how faded a
-/// camp that does not is drawn.
-pub const LIT: [f32; 4] = [1.0, 0.9, 0.2, 1.0];
-pub const FADED: f32 = 0.3;
+impl Levels {
+    pub fn has(self, c: &Camp) -> bool {
+        let (lo, hi) = c.levels;
+        match self {
+            Levels::All => true,
+            Levels::Near(n) => lo <= n.saturating_add(OVER) && hi >= n.saturating_sub(UNDER),
+            Levels::At(n) => (lo..=hi).contains(&n),
+        }
+    }
+}
+
+/// What the map's switches let through: the camps (none: off) and the
+/// coaches and ports.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Show {
+    pub camps: Option<Levels>,
+    pub travel: bool,
+}
+
+impl Show {
+    pub fn has(self, m: Marker) -> bool {
+        match m {
+            Marker::Camp(i) => self.camps.is_some_and(|l| l.has(&CAMPS[i])),
+            _ => self.travel,
+        }
+    }
+}
+
+/// `points` (window pixels, the first the most important) put together where
+/// their badges, `w` by `h`, would cover one another: each group's points, its
+/// first the one it is drawn at. Zoomed in they come apart.
+pub fn together(points: &[[f32; 2]], w: f32, h: f32) -> Vec<Vec<usize>> {
+    let mut out: Vec<Vec<usize>> = Vec::new();
+    for (i, p) in points.iter().enumerate() {
+        match out.iter_mut().find(|g| (points[g[0]][0] - p[0]).abs() < w && (points[g[0]][1] - p[1]).abs() < h) {
+            Some(g) => g.push(i),
+            None => out.push(vec![i]),
+        }
+    }
+    out
+}
+
+/// The camps of world `world` that `show` lets through, in their groups at
+/// view `v` (`together`), the guide's popular camps first: a group stays as it
+/// is while the map is panned.
+pub fn camp_groups(world: i32, v: View, size: (u32, u32), show: Show) -> Vec<Vec<usize>> {
+    let mut camps: Vec<usize> = (0..CAMPS.len()).filter(|&i| CAMPS[i].world == world && show.has(Marker::Camp(i))).collect();
+    camps.sort_by_key(|&i| !CAMPS[i].guide);
+    let points: Vec<[f32; 2]> = camps.iter().map(|&i| v.to_window(size, CAMPS[i].at)).collect();
+    let (w, h) = view::badge_room(size);
+    together(&points, w, h).into_iter().map(|g| g.into_iter().map(|k| camps[k]).collect()).collect()
+}
+
+/// A camp badge's words: the levels of its camps, lowest to highest.
+pub fn levels_of(camps: &[usize]) -> String {
+    let lo = camps.iter().map(|&i| CAMPS[i].levels.0).min().unwrap_or(0);
+    let hi = camps.iter().map(|&i| CAMPS[i].levels.1).max().unwrap_or(0);
+    levels_words(lo, hi)
+}
+
+pub fn levels_words(lo: u8, hi: u8) -> String {
+    if lo == hi { lo.to_string() } else { format!("{lo}-{hi}") }
+}
+
+/// A group of camps' card: each one's levels and name.
+pub fn group_card(camps: &[usize]) -> Vec<(String, [f32; 4])> {
+    const MOST: usize = 8;
+    let mut out = vec![(format!("{} camps close together", camps.len()), TITLE)];
+    out.extend(camps.iter().take(MOST).map(|&i| (format!("{}  {}", levels_words(CAMPS[i].levels.0, CAMPS[i].levels.1), CAMPS[i].name), TEXT)));
+    if camps.len() > MOST {
+        out.push((format!("and {} more", camps.len() - MOST), TEXT));
+    }
+    out.push(("Zoom in to see each one".to_string(), DROPS));
+    out
+}
 
 /// Every marker of world `world`: the coaches, the ports (but one beside a
 /// coach, on its card: `ports`), then the camps (drawn in that order, so a
-/// camp's badge is over a coach's horseshoe).
+/// camp's badge is over a coach's horse).
 pub fn of_world(world: i32) -> impl Iterator<Item = Marker> {
     let coaches = (0..COACHES.len()).filter(move |&i| COACHES[i].world == world).map(Marker::Coach);
     let camps = (0..CAMPS.len()).filter(move |&i| CAMPS[i].world == world).map(Marker::Camp);
@@ -350,20 +413,23 @@ pub fn name_scale(scale: f32) -> f32 {
 }
 
 /// Where the towns' names go: each candidate (its index, its frame point,
-/// its plate's size) above its point by `gap`, else below it, in the
+/// its plate's size) above its point by `gap`, else below it, else beside it, in the
 /// candidates' order (the biggest town's first); one that would cross an
 /// obstacle (the player's arrow, the chrome, the map's own names) or a name
-/// placed already, or leave `bounds` (the window), either way is left out.
-pub fn place_names(cands: &[(usize, [f32; 2], [f32; 2])], gap: f32, obstacles: &[[f32; 4]], bounds: [f32; 4]) -> Vec<(usize, [f32; 4])> {
+/// placed already, or leave `bounds` (the window), every way is left out.
+/// Where it can it keeps clear of `soft` too (the camps' badges).
+pub fn place_names(cands: &[(usize, [f32; 2], [f32; 2])], gap: f32, obstacles: &[[f32; 4]], soft: &[[f32; 4]], bounds: [f32; 4]) -> Vec<(usize, [f32; 4])> {
     let cross = |a: &[f32; 4], b: &[f32; 4]| a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
     let mut placed: Vec<(usize, [f32; 4])> = Vec::new();
     for &(i, p, [w, h]) in cands {
         let x0 = p[0] - w / 2.0;
         let above = [x0, p[1] - gap - h, x0 + w, p[1] - gap];
         let below = [x0, p[1] + gap, x0 + w, p[1] + gap + h];
+        let (left, right) = ([p[0] - gap - w, p[1] - h / 2.0, p[0] - gap, p[1] + h / 2.0], [p[0] + gap, p[1] - h / 2.0, p[0] + gap + w, p[1] + h / 2.0]);
         let inside = |r: &[f32; 4]| r[0] >= bounds[0] && r[1] >= bounds[1] && r[2] <= bounds[2] && r[3] <= bounds[3];
         let free = |r: &[f32; 4]| inside(r) && !obstacles.iter().any(|o| cross(r, o)) && !placed.iter().any(|(_, q)| cross(r, q));
-        if let Some(r) = [above, below].into_iter().find(|r| free(r)) {
+        let spots = [above, below, left, right];
+        if let Some(r) = spots.into_iter().find(|r| free(r) && !soft.iter().any(|o| cross(r, o))).or_else(|| spots.into_iter().find(|r| free(r))) {
             placed.push((i, r));
         }
     }
@@ -371,13 +437,15 @@ pub fn place_names(cands: &[(usize, [f32; 2], [f32; 2])], gap: f32, obstacles: &
 }
 
 /// The marker under window pixel `s` of view `v` in a `size` window, of world
-/// `world`: the nearest drawn at the view's zoom (`Marker::shown_at`) within
-/// reach of its middle (`view::marker_reach`, a finger's miss more), none
-/// when none is.
-pub fn under(world: i32, v: View, size: (u32, u32), s: [f32; 2], finger: bool) -> Option<Marker> {
+/// `world`: the nearest of those `show` lets through (a group of camps at its
+/// first's) within reach of its middle (`view::marker_reach`, a finger's miss
+/// more), none when none is.
+pub fn under(world: i32, v: View, size: (u32, u32), s: [f32; 2], finger: bool, show: Show) -> Option<Marker> {
     let reach = view::marker_reach(size, finger);
+    let camps = camp_groups(world, v, size, show).into_iter().map(|g| Marker::Camp(g[0]));
     of_world(world)
-        .filter(|m| m.shown_at(v.scale))
+        .filter(|&m| !matches!(m, Marker::Camp(_)) && show.has(m))
+        .chain(camps)
         .map(|m| {
             let p = v.to_window(size, m.at());
             (m, (p[0] - s[0]).hypot(p[1] - s[1]))
@@ -410,51 +478,38 @@ pub fn wrap(r: &dyn vi::ui::Raster, text: &str, most: i32) -> Vec<String> {
     lines
 }
 
-/// The stable's horseshoe: wanted, asked of the cache, read off the disc, on
-/// the GPU (`Map::find_icon`).
-#[derive(Default)]
-pub struct Icon {
-    /// the cache it is kept in (`store::open("icons")`), once asked
-    pub store: Option<Box<dyn super::store::Store>>,
-    /// the cache answered (with it or without)
-    pub answered: bool,
-    /// its zone asked of the map's builder (`Builder::peek`), once
-    pub peeked: bool,
-    /// RGBA, top row first, 64 across
-    pub image: Option<(u32, u32, Vec<u8>)>,
-    /// its texture on the map's layer (`Ui::add_texture`), made again with
-    /// the layer
-    pub tex: Option<usize>,
-}
+/// The coaches' horse, facing left, on a board `HORSE` across (x, y down).
+pub const HORSE: u32 = 64;
+const HORSE_SHAPE: [[f32; 2]; 27] = [
+    [4.0, 20.0], [12.0, 11.0], [15.0, 5.0], [19.0, 10.0], [26.0, 16.0], [32.0, 25.0], [44.0, 25.0], [51.0, 24.0], [58.0, 29.0],
+    [61.0, 42.0], [57.0, 47.0], [56.0, 36.0], [54.0, 34.0], [53.0, 42.0], [57.0, 59.0], [50.0, 59.0], [46.0, 44.0], [42.0, 40.0],
+    [31.0, 41.0], [29.0, 46.0], [29.0, 59.0], [22.0, 59.0], [21.0, 42.0], [17.0, 35.0], [16.0, 25.0], [9.0, 27.0], [5.0, 25.0],
+];
 
-impl Icon {
-    /// The horseshoe taken off the disc (a library's file holding it, or a
-    /// zone the builder read), kept in the cache for the next time.
-    pub fn take(&mut self, im: &esf::Image, how: &str) {
-        if self.image.is_some() {
-            return;
-        }
-        self.image = Some((im.width, im.height, im.rgba.clone()));
-        crate::say(&format!("map: the stable sign's horseshoe ({}x{}) {how}", im.width, im.height));
-        if let (Some(s), Some(png)) = (self.store.as_mut(), encode_png(im.width, im.height, &im.rgba)) {
-            s.put(ICON_FILE, png);
-        }
-    }
-
-    /// The cache's answer for `ICON_FILE`: the picture, when it is a PNG of
-    /// the right shape.
-    pub fn cached(&mut self, bytes: Option<Vec<u8>>) {
-        self.answered = true;
-        let Some(b) = bytes else { return };
-        match decode_png(&b) {
-            Some(im) if self.image.is_none() => {
-                crate::say(&format!("map: the stable sign's horseshoe from the cache ({}x{})", im.0, im.1));
-                self.image = Some(im);
+/// The coaches' picture, RGBA, top row first, `HORSE` a side: the horse in
+/// cream on a brown board, its edges smoothed (16 looks a pixel).
+pub fn horse() -> Vec<u8> {
+    let inside = |x: f32, y: f32| {
+        let mut a = HORSE_SHAPE[HORSE_SHAPE.len() - 1];
+        let mut odd = false;
+        for b in HORSE_SHAPE {
+            if (a[1] > y) != (b[1] > y) && x < (b[0] - a[0]) * (y - a[1]) / (b[1] - a[1]) + a[0] {
+                odd = !odd;
             }
-            Some(_) => {}
-            None => crate::say("map: the horseshoe kept in the cache would not read; read off the disc again"),
+            a = b;
+        }
+        odd
+    };
+    let at = |p: u32, k: u32| p as f32 + (k as f32 + 0.5) / 4.0;
+    let mut px = Vec::with_capacity((HORSE * HORSE * 4) as usize);
+    for y in 0..HORSE {
+        for x in 0..HORSE {
+            let n = (0..16).filter(|k| inside(at(x, k % 4), at(y, k / 4))).count() as f32 / 16.0;
+            px.extend([(70.0, 255.0), (48.0, 236.0), (30.0, 200.0)].map(|(board, ink): (f32, f32)| (board + (ink - board) * n).round() as u8));
+            px.push(255);
         }
     }
+    px
 }
 
 // ---- drawing (frame points, over the map's picture) ----
@@ -462,39 +517,35 @@ impl Icon {
 use render::ui::{Quad, Ui};
 use vi::ui::Raster as _;
 
-/// Outlines, the stand-in horseshoe's board and its iron.
+/// Outlines, and a coach's board where its picture is not to hand.
 const OUTLINE: [f32; 4] = [0.0, 0.0, 0.0, 0.85];
-const BOARD: [f32; 4] = [0.42, 0.42, 0.4, 1.0];
-const BRONZE: [f32; 4] = [0.86, 0.52, 0.2, 1.0];
+const BOARD: [f32; 4] = [0.27, 0.19, 0.12, 1.0];
 /// The routes: pale gold, dashed, on a soft shadow; a hovered coach's whole
 /// and brighter.
 const ROUTE: [f32; 4] = [0.98, 0.9, 0.62, 0.8];
 const ROUTE_LIT: [f32; 4] = [1.0, 0.84, 0.32, 1.0];
 const ROUTE_SHADE: [f32; 4] = [0.0, 0.0, 0.0, 0.45];
 /// The towns' names by side, on a dark plate.
-const GOOD: [f32; 4] = [0.74, 0.87, 1.0, 1.0];
-const EVIL: [f32; 4] = [1.0, 0.68, 0.6, 1.0];
-const NEUTRAL: [f32; 4] = [1.0, 0.95, 0.82, 1.0];
+pub const GOOD: [f32; 4] = [0.74, 0.87, 1.0, 1.0];
+pub const EVIL: [f32; 4] = [1.0, 0.68, 0.6, 1.0];
+pub const NEUTRAL: [f32; 4] = [1.0, 0.95, 0.82, 1.0];
 const PLATE: [f32; 4] = [0.02, 0.03, 0.05, 0.6];
 /// The card's backing (under the game's panel art, which a library without
 /// SUPPORT's atlas, `mapshot`'s, lacks) and its widest line, frame pixels.
 const CARD_BACK: [f32; 4] = [0.05, 0.06, 0.08, 0.9];
 const CARD_WIDTH: i32 = 290;
+/// A card's words' size of the font's.
+const CARD_SIZE: f32 = 0.72;
 /// How far in the map's camp names show, and how far out the markers are
-/// drawn small (a red mark, a smaller horseshoe) so a whole world's do not
+/// drawn small (a red mark, a smaller horse) so a whole world's do not
 /// crowd it: world units a window pixel.
 pub const NAMES_FROM: f32 = 2.0;
 pub const COMPACT_FROM: f32 = 12.0;
-/// How far in the map's other camps (not the guide's) are drawn: their badges
-/// overlap one another past it (at 11, a dozen of Tunaria's pairs), so there
-/// only the guide's camps and the coaches are, as before they came.
-pub const OTHERS_FROM: f32 = 8.0;
-
 fn fill(ui: &mut Ui, white: usize, pos: [[f32; 2]; 4], color: [f32; 4]) {
     ui.push(Quad { tex: white, blend: 3, pos, uv: [[0.5, 0.5]; 4], color, clip: None });
 }
 
-fn rect(ui: &mut Ui, white: usize, r: [f32; 4], color: [f32; 4]) {
+pub fn rect(ui: &mut Ui, white: usize, r: [f32; 4], color: [f32; 4]) {
     fill(ui, white, [[r[0], r[1]], [r[2], r[1]], [r[2], r[3]], [r[0], r[3]]], color);
 }
 
@@ -538,128 +589,118 @@ pub fn draw_towns(ui: &mut Ui, white: usize, font: usize, placed: &[(usize, [f32
 }
 
 /// A coach at frame point `p`, `r` frame pixels from its middle to an edge
-/// and `o` its outline: the stable sign off the disc (`icon`, the layer's
-/// texture), else ours, a bronze horseshoe on a grey board, open at the foot
-/// as the sign's is.
-pub fn draw_horseshoe(ui: &mut Ui, white: usize, icon: Option<usize>, p: [f32; 2], r: f32, o: f32) {
+/// and `o` its outline: the little horse (`horse`, `tex` on the layer).
+pub fn draw_horse(ui: &mut Ui, white: usize, tex: Option<usize>, p: [f32; 2], r: f32, o: f32) {
     rect(ui, white, [p[0] - r - o, p[1] - r - o, p[0] + r + o, p[1] + r + o], OUTLINE);
-    if let Some(t) = icon {
-        let pos = [[p[0] - r, p[1] - r], [p[0] + r, p[1] - r], [p[0] + r, p[1] + r], [p[0] - r, p[1] + r]];
-        ui.push(Quad { tex: t, blend: 3, pos, uv: [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]], color: [1.0; 4], clip: None });
+    let Some(t) = tex else { return rect(ui, white, [p[0] - r, p[1] - r, p[0] + r, p[1] + r], BOARD) };
+    let pos = [[p[0] - r, p[1] - r], [p[0] + r, p[1] - r], [p[0] + r, p[1] + r], [p[0] - r, p[1] + r]];
+    ui.push(Quad { tex: t, blend: 3, pos, uv: [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]], color: [1.0; 4], clip: None });
+}
+
+/// The size of a badge's letters of the map's font's.
+pub const BADGE_SIZE: f32 = 0.62;
+
+/// A rect with its corners cut, `c` frame pixels: a pill.
+pub fn pill(ui: &mut Ui, white: usize, r: [f32; 4], c: f32, color: [f32; 4]) {
+    rect(ui, white, [r[0] + c, r[1], r[2] - c, r[3]], color);
+    let (y0, y1) = (r[1] + c, r[3] - c);
+    fill(ui, white, [[r[0] + c, r[1]], [r[0] + c, r[3]], [r[0], y1], [r[0], y0]], color);
+    fill(ui, white, [[r[2] - c, r[1]], [r[2], y0], [r[2], y1], [r[2] - c, r[3]]], color);
+}
+
+/// A camp's badge in the middle of frame point `p`: its levels (`words`) in the
+/// map's font `font` (its height and index) at `t` of its size, ringed in
+/// white for a popular camp.
+pub fn draw_badge(ui: &mut Ui, white: usize, font: (f32, usize), p: [f32; 2], words: &str, popular: bool, t: f32) {
+    let label = vi::ui::wide(words);
+    let tw = lang::plain(|| ui.fonts[font.1].string_width(&label)) as f32 * t;
+    let (hw, hh) = (tw / 2.0 + 5.0 * t, font.0 * t / 2.0 + 0.5);
+    let grow = |e: f32| [p[0] - hw - e, p[1] - hh - e, p[0] + hw + e, p[1] + hh + e];
+    if popular {
+        pill(ui, white, grow(2.6), 4.5, OUTLINE);
+        pill(ui, white, grow(1.8), 4.0, POPULAR);
+    }
+    pill(ui, white, grow(0.9), 3.5, [0.08, 0.07, 0.05, 1.0]);
+    pill(ui, white, grow(0.0), 3.0, BADGE);
+    lang::plain(|| ui.text_scaled(font.1, p[0] - tw / 2.0, p[1] - font.0 * t / 2.0, t, BADGE_TEXT, &label));
+}
+
+/// How many are at a badge, small at its corner `p` (none for one).
+pub fn draw_count(ui: &mut Ui, white: usize, font: (f32, usize), p: [f32; 2], n: usize) {
+    if n < 2 {
         return;
     }
-    rect(ui, white, [p[0] - r, p[1] - r, p[0] + r, p[1] + r], BOARD);
-    for (half, color) in [(0.2 * r, OUTLINE), (0.12 * r, BRONZE)] {
-        for (a, b) in horseshoe_arc() {
+    let (label, t) = (vi::ui::wide(&n.to_string()), 0.5);
+    let tw = ui.fonts[font.1].string_width(&label) as f32 * t;
+    let (hw, hh) = (tw / 2.0 + 2.0, font.0 * t / 2.0);
+    pill(ui, white, [p[0] - hw, p[1] - hh, p[0] + hw, p[1] + hh], 2.0, [0.05, 0.05, 0.06, 1.0]);
+    ui.text_scaled(font.1, p[0] - tw / 2.0, p[1] - font.0 * t / 2.0, t, [1.0; 4], &label);
+}
+
+/// How tall a mark's word is under it, of the font's height.
+pub const WORD_SIZE: f32 = 0.55;
+
+/// A word under a mark, its top's middle at `p`, on a plate: lower where it
+/// would cover one of `taken` (`clear_of`), which it is then added to.
+pub fn draw_word(ui: &mut Ui, white: usize, font: (f32, usize), p: [f32; 2], word: &str, color: [f32; 4], taken: &mut Vec<[f32; 4]>) {
+    let (label, t) = (vi::ui::wide(word), WORD_SIZE);
+    let w = lang::plain(|| ui.fonts[font.1].string_width(&label)) as f32 * t;
+    let r = clear_of([p[0] - w / 2.0 - 2.0, p[1], p[0] + w / 2.0 + 2.0, p[1] + font.0 * t], taken);
+    taken.push(r);
+    rect(ui, white, r, [0.02, 0.03, 0.05, 0.8]);
+    lang::plain(|| ui.text_scaled(font.1, p[0] - w / 2.0, r[1], t, color, &label));
+}
+
+/// `r` moved down until it covers none of `taken`.
+fn clear_of(mut r: [f32; 4], taken: &[[f32; 4]]) -> [f32; 4] {
+    // each move is past one of them for good, so there are no more than that
+    for _ in 0..taken.len() {
+        let Some(t) = taken.iter().find(|t| r[0] < t[2] && t[0] < r[2] && r[1] < t[3] && t[1] < r[3]) else { break };
+        let h = r[3] - r[1];
+        r[1] = t[3] + 1.0;
+        r[3] = r[1] + h;
+    }
+    r
+}
+
+/// Where wizards' and druids' ports land, a ring at frame point `p`, `r` to
+/// its edge.
+pub fn draw_port(ui: &mut Ui, white: usize, p: [f32; 2], r: f32) {
+    let n = 16;
+    for (inner, outer, color) in [(0.0, r + 1.0, OUTLINE), (r * 0.5, r, PORT)] {
+        for i in 0..n {
+            let (a, b) = (i as f32 / n as f32 * std::f32::consts::TAU, (i + 1) as f32 / n as f32 * std::f32::consts::TAU);
             let at = |t: f32, rr: f32| [p[0] + rr * t.cos(), p[1] + rr * t.sin()];
-            let (inner, outer) = (0.55 * r - half, 0.55 * r + half);
             fill(ui, white, [at(a, inner), at(a, outer), at(b, outer), at(b, inner)], color);
         }
     }
 }
 
-/// The stand-in horseshoe's arc in pieces (radians, the window's y down):
-/// from the foot's left round over the top to its right, 270 degrees.
-fn horseshoe_arc() -> impl Iterator<Item = (f32, f32)> {
-    let (from, to, n) = (135f32.to_radians(), 405f32.to_radians(), 9);
-    (0..n).map(move |i| (from + (to - from) * i as f32 / n as f32, from + (to - from) * (i + 1) as f32 / n as f32))
-}
-
-/// The camps' badges at their frame points: "XP" in gold on red, outlined,
-/// the size of the map's names (the font `font`: its height and index on
-/// the layer), an other camp's darker (`BADGE_OTHER`), and each camp's name
-/// under it once the map is in close (`scale`, world units a window pixel,
-/// below `NAMES_FROM`). With the camp level filter (`level`, petition 3889)
-/// a camp that fits is ringed in gold (`LIT`) and named at any zoom in close
-/// enough for letters, one that does not faded (`FADED`), drawn first so the
-/// lit ones are over it.
-#[allow(clippy::too_many_arguments)]
-pub fn draw_badges(ui: &mut Ui, assets: &crate::ui::UiAssets, vui: &vi::ui::Vui, white: usize, font: Option<(f32, usize)>, camps: &[(Marker, [f32; 2])], scale: f32, level: Option<u8>) {
-    let label = vi::ui::wide("XP");
-    let (h, tw) = font.map_or((14.0, 20.0), |(h, fo)| (h, ui.fonts[fo].string_width(&label) as f32));
-    let lit = |m: Marker| level.is_some_and(|n| fits(m, n));
-    let mut camps = camps.to_vec();
-    camps.sort_by_key(|&(m, _)| lit(m));
-    let look = |m: Marker| {
-        let (fill, text) = badge(m);
-        if level.is_some() && !lit(m) { (fade(fill), fade(text)) } else { (fill, text) }
-    };
-    if scale > COMPACT_FROM {
-        // far out: a small red mark each, no letters
-        for &(m, p) in &camps {
-            if lit(m) {
-                rect(ui, white, [p[0] - 7.0, p[1] - 7.0, p[0] + 7.0, p[1] + 7.0], LIT);
-            }
-            rect(ui, white, [p[0] - 4.5, p[1] - 4.5, p[0] + 4.5, p[1] + 4.5], if level.is_some() && !lit(m) { fade(OUTLINE) } else { OUTLINE });
-            rect(ui, white, [p[0] - 3.5, p[1] - 3.5, p[0] + 3.5, p[1] + 3.5], look(m).0);
-        }
-        return;
-    }
-    let (hw, hh) = (tw / 2.0 + 4.0, h / 2.0);
-    for &(m, p) in &camps {
-        if lit(m) {
-            rect(ui, white, [p[0] - hw - 4.0, p[1] - hh - 4.0, p[0] + hw + 4.0, p[1] + hh + 4.0], LIT);
-        }
-        rect(ui, white, [p[0] - hw - 1.5, p[1] - hh - 1.5, p[0] + hw + 1.5, p[1] + hh + 1.5], if level.is_some() && !lit(m) { fade(OUTLINE) } else { OUTLINE });
-        rect(ui, white, [p[0] - hw, p[1] - hh, p[0] + hw, p[1] + hh], look(m).0);
-    }
-    let mut r = assets.raster(ui);
-    for &(m, p) in &camps {
-        vui.draw_centered_string_ex(&mut r, &label, p[0].round() as i32, p[1].round() as i32, look(m).1, 0, false);
-        if let (true, Marker::Camp(i)) = (scale < NAMES_FROM || lit(m), m) {
-            vui.draw_centered_string_ex(&mut r, &vi::ui::wide(CAMPS[i].name), p[0].round() as i32, (p[1] + hh + h * 0.75 + if lit(m) { 3.0 } else { 0.0 }).round() as i32, if lit(m) { LIT } else { super::chrome::NAME }, 0, true);
+/// The groups of camps at their frame points (`camp_groups`): each its levels
+/// and how many it holds, and a lone camp's name under it once the map is in
+/// close (`scale` below `NAMES_FROM`).
+pub fn draw_camps(ui: &mut Ui, white: usize, font: (f32, usize), groups: &[(Vec<usize>, [f32; 2])], scale: f32) {
+    for (g, p) in groups.iter().rev() {
+        let words = levels_of(g);
+        draw_badge(ui, white, font, *p, &words, g.iter().any(|&i| CAMPS[i].guide), BADGE_SIZE);
+        let tw = ui.fonts[font.1].string_width(&vi::ui::wide(&words)) as f32 * BADGE_SIZE;
+        draw_count(ui, white, font, [p[0] + tw / 2.0 + 5.0, p[1] - font.0 * BADGE_SIZE / 2.0 - 1.0], g.len());
+        if scale < NAMES_FROM && g.len() == 1 {
+            let (name, t) = (vi::ui::wide(CAMPS[g[0]].name), 0.7);
+            let w = ui.fonts[font.1].string_width(&name) as f32 * t;
+            let at = [p[0] - w / 2.0, p[1] + font.0 * BADGE_SIZE / 2.0 + 3.0];
+            rect(ui, white, [at[0] - 2.0, at[1], at[0] + w + 2.0, at[1] + font.0 * t], PLATE);
+            ui.text_scaled(font.1, at[0], at[1], t, super::chrome::NAME, &name);
         }
     }
-}
-
-/// The ports' badges at their frame points (`ports`): "W", "D" or "WD" on
-/// their class's colour, the camps' badges' height; far out a small mark of
-/// the colour, as a camp's.
-pub fn draw_ports(ui: &mut Ui, assets: &crate::ui::UiAssets, vui: &vi::ui::Vui, white: usize, font: Option<(f32, usize)>, marks: &[(Marker, [f32; 2])], scale: f32) {
-    let ports: Vec<(&ports::Port, [f32; 2])> = marks.iter().filter_map(|&(m, p)| if let Marker::Port(i) = m { Some((&PORTS[i], p)) } else { None }).collect();
-    let far = scale > COMPACT_FROM;
-    for (port, p) in &ports {
-        let (hw, hh, o) = match font {
-            _ if far => (3.5, 3.5, 1.0),
-            Some((h, fo)) => (ui.fonts[fo].string_width(&vi::ui::wide(port.letters())) as f32 / 2.0 + 4.0, h / 2.0, 1.5),
-            None => (12.0, 7.0, 1.5),
-        };
-        rect(ui, white, [p[0] - hw - o, p[1] - hh - o, p[0] + hw + o, p[1] + hh + o], OUTLINE);
-        rect(ui, white, [p[0] - hw, p[1] - hh, p[0] + hw, p[1] + hh], port.fill());
-    }
-    if far {
-        return;
-    }
-    let mut r = assets.raster(ui);
-    for (port, p) in &ports {
-        vui.draw_centered_string_ex(&mut r, &vi::ui::wide(port.letters()), p[0].round() as i32, p[1].round() as i32, ports::LETTERS, 0, false);
-    }
-}
-
-/// A colour faded for a camp the level filter leaves out.
-fn fade(c: [f32; 4]) -> [f32; 4] {
-    [c[0], c[1], c[2], c[3] * FADED]
-}
-
-/// A camp's badge's fill and letters: the guide's red and gold, an other
-/// camp's darker.
-fn badge(m: Marker) -> ([f32; 4], [f32; 4]) {
-    match m {
-        Marker::Camp(i) if !CAMPS[i].guide => (BADGE_OTHER, BADGE_OTHER_TEXT),
-        _ => (BADGE, BADGE_TEXT),
-    }
-}
-
-/// Marker `m`'s card beside its frame point `p`, kept inside the window's
-/// frame corners `win`: its lines wrapped to `CARD_WIDTH` on a dark backing
-/// under the game's panel (VIWndGoto's, as the map's chrome has it).
-pub fn draw_card(ui: &mut Ui, assets: &crate::ui::UiAssets, vui: &vi::ui::Vui, white: usize, m: Marker, p: [f32; 2], win: [[f32; 2]; 2]) {
-    draw_lines_card(ui, assets, vui, white, m.card(), p, win);
 }
 
 /// A card of `card`'s lines (a marker's, a quest mark's: `quests::card`)
-/// beside frame point `p`, as `draw_card` draws a marker's.
+/// beside its frame point `p`, kept inside the window's frame corners `win`,
+/// wrapped to `CARD_WIDTH` on a dark backing under the game's panel
+/// (VIWndGoto's).
 pub fn draw_lines_card(ui: &mut Ui, assets: &crate::ui::UiAssets, vui: &vi::ui::Vui, white: usize, card: Vec<(String, [f32; 4])>, p: [f32; 2], win: [[f32; 2]; 2]) {
+    let Some(font) = assets.font else { return };
     let (lines, line, width) = {
         let r = assets.raster(ui);
         let mut lines: Vec<(String, [f32; 4])> = Vec::new();
@@ -667,11 +708,11 @@ pub fn draw_lines_card(ui: &mut Ui, assets: &crate::ui::UiAssets, vui: &vi::ui::
             lines.extend(wrap(&r, &text, CARD_WIDTH).into_iter().map(|l| (l, color)));
         }
         let width = lines.iter().map(|(l, _)| lang::plain(|| r.string_width(&vi::ui::wide(l)))).max().unwrap_or(0);
-        (lines, r.point_size() + 3, width)
+        (lines, (r.point_size() + 2) as f32 * CARD_SIZE, width as f32 * CARD_SIZE)
     };
-    // clear of the marker (an XP badge's half width and more)
-    let (pad, gap, edge) = (8.0, 26.0, 8.0);
-    let (w, h) = (width as f32 + pad * 2.0, lines.len() as f32 * line as f32 + pad * 2.0 - 3.0);
+    // clear of the marker (a camp's badge's half width and more)
+    let (pad, gap, edge) = (6.0, 24.0, 8.0);
+    let (w, h) = (width + pad * 2.0, lines.len() as f32 * line + pad * 2.0 - 2.0);
     // right of the marker, else left of it; down from its middle, held inside
     let mut x = p[0] + gap;
     if x + w > win[1][0] - edge {
@@ -681,52 +722,43 @@ pub fn draw_lines_card(ui: &mut Ui, assets: &crate::ui::UiAssets, vui: &vi::ui::
     let y = (p[1] - h / 2.0).clamp(win[0][1] + edge, (win[1][1] - edge - h).max(win[0][1] + edge));
     rect(ui, white, [x - 1.0, y - 1.0, x + w + 1.0, y + h + 1.0], OUTLINE);
     rect(ui, white, [x, y, x + w, y + h], CARD_BACK);
-    let mut r = assets.raster(ui);
-    vui.stretch_blit_ex(&mut r, 61, [x.round() as i32, y.round() as i32], [w.round() as i32, h.round() as i32], 3, 0.75);
+    vui.stretch_blit_ex(&mut assets.raster(ui), 61, [x.round() as i32, y.round() as i32], [w.round() as i32, h.round() as i32], 3, 0.75);
     for (k, (text, color)) in lines.iter().enumerate() {
-        let at = [(x + pad).round() as i32, (y + pad + (k as i32 * line) as f32).round() as i32];
-        lang::plain(|| vui.draw_string_ex(&mut r, &vi::ui::wide(text), at[0], at[1], *color, true));
+        lang::plain(|| ui.text_scaled(font, x + pad, y + pad + k as f32 * line, CARD_SIZE, *color, &vi::ui::wide(text)));
     }
-}
-
-fn encode_png(w: u32, h: u32, rgba: &[u8]) -> Option<Vec<u8>> {
-    let mut out = Vec::new();
-    {
-        let mut e = png::Encoder::new(&mut out, w, h);
-        e.set_color(png::ColorType::Rgba);
-        e.set_depth(png::BitDepth::Eight);
-        e.write_header().ok()?.write_image_data(rgba).ok()?;
-    }
-    Some(out)
-}
-
-fn decode_png(b: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
-    let mut r = png::Decoder::new(std::io::Cursor::new(b)).read_info().ok()?;
-    let mut px = vec![0; r.output_buffer_size()?];
-    let info = r.next_frame(&mut px).ok()?;
-    if info.color_type != png::ColorType::Rgba || info.bit_depth != png::BitDepth::Eight || info.width == 0 || info.width > 256 || info.height == 0 || info.height > 256 {
-        return None;
-    }
-    px.truncate(info.buffer_size());
-    Some((info.width, info.height, px))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// Petition 3889: the camp level filter takes a camp whose levels hold the
-    /// level, at its ends too, and no coach. The control: a level outside
-    /// every camp's of the world takes none.
+    /// The words under two marks close together (Freeport's "Neutral" twice) do
+    /// not cover one another: the second goes under the first, a third under
+    /// both. The control: one with room stays where it is.
     #[test]
-    fn the_camp_level_filter_takes_the_camps_whose_levels_hold_it() {
-        let camp = (0..CAMPS.len()).find(|&i| CAMPS[i].levels == (41, 45)).map(Marker::Camp).expect("a camp of 41-45");
-        assert!(fits(camp, 41) && fits(camp, 44) && fits(camp, 45));
-        assert!(!fits(camp, 40) && !fits(camp, 46));
-        assert!(!fits(Marker::Coach(0), 44), "a coach is no camp");
-        let lit = |n: u8| of_world(0).filter(|&m| fits(m, n)).count();
-        assert!(lit(20) > 0 && lit(20) < of_world(0).filter(|m| matches!(m, Marker::Camp(_))).count(), "some of Tunaria's camps, not all");
-        assert_eq!(lit(crate::map::LEVEL_MAX), of_world(0).filter(|&m| matches!(m, Marker::Camp(i) if CAMPS[i].levels.1 >= crate::map::LEVEL_MAX)).count());
+    fn a_word_goes_under_the_one_it_would_cover() {
+        let (a, b) = ([0.0, 10.0, 60.0, 20.0], [50.0, 15.0, 110.0, 25.0]);
+        assert_eq!(clear_of(b, &[a]), [50.0, 21.0, 110.0, 31.0]);
+        assert_eq!(clear_of([40.0, 12.0, 100.0, 22.0], &[a, [50.0, 21.0, 110.0, 31.0]]), [40.0, 32.0, 100.0, 42.0]);
+        assert_eq!(clear_of([70.0, 10.0, 130.0, 20.0], &[a]), [70.0, 10.0, 130.0, 20.0], "the control");
+    }
+
+    /// Petition 3889: a level asked for takes the camps whose levels hold it, at
+    /// its ends too; the player's own level those a little under and over too;
+    /// every level every camp. The control: a level past every camp's takes none.
+    #[test]
+    fn the_levels_take_the_camps_that_hold_them() {
+        let camp = CAMPS.iter().find(|c| c.levels == (41, 45)).expect("a camp of 41-45");
+        let (at, near) = (|n| Levels::At(n).has(camp), |n| Levels::Near(n).has(camp));
+        assert!(at(41) && at(44) && at(45) && !at(40) && !at(46));
+        assert!(near(39) && near(48) && !near(38) && !near(49));
+        assert!(Levels::All.has(camp));
+        let show = Show { camps: Some(Levels::At(44)), travel: false };
+        assert!(!show.has(Marker::Coach(0)), "the coaches are Travel's");
+        assert!(CAMPS.iter().all(|c| !Levels::At(200).has(c)), "the control");
+        for n in 1..=60 {
+            assert!(CAMPS.iter().filter(|c| c.world == 0 && Levels::Near(n).has(c)).count() > 0, "somewhere to go at level {n}");
+        }
     }
 
     /// The towns are where the coach menus put them, each name once in its
@@ -826,13 +858,15 @@ mod tests {
         let c = |i| (i, [320.0, 200.0], [60.0, 14.0]);
         let above = [290.0, 176.0, 350.0, 190.0];
         let below = [290.0, 210.0, 350.0, 224.0];
-        assert_eq!(place_names(&[c(0)], 10.0, &[], bounds), vec![(0, above)], "the control: above");
-        assert_eq!(place_names(&[c(0), c(1), c(2)], 10.0, &[], bounds), vec![(0, above), (1, below)], "crowded: the first two");
+        assert_eq!(place_names(&[c(0)], 10.0, &[], &[], bounds), vec![(0, above)], "the control: above");
+        assert_eq!(place_names(&[c(0), c(1), c(2)], 10.0, &[], &[], bounds), vec![(0, above), (1, below), (2, [250.0, 193.0, 310.0, 207.0])], "crowded: above, below, then beside");
+        assert_eq!(place_names(&[c(0)], 10.0, &[], &[above], bounds), vec![(0, below)], "clear of a camp's badge");
+        assert_eq!(place_names(&[c(0)], 10.0, &[], &[[0.0, 0.0, 640.0, 448.0]], bounds), vec![(0, above)], "over the badges where there is no room but there");
         let arrow = [312.0, 180.0, 328.0, 196.0];
-        assert_eq!(place_names(&[c(0)], 10.0, &[arrow], bounds), vec![(0, below)], "clear of the arrow");
-        assert_eq!(place_names(&[c(0)], 10.0, &[arrow, [312.0, 205.0, 328.0, 215.0]], bounds), vec![], "no room");
-        assert_eq!(place_names(&[(0, [-200.0, 200.0], [60.0, 14.0])], 10.0, &[], bounds), vec![], "off the window");
-        assert_eq!(place_names(&[(0, [320.0, 12.0], [60.0, 14.0])], 10.0, &[], bounds), vec![(0, [290.0, 22.0, 350.0, 36.0])], "at the top: below, not cut");
+        assert_eq!(place_names(&[c(0)], 10.0, &[arrow], &[], bounds), vec![(0, below)], "clear of the arrow");
+        assert_eq!(place_names(&[c(0)], 10.0, &[arrow, [250.0, 195.0, 390.0, 215.0]], &[], bounds), vec![], "no room");
+        assert_eq!(place_names(&[(0, [-200.0, 200.0], [60.0, 14.0])], 10.0, &[], &[], bounds), vec![], "off the window");
+        assert_eq!(place_names(&[(0, [320.0, 12.0], [60.0, 14.0])], 10.0, &[], &[], bounds), vec![(0, [290.0, 22.0, 350.0, 36.0])], "at the top: below, not cut");
         assert!(name_scale(1.0) == 1.0 && name_scale(2.0) == 1.0 && (name_scale(30.0) - 0.65).abs() < 1e-4 && name_scale(8.0) < name_scale(4.0));
         assert!(same_name("Hazinak", "Hazinak (Good)") && same_name("freeport", "Freeport") && !same_name("Freeport Gate", "Freeport"));
     }
@@ -965,13 +999,10 @@ mod tests {
 
     /// The map's other camps beside the guide's 49: each name once in its world
     /// (the generic ones told apart by their zones: no two "Undead" in
-    /// Tunaria), each drawn in close and left out past `OTHERS_FROM`, where the guide's
-    /// and the coaches stay (and the pointer finds only what is drawn); an
-    /// other camp's card says "Camp" and where it is, with no note. The
-    /// controls: a guide camp is drawn at every zoom, and an other camp under
-    /// the pointer in close is found there.
+    /// Tunaria); an other camp's card says "Camp" and where it is, with no note,
+    /// a guide's "XP camp".
     #[test]
-    fn the_maps_other_camps_give_way_far_out() {
+    fn the_maps_other_camps_are_told_apart() {
         assert_eq!(CAMPS.iter().filter(|c| c.guide).count(), 49, "the guide's camps, as before");
         assert!(CAMPS.iter().filter(|c| !c.guide).count() >= 100);
         for (i, a) in CAMPS.iter().enumerate() {
@@ -981,23 +1012,16 @@ mod tests {
         assert!(CAMPS.iter().any(|c| !c.guide && c.name.starts_with("Undead (")));
         let other = CAMPS.iter().position(|c| !c.guide && c.world == 0).unwrap();
         let guide = CAMPS.iter().position(|c| c.guide && c.world == 0).unwrap();
-        for (scale, far) in [(1.0, false), (OTHERS_FROM, false), (OTHERS_FROM * 1.1, true), (COMPACT_FROM, true), (30.0, true)] {
-            assert_eq!(Marker::Camp(other).shown_at(scale), !far, "an other camp at {scale}");
-            assert!(Marker::Camp(guide).shown_at(scale), "the control: the guide's at {scale}");
-            assert!(Marker::Coach(0).shown_at(scale));
-        }
         let card = Marker::Camp(other).card();
         assert!(card.iter().any(|l| l.0.starts_with("Camp, level")) && !card.iter().any(|l| l.0.starts_with("XP camp")), "{card:?}");
         assert!(Marker::Camp(guide).card()[1..].iter().any(|l| l.0.starts_with("XP camp, level")));
-        // the pointer: on the other camp in close it is found; far out not
-        let size = (1280, 720);
-        let at = CAMPS[other].at;
+        // the pointer: on the other camp it is found, and with the camps off not
+        let (size, at) = ((1280, 720), CAMPS[other].at);
         let near = View { center: at, scale: 1.0 };
-        let mid = [size.0 as f32 / 2.0, size.1 as f32 / 2.0];
-        let found = under(0, near, size, mid, false);
-        assert!(matches!(found, Some(Marker::Camp(i)) if CAMPS[i].at == at), "in close: {found:?}");
-        let far = View { scale: 30.0, ..near };
-        assert!(!matches!(under(0, far, size, mid, false), Some(Marker::Camp(i)) if !CAMPS[i].guide), "far out an other camp is not found");
+        let found = |show| under(0, near, size, [640.0, 360.0], false, show);
+        let all = Show { camps: Some(Levels::All), travel: true };
+        assert!(matches!(found(all), Some(Marker::Camp(i)) if CAMPS[i].at == at));
+        assert!(!matches!(found(Show { camps: None, ..all }), Some(Marker::Camp(_))), "the control");
     }
 
     /// A long line is broken at its spaces into lines that fit; one that fits
@@ -1018,17 +1042,15 @@ mod tests {
         use vi::ui::Raster;
     }
 
-    /// The horseshoe kept in the cache comes back as it was taken; a file
-    /// that is no PNG is passed over (read off the disc again).
+    /// The coaches' picture is a horse on its board: cream in its body and
+    /// legs, board between the legs and at the corners.
     #[test]
-    fn the_horseshoe_keeps_in_the_cache() {
-        let im = esf::Image { width: 2, height: 2, rgba: (0..16).collect(), alpha: false };
-        let png = encode_png(im.width, im.height, &im.rgba).unwrap();
-        let mut i = Icon::default();
-        i.cached(Some(png));
-        assert_eq!(i.image, Some((2, 2, (0..16).collect())));
-        let mut bad = Icon::default();
-        bad.cached(Some(b"not a png".to_vec()));
-        assert!(bad.answered && bad.image.is_none());
+    fn the_coaches_picture_is_a_horse() {
+        let px = horse();
+        assert_eq!(px.len(), 64 * 64 * 4);
+        let at = |x: usize, y: usize| <[u8; 4]>::try_from(&px[(y * 64 + x) * 4..][..4]).unwrap();
+        let (ink, board) = ([255, 236, 200, 255], [70, 48, 30, 255]);
+        assert!([[40, 32], [25, 50], [52, 54], [14, 16]].iter().all(|p| at(p[0], p[1]) == ink));
+        assert!([[38, 50], [0, 0], [63, 0], [0, 63], [63, 63]].iter().all(|p| at(p[0], p[1]) == board), "the control");
     }
 }

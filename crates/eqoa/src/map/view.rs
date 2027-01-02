@@ -124,10 +124,10 @@ pub fn quest_radius(size: (u32, u32)) -> (f32, f32) {
     (lines(size, 6.5), lines(size, 1.0))
 }
 
-/// A coach's horseshoe (`markers`), from its middle to an edge, and its
+/// A coach's horse (`markers`), from its middle to an edge, and its
 /// outline's width, in window pixels: 8 and 1 of the frame's lines, about the
 /// player's dart (5 zoomed far out, `compact`, where a world's are many).
-pub fn horseshoe_radius(size: (u32, u32), compact: bool) -> (f32, f32) {
+pub fn horse_radius(size: (u32, u32), compact: bool) -> (f32, f32) {
     (lines(size, if compact { 5.0 } else { 8.0 }), lines(size, 1.0))
 }
 
@@ -146,9 +146,15 @@ pub fn route_dash(size: (u32, u32)) -> (f32, f32, f32, f32) {
 }
 
 /// How far above (or below) its place a town's name sits (`markers`), in
-/// window pixels: clear of a coach's horseshoe there by 2 of the frame's lines.
+/// window pixels: clear of a coach's horse there by 2 of the frame's lines.
 pub fn name_gap(size: (u32, u32), compact: bool) -> f32 {
-    horseshoe_radius(size, compact).0 + lines(size, 2.0)
+    horse_radius(size, compact).0 + lines(size, 2.0)
+}
+
+/// The room a camp's badge takes, across and down, in window pixels: two
+/// nearer than that are drawn as one (`markers::camp_groups`).
+pub fn badge_room(size: (u32, u32)) -> (f32, f32) {
+    (lines(size, 36.0), lines(size, 15.0))
 }
 
 /// How near a marker's middle a pointer must be to be on it (`markers::under`),

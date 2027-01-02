@@ -7,7 +7,7 @@
 //! turn in or completion").
 //!
 //! The server offers the marks once the player is in the world ([`OP_OFFER`],
-//! a u8, the layout: 1); a client that draws them answers 1 ([`answer`]) and is
+//! a u8, the layout: 1); a client that draws them answers 2 ([`answer`]) and is
 //! sent the marks of the NPCs in its view ([`read`], [`OP_MARKS`]) at once and
 //! whenever that set changes; 0 stops them. Every rule (which quests, who may
 //! take one, what can be done where) is the server's. A PS2 ignores the offer
@@ -18,7 +18,8 @@ use crate::stream::{Reader, Writer};
 /// The offer, server to client once the player is in the world: a u8, the
 /// layout of [`OP_MARKS`] (this client reads 1).
 pub const OP_OFFER: u16 = 0x7E61;
-/// The answer, client to server: a u8, 1 to be sent the marks, 0 to stop.
+/// The answer, client to server: a u8, 2 to be sent the marks ([`REPEAT`] told
+/// apart; 1 from a client before it), 0 to stop.
 pub const OP_ANSWER: u16 = 0x7E62;
 /// The marks, server to a client that answered 1: [`read`].
 pub const OP_MARKS: u16 = 0x7E63;
@@ -30,9 +31,16 @@ pub const LAYOUT: u8 = 1;
 pub const TAKE: u8 = 1;
 /// A mark: a quest's step the player can do at the NPC now (a turn-in).
 pub const STEP: u8 = 2;
+/// A mark: as [`TAKE`], of quests that may every one be done again (2027-01-01);
+/// sent only to a client that answered 2.
+pub const REPEAT: u8 = 3;
+/// A mark: as [`STEP`], of quests that may every one be done again; sent only to
+/// a client that answered 2.
+pub const STEP_REPEAT: u8 = 4;
 
 /// [`OP_MARKS`]'s body: a u16 count, then each NPC's u32 id (the entity's, as
-/// the entity channel names it) and u8 mark ([`TAKE`] or [`STEP`]),
+/// the entity channel names it) and u8 mark ([`TAKE`], [`STEP`], [`REPEAT`] or
+/// [`STEP_REPEAT`]),
 /// little-endian. The whole set in view: an NPC not in it has none. None when
 /// short; a mark of another value is left out.
 pub fn read(data: &[u8]) -> Option<Vec<(u32, u8)>> {
@@ -45,7 +53,7 @@ pub fn read(data: &[u8]) -> Option<Vec<(u32, u8)>> {
         if r.error {
             break;
         }
-        if mark == TAKE || mark == STEP {
+        if sign(mark).is_some() {
             out.push((id, mark));
         }
     }
@@ -55,15 +63,15 @@ pub fn read(data: &[u8]) -> Option<Vec<(u32, u8)>> {
 /// [`OP_ANSWER`]: the whole message, its opcode first.
 pub fn answer(want: bool) -> Vec<u8> {
     let mut w = Writer::op(OP_ANSWER);
-    w.u8(want as u8);
+    w.u8(if want { 2 } else { 0 });
     w.data
 }
 
 /// What a mark is drawn as.
 pub fn sign(mark: u8) -> Option<&'static str> {
     match mark {
-        TAKE => Some("!"),
-        STEP => Some("?"),
+        TAKE | REPEAT => Some("!"),
+        STEP | STEP_REPEAT => Some("?"),
         _ => None,
     }
 }
@@ -84,8 +92,9 @@ mod tests {
         assert_eq!(read(&m[..m.len() - 1]), None, "the control: one byte short");
         assert_eq!(read(&[0, 0]), Some(vec![]));
         assert_eq!(read(&[]), None);
-        assert_eq!(answer(true), [0x62, 0x7E, 1]);
+        assert_eq!(read(&[1, 0, 4, 0, 0, 0, 3]), Some(vec![(4, REPEAT)]));
+        assert_eq!(answer(true), [0x62, 0x7E, 2]);
         assert_eq!(answer(false), [0x62, 0x7E, 0]);
-        assert_eq!((sign(TAKE), sign(STEP), sign(0)), (Some("!"), Some("?"), None));
+        assert_eq!((sign(TAKE), sign(STEP), sign(REPEAT), sign(STEP_REPEAT), sign(0)), (Some("!"), Some("?"), Some("!"), Some("?"), None));
     }
 }

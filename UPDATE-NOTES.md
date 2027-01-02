@@ -24,6 +24,18 @@ is put on the page by `.github/workflows/notes.yml`.
 - If you have played another character here, you can also take its settings.
 - You can change all of it later in Options. Characters you already have are not changed.
 
+## 2027-01-02 · A world map that shows you where to go
+
+- **New: a list beside the map.** Your quests come first, then what is near you, each with how far and which way. Click one to see it and mark it.
+- **New: a switch for each kind of marker,** with how many there are: new quests, camps, travel, towns and player tips. Your own quests always show.
+- **New: buttons for the kind of quest you want,** such as Hunt & Gather, Spells, Armor and Wereforms. You can also type them, or a town or camp, in the map's search (F).
+- **New: new quests say Good, Evil or Neutral** under their mark, on their card and in the list, by whose town gives them. This, and the buttons for CM Unlocks and Gear, show once your server has its half.
+- **Changed: what the quest marks mean.** A yellow "!" is a new quest to take. A yellow "?" is someone to talk to, or a hand-in you have everything for. A grey "?" is a hand-in you still need something for. A blue "!" or "?" is the same for a quest you can repeat. Crossed swords are where to hunt, and a coin bag is a seller who has something your quest needs. Grey, blue and the coin bag show once your server has its half. A quest that gives your class an ability now has a yellow "!" too; its name on the card is still green.
+- **Changed: camps show their levels in place of "XP",** and only those near your level until you press All. Camps that crowd together share one badge until you zoom in. A white ring is a popular camp.
+- **Changed: on a controller,** L1 and R1 pick the kind, the D-pad goes through the list, X marks the spot and Start has the rest. Zoom is L2 and R2.
+- **Changed: a coach is a little horse** in place of the horseshoe, on the map, the minimap and the list.
+- **Changed: places wizards and druids port to are a teal ring.** Point at one to see the spells.
+
 ## 2027-01-02 · Jump swims up
 
 - **In water, your jump button now swims you up.** Hold it to keep rising, or tap it to rise a little. It works in every camera view, with Space, V, or whatever key or controller button you put on Jump. The old ways to swim up still work.

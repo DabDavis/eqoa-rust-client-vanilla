@@ -7,6 +7,10 @@
 //! menus are (its frame, the scroll's or the window's as `$EQOA_CONFIG`'s
 //! client.opt says, and where its hud.opt puts it), over a plain ground, for
 //! looking at its frame on a window of any size (`EQOA_SHOT_SIZE`).
+//!
+//! `EQOA_QUEST_MARKS=<kind>,<x>,<z>[,a|,r|,[,<who>,<quest>,<good|evil|neutral>]];...`: quest marks as a server sends them
+//! (`net::session::QuestMark`'s kinds; `a` an ability quest's, `r` one
+//! that may be done again), on either.
 
 use super::{Context, Map};
 use render::wgpu;
@@ -23,6 +27,31 @@ pub struct Shot {
     pub size: (u32, u32),
     pub secs: f32,
     pub budget_ms: Option<u64>,
+}
+
+/// A quest's side by its word.
+fn side(s: &str) -> net::session::QuestSide {
+    use net::session::QuestSide::*;
+    match s {
+        "good" => Good,
+        "evil" => Evil,
+        "neutral" => Neutral,
+        _ => Unknown,
+    }
+}
+
+/// `EQOA_QUEST_MARKS`' marks, of world `world`.
+fn marks_named(s: &str, world: i32) -> Vec<net::session::QuestMark> {
+    s.split(';')
+        .filter_map(|m| {
+            let mut f = m.split(',').map(str::trim);
+            let (kind, x, z) = (f.next()?.parse().ok()?, f.next()?.parse().ok()?, f.next()?.parse().ok()?);
+            let flag = f.next();
+            let (npc, name) = (f.next().unwrap_or("").to_string(), f.next().unwrap_or("A quest").to_string());
+            let quest = net::session::MarkQuest { name, ability: flag == Some("a"), repeat: flag == Some("r"), side: side(f.next().unwrap_or("")), ..Default::default() };
+            Some(net::session::QuestMark { kind, world: world as u8, x, z, npc, quests: vec![quest] })
+        })
+        .collect()
 }
 
 /// The process's peak memory (Linux's `VmHWM`), MB.
@@ -56,7 +85,8 @@ pub fn shot(s: &Shot, out: &str) -> Result<(), Box<dyn std::error::Error>> {
     }
     // the minimap's frame needs the HUD's atlas (SUPPORT's) and its names
     let mini = std::env::var_os("EQOA_MINIMAP").is_some();
-    let vui = if mini {
+    let marks = std::env::var("EQOA_QUEST_MARKS").ok().map(|s| marks_named(&s, world));
+    let vui = if mini || marks.is_some() {
         crate::modules::load_now(crate::modules::Module::Support, std::path::Path::new(&iso));
         let support = crate::modules::get(crate::modules::Module::Support).ok_or("no SUPPORT")?;
         let atlas = vi::ui::read_atlas(&support).ok_or("no atlas in SUPPORT")?;
@@ -65,7 +95,8 @@ pub fn shot(s: &Shot, out: &str) -> Result<(), Box<dyn std::error::Error>> {
     } else {
         None
     };
-    let mv = super::mini::MiniView::default();
+    let mini_marks = marks.as_deref().map(super::quests::mini_marks).unwrap_or_default();
+    let mv = super::mini::MiniView { marks: mini_marks, ..Default::default() };
     let budget = s.budget_ms.map(Duration::from_millis);
     let t = Instant::now();
     let mut frames = 0u32;
@@ -78,9 +109,14 @@ pub fn shot(s: &Shot, out: &str) -> Result<(), Box<dyn std::error::Error>> {
         let (x, z) = v.split_once(',')?;
         Some([x.trim().parse().ok()?, z.trim().parse().ok()?])
     });
+    // `EQOA_MAP_LEVEL=<n>`: the player's level; `EQOA_MAP_WAY=mouse|pad|touch`,
+    // and the quests' kinds offered with `+kinds` after it
+    let level = std::env::var("EQOA_MAP_LEVEL").ok().and_then(|v| v.trim().parse().ok());
+    let way = std::env::var("EQOA_MAP_WAY").unwrap_or_else(|_| "mouse".into());
+    let way = (way.trim_end_matches("+kinds").to_string(), way.ends_with("+kinds"));
     let player = Some(([s.at[0], 0.0, s.at[1]], s.heading));
     loop {
-        let cx = Context { lib: &lib, device: &device, queue: &queue, format: render::TARGET_FORMAT, size: s.size, dt: 1.0 / 60.0, player, world, origin: [1000.0, 1000.0], group: Vec::new(), in_group: false, target: None, sticks: [0.0; 4], keyboard: true, words: words.as_ref(), vui: vui.as_ref(), quest_marks: None, quest_filters: false };
+        let cx = Context { lib: &lib, device: &device, queue: &queue, format: render::TARGET_FORMAT, size: s.size, dt: 1.0 / 60.0, player, world, origin: [1000.0, 1000.0], group: Vec::new(), in_group: false, target: None, sticks: [0.0; 4], keyboard: way.0 == "mouse", words: words.as_ref(), vui: vui.as_ref(), quest_marks: marks.as_deref(), quest_filters: way.1, quest_filters_more: way.1, level, touch: way.0 == "touch" };
         map.budget = budget;
         map.frame(&cx);
         if mini {
@@ -99,7 +135,7 @@ pub fn shot(s: &Shot, out: &str) -> Result<(), Box<dyn std::error::Error>> {
     }
     // a few more frames: the view's tiles asked of the cache and shown
     for _ in 0..30 {
-        let cx = Context { lib: &lib, device: &device, queue: &queue, format: render::TARGET_FORMAT, size: s.size, dt: 1.0 / 60.0, player, world, origin: [1000.0, 1000.0], group: Vec::new(), in_group: false, target: None, sticks: [0.0; 4], keyboard: true, words: words.as_ref(), vui: vui.as_ref(), quest_marks: None, quest_filters: false };
+        let cx = Context { lib: &lib, device: &device, queue: &queue, format: render::TARGET_FORMAT, size: s.size, dt: 1.0 / 60.0, player, world, origin: [1000.0, 1000.0], group: Vec::new(), in_group: false, target: None, sticks: [0.0; 4], keyboard: way.0 == "mouse", words: words.as_ref(), vui: vui.as_ref(), quest_marks: marks.as_deref(), quest_filters: way.1, quest_filters_more: way.1, level, touch: way.0 == "touch" };
         map.frame(&cx);
         if mini {
             map.mini_frame(&cx, &mv);

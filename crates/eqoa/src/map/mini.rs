@@ -241,22 +241,33 @@ pub fn map_marks(world: i32) -> Vec<Mark> {
     super::markers::of_world(world)
         .map(|m| {
             let kind = match m {
-                super::markers::Marker::Camp(_) => MarkKind::Camp,
+                super::markers::Marker::Camp(i) => MarkKind::Camp(i),
                 super::markers::Marker::Coach(_) => MarkKind::Coach,
                 super::markers::Marker::Port(i) => MarkKind::Port(i),
             };
-            Mark { kind, world: m.world(), at: m.at(), tip: m.card(), ability: false, later: false }
+            Mark { kind, world: m.world(), at: m.at(), tip: m.card(), later: false, repeat: false }
         })
         .collect()
+}
+
+/// Whether the map's switches (`panel`) show a mark: the camps, the coaches
+/// and ports and the quests to take; whatever else it is, always.
+fn switched(kind: MarkKind, show: super::markers::Show) -> bool {
+    match kind {
+        MarkKind::Camp(i) => show.has(super::markers::Marker::Camp(i)),
+        MarkKind::Coach | MarkKind::Port(_) => show.travel,
+        MarkKind::QuestOffer => super::panel::Kind::New.on(),
+        _ => true,
+    }
 }
 
 /// What a mark on the minimap is, which is how it is drawn: the hook other
 /// parts of the client fill (`MiniView::marks`) without touching the drawing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MarkKind {
-    /// a popular XP camp: "XP" in gold on red, as the map marks it
-    Camp,
-    /// a coach: the stable's horseshoe, as the map marks it
+    /// a camp (its index): its levels on cream, as the map marks it
+    Camp(usize),
+    /// a coach: the little horse the map marks it with
     Coach,
     /// where wizards' and druids' ports land (`ports`, its index): the
     /// map's badge
@@ -268,18 +279,26 @@ pub enum MarkKind {
     /// a quest's step to do there: "?" in gold, over a "!", and kept on the
     /// rim while it is farther than the minimap shows
     QuestStep,
+    /// where a quest's creatures are to be hunted: two crossed swords,
+    /// otherwise as a step to do
+    QuestHunt,
+    /// a step that cannot be done yet (a hand-in not all held): a grey "?",
+    /// otherwise as a step to do
+    QuestWait,
+    /// a seller of what a step asks: a coin bag, otherwise as a step to do
+    QuestSeller,
 }
 
 impl MarkKind {
     /// Whether it is a quest's: drawn over the other marks.
     pub fn quest(self) -> bool {
-        matches!(self, MarkKind::QuestOffer | MarkKind::QuestStep)
+        matches!(self, MarkKind::QuestOffer | MarkKind::QuestStep | MarkKind::QuestHunt | MarkKind::QuestWait | MarkKind::QuestSeller)
     }
 
     /// Whether it is kept on the rim while it lies farther than the minimap
     /// shows, pointing the way: a step of the player's own quests.
     pub fn on_rim(self) -> bool {
-        self == MarkKind::QuestStep
+        matches!(self, MarkKind::QuestStep | MarkKind::QuestHunt | MarkKind::QuestWait | MarkKind::QuestSeller)
     }
 }
 
@@ -293,12 +312,11 @@ pub struct Mark {
     pub world: i32,
     pub at: [f32; 2],
     pub tip: Vec<(String, [f32; 4])>,
-    /// a quest's mark of an ability quest (petition 2285): its glyph drawn
-    /// green (`quests::ABILITY`) in place of the gold
-    pub ability: bool,
     /// a quest's mark whose quests are all for later (a filter's): faded
     /// (`quests::LATER`)
     pub later: bool,
+    /// quests to take that may all be done again: a blue "!" (`quests::REPEAT`)
+    pub repeat: bool,
 }
 
 impl Mark {
@@ -306,7 +324,7 @@ impl Mark {
     /// in a title's colour (`TIP_TITLE`), the rest in `TIP_TEXT`.
     pub fn text(kind: MarkKind, world: i32, at: [f32; 2], text: &str) -> Mark {
         let tip = text.lines().enumerate().map(|(i, l)| (l.to_string(), if i == 0 { TIP_TITLE } else { TIP_TEXT })).collect();
-        Mark { kind, world, at, tip, ability: false, later: false }
+        Mark { kind, world, at, tip, later: false, repeat: false }
     }
 }
 
@@ -377,10 +395,10 @@ fn tip_rect(b: crate::hudlayout::Beyond, frame: [f32; 2], mark_y: f32, [w, h]: [
 const QUEST: [f32; 4] = [1.0, 0.82, 0.12, 1.0];
 /// A card's backing under the game's panel, as the map's (`markers`).
 const CARD_BACK: [f32; 4] = [0.05, 0.06, 0.08, 0.9];
-/// A coach's horseshoe from its middle to an edge, a camp's badge's letters'
+/// A coach's horse from its middle to an edge, a camp's badge's letters'
 /// size (of the map font's), and how far from its place a mark is found or
 /// still drawn, in the frame's lines.
-const HORSESHOE: f32 = 4.5;
+const HORSE: f32 = 4.5;
 const BADGE_TEXT: f32 = 0.6;
 const MARK_REACH: f32 = 6.0;
 
@@ -756,26 +774,26 @@ impl Map {
         // farther, a glyph's half height in from it
         let half = font.map_or(8.0, |fo| ui.fonts[fo].height as f32 / 2.0) * px_line;
         let edge = [inside[0] + half * 0.6, inside[1] + half, inside[2] - half * 0.6, inside[3] - half];
+        let show = super::panel::show(cx.level, self.camp_level);
         let own = own_marks(&self.mini.map_marks, cx.world, crate::settings::map_markers());
-        let all: Vec<&Mark> = if hide { Vec::new() } else { own.iter().chain(&mv.marks).filter(|m| shows(m.at)).collect() };
+        let all: Vec<&Mark> = if hide { Vec::new() } else { own.iter().chain(&mv.marks).filter(|m| shows(m.at) && switched(m.kind, show)).collect() };
         let placed = place_marks(&all, cx.world, &to_px, inside, MARK_REACH * px_line, mid, edge);
         let on = |q: [f32; 2], m: f32| q[0] >= inside[0] - m && q[0] <= inside[2] + m && q[1] >= inside[1] - m && q[1] <= inside[3] + m;
-        // the coaches (the stable's horseshoe, the map's: off the disc), then
+        // the coaches (the map's little horse), then
         // the camps' XP badges over them, as the map draws them, smaller;
         // the creatures and players over those (a camp's own among them)
         let from = ui.quads.len();
         for &(q, m) in &placed {
             if m.kind == MarkKind::Coach {
-                super::markers::draw_horseshoe(ui, white, self.icon.tex, f(q), HORSESHOE, 1.0);
+                super::markers::draw_horse(ui, white, self.horse, f(q), HORSE, 1.0);
             }
         }
         for &(q, m) in &placed {
-            if m.kind == MarkKind::Camp {
-                badge(ui, white, font, f(q), "XP", super::markers::BADGE, super::markers::BADGE_TEXT);
+            if let MarkKind::Camp(i) = m.kind {
+                badge(ui, white, font, f(q), &super::markers::levels_of(&[i]), super::markers::BADGE, super::markers::BADGE_TEXT);
             }
-            if let MarkKind::Port(i) = m.kind {
-                let port = &super::ports::PORTS[i];
-                badge(ui, white, font, f(q), port.letters(), port.fill(), super::ports::LETTERS);
+            if matches!(m.kind, MarkKind::Port(_)) {
+                super::markers::draw_port(ui, white, f(q), HORSE * 0.85);
             }
         }
         for q in &mut ui.quads[from..] {
@@ -857,13 +875,19 @@ impl Map {
             r.ui.anchor = Anchor::Middle;
             r.ui.vertical = Vertical::Middle;
             let from = r.ui.quads.len();
-            for &(q, m) in placed.iter().filter(|(_, m)| m.kind.quest()) {
+            // the pictures first, so that no letter is under one
+            for &(q, m) in placed.iter().filter(|(_, m)| matches!(m.kind, MarkKind::QuestHunt | MarkKind::QuestSeller)) {
+                super::quests::draw_picture(r.ui, white, if m.kind == MarkKind::QuestHunt { 3 } else { 6 }, f(q), 6.0);
+            }
+            for &(q, m) in placed.iter().filter(|(_, m)| matches!(m.kind, MarkKind::QuestOffer | MarkKind::QuestStep | MarkKind::QuestWait)) {
                 let s = if m.kind == MarkKind::QuestOffer { "!" } else { "?" };
                 let p = f(q);
                 let color = if m.later {
                     super::quests::LATER
-                } else if m.ability {
-                    super::quests::ABILITY
+                } else if m.kind == MarkKind::QuestWait {
+                    super::quests::WAIT
+                } else if m.repeat {
+                    super::quests::REPEAT
                 } else {
                     QUEST
                 };
@@ -897,11 +921,11 @@ impl Map {
         // under the pointer
         let named: Option<([f32; 2], Mark)> = self.mini.cursor.filter(|_| !hide).and_then(|c| npc_under(&mv.names, &to_px, pixels.inverse(c), dot * 2.0 + dot_o + px_line)).map(|(q, n, r)| {
             let text = if r.is_empty() { n.clone() } else { format!("{n}\n{r}") };
-            (q, Mark::text(MarkKind::Camp, cx.world, [0.0; 2], &text))
+            (q, Mark::text(MarkKind::Camp(0), cx.world, [0.0; 2], &text))
         });
         let hovered = self.mini.cursor.and_then(|c| mark_under(&placed, pixels.inverse(c), reach)).or_else(|| named.as_ref().map(|(q, m)| (*q, m)));
         // Keep the edit target stable as the cursor crosses the minimap.
-        let sample = Mark::text(MarkKind::Camp, cx.world, [0.0; 2], TIP_SAMPLE);
+        let sample = Mark::text(MarkKind::Camp(0), cx.world, [0.0; 2], TIP_SAMPLE);
         let middle = pixels.inverse([0.0, (outer[1] + outer[3]) / 2.0]);
         let hovered = if mv.sizing_tip { Some((middle, &sample)) } else { hovered };
         if let (Some(vui), Some((q, m))) = (cx.vui, hovered) {
@@ -1164,14 +1188,14 @@ mod tests {
     /// on the pictures and a step on them, which stay where they lie.
     #[test]
     fn the_quests_steps_point_the_way_from_the_rim() {
-        let mark = |kind, world, at: [f32; 2]| Mark { kind, world, at, tip: Vec::new(), ability: false, later: false };
+        let mark = |kind, world, at: [f32; 2]| Mark { kind, world, at, tip: Vec::new(), later: false, repeat: false };
         let marks = [
             mark(MarkKind::QuestStep, 0, [1000.0, 0.0]),
             mark(MarkKind::QuestOffer, 0, [-1000.0, 0.0]),
-            mark(MarkKind::Camp, 0, [10.0, 20.0]),
-            mark(MarkKind::Camp, 0, [1000.0, 0.0]),
+            mark(MarkKind::Camp(0), 0, [10.0, 20.0]),
+            mark(MarkKind::Camp(0), 0, [1000.0, 0.0]),
             mark(MarkKind::Coach, 1, [0.0, 0.0]),
-            mark(MarkKind::QuestStep, 0, [-20.0, -30.0]),
+            mark(MarkKind::QuestHunt, 0, [-20.0, -30.0]),
             mark(MarkKind::QuestOffer, 0, [5.0, 6.0]),
         ];
         // 100 pixels round (0, 0), a world unit a pixel
@@ -1180,7 +1204,7 @@ mod tests {
         let marks: Vec<&Mark> = marks.iter().collect();
         let placed = place_marks(&marks, 0, &to_px, inside, 3.0, mid, [5.0, 8.0, 95.0, 92.0]);
         let kinds: Vec<MarkKind> = placed.iter().map(|(_, m)| m.kind).collect();
-        assert_eq!(kinds, [MarkKind::Camp, MarkKind::QuestOffer, MarkKind::QuestStep, MarkKind::QuestStep], "the far quest to take left out");
+        assert_eq!(kinds, [MarkKind::Camp(0), MarkKind::QuestOffer, MarkKind::QuestStep, MarkKind::QuestHunt], "the far quest to take left out");
         let near = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).abs() < 1e-3 && (a[1] - b[1]).abs() < 1e-3;
         assert!(near(placed[0].0, [60.0, 70.0]), "the camp where it lies: {:?}", placed[0].0);
         assert!(near(placed[1].0, [55.0, 56.0]), "the near quest to take where it lies: {:?}", placed[1].0);
@@ -1195,7 +1219,7 @@ mod tests {
     #[test]
     fn the_maps_camps_and_coaches_are_its_marks() {
         let marks = map_marks(0);
-        let camps = marks.iter().filter(|m| m.kind == MarkKind::Camp).count();
+        let camps = marks.iter().filter(|m| matches!(m.kind, MarkKind::Camp(_))).count();
         let coaches = marks.iter().filter(|m| m.kind == MarkKind::Coach).count();
         assert_eq!(camps, super::super::markers::of_world(0).filter(|m| matches!(m, super::super::markers::Marker::Camp(_))).count());
         assert!(camps > 0 && coaches > 0, "Tunaria has both: {camps} camps, {coaches} coaches");
@@ -1244,12 +1268,12 @@ mod tests {
     /// away from both.
     #[test]
     fn the_tooltip_is_the_topmost_marks_under_the_pointer() {
-        let camp = Mark::text(MarkKind::Camp, 0, [0.0; 2], "Orc camp\nLevels 10-14");
+        let camp = Mark::text(MarkKind::Camp(0), 0, [0.0; 2], "Orc camp\nLevels 10-14");
         let quest = Mark::text(MarkKind::QuestOffer, 0, [0.0; 2], "A quest");
         assert_eq!(camp.tip, [("Orc camp".to_string(), TIP_TITLE), ("Levels 10-14".to_string(), TIP_TEXT)], "the title's colour, then the text's");
         let placed = [([50.0, 50.0], &camp), ([52.0, 50.0], &quest)];
         assert_eq!(mark_under(&placed, [51.0, 51.0], 4.0).map(|(_, m)| m.kind), Some(MarkKind::QuestOffer));
-        assert_eq!(mark_under(&placed[..1], [51.0, 51.0], 4.0).map(|(_, m)| m.kind), Some(MarkKind::Camp));
+        assert_eq!(mark_under(&placed[..1], [51.0, 51.0], 4.0).map(|(_, m)| m.kind), Some(MarkKind::Camp(0)));
         assert_eq!(mark_under(&placed, [60.0, 50.0], 4.0), None, "the control: away from both");
     }
 

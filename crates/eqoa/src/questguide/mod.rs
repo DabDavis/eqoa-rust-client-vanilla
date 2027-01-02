@@ -712,7 +712,7 @@ pub fn estimate(input: &Input, matches: &[Option<Match>], kept: &Kept, cities: &
         // the step's words: the game's own line for the step it names, the
         // guide's for one after it
         let said = if m.step == m.named { line.clone() } else { s.journal.to_string() };
-        let mq = |detail: String| MarkQuest { name: clip(q.name, MAX_TEXT), levels: q.levels, line: clip(&said, MAX_TEXT), detail: clip(&detail, MAX_TEXT), ability: q.ability, later: false };
+        let mq = |detail: String| MarkQuest { name: clip(q.name, MAX_TEXT), levels: q.levels, line: clip(&said, MAX_TEXT), detail: clip(&detail, MAX_TEXT), ability: q.ability, later: false, repeat: false, side: Default::default() };
         let mut goals = Vec::new();
         let u16_of = |v: i64| v.clamp(0, u16::MAX as i64) as u16;
         match s.kind {
@@ -726,7 +726,9 @@ pub fn estimate(input: &Input, matches: &[Option<Match>], kept: &Kept, cities: &
                 let verb = if s.kind == Kind::Show { "Show to" } else { "Give to" };
                 goals.push(QuestGoal { text: format!("{verb} {target}"), have: 0, need: 0 });
                 let needs: Vec<String> = s.items.iter().map(|&(n, c)| count_of(c, &lang::server(&shown(input.items, n)))).chain((s.tunar > 0).then(|| format!("{} tunar", s.tunar))).collect();
-                add(2, target, places(s.target), mq(needs.join(", ")));
+                // a "?" once all it asks is held, a grey one before
+                let ready = s.items.iter().all(|&(n, c)| have(n) >= c as u32) && input.tunar as i64 >= s.tunar as i64;
+                add(if ready { 2 } else { 4 }, target, places(s.target), mq(needs.join(", ")));
             }
             Kind::Loot => {
                 if let Some(&(n, c)) = s.items.first() {
@@ -768,7 +770,7 @@ pub fn estimate(input: &Input, matches: &[Option<Match>], kept: &Kept, cities: &
             && (home.is_none_or(|h| h == q.city) || !q.requires.is_empty());
         if open {
             let giver = &NPCS[q.giver as usize];
-            add(1, giver.name, giver.places, MarkQuest { name: clip(q.name, MAX_TEXT), levels: q.levels, line: q.offer.to_string(), detail: q.rewards.to_string(), ability: q.ability, later: false });
+            add(1, giver.name, giver.places, MarkQuest { name: clip(q.name, MAX_TEXT), levels: q.levels, line: q.offer.to_string(), detail: q.rewards.to_string(), ability: q.ability, later: false, repeat: false, side: Default::default() });
         }
     }
     // the steps' first, then the player's world, nearest first
