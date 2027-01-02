@@ -221,7 +221,7 @@ pub(crate) const LIT_WGSL: &str = concat!(include_str!("shader.wgsl"), "\n", inc
 
 impl Lit {
     pub(crate) fn new(device: &wgpu::Device, layouts: [&wgpu::BindGroupLayout; 3], format: wgpu::TextureFormat) -> Lit {
-        let module = crate::kept::shader_module(device, wgpu::ShaderModuleDescriptor { label: Some("lit"), source: wgpu::ShaderSource::Wgsl(LIT_WGSL.into()) });
+        let module = crate::kept::shader_module(device, wgpu::ShaderModuleDescriptor { label: Some("lit"), source: wgpu::ShaderSource::Wgsl(crate::depthfirst::placed(LIT_WGSL).into()) });
         let lights_layout = crate::kept::bind_group_layout(device, &wgpu::BindGroupLayoutDescriptor {
             label: Some("lights"),
             entries: &[crate::uniform_entry(0, wgpu::ShaderStages::FRAGMENT)],

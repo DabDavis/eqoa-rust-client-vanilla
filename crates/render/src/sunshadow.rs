@@ -713,7 +713,7 @@ impl Sun {
         drop(bound);
         drop(tlas);
         let text = if rt.is_some() { rt::receivers_wgsl()? } else { receivers_wgsl()? };
-        let module = crate::kept::shader_module(device, wgpu::ShaderModuleDescriptor { label: Some("sun shadows"), source: wgpu::ShaderSource::Wgsl(text.into()) });
+        let module = crate::kept::shader_module(device, wgpu::ShaderModuleDescriptor { label: Some("sun shadows"), source: wgpu::ShaderSource::Wgsl(crate::depthfirst::placed(&text).into()) });
         let layout = crate::kept::pipeline_layout(device, &wgpu::PipelineLayoutDescriptor {
             label: Some("sun shadowed model"),
             bind_group_layouts: &[Some(frame_layout.as_ref().unwrap_or(layouts[0])), Some(layouts[1]), Some(layouts[2]), Some(&recv_layout)],

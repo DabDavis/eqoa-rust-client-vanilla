@@ -21,6 +21,7 @@ pub mod ao;
 pub mod billboard;
 mod bundles;
 pub mod curve;
+mod depthfirst;
 pub mod dropped;
 pub mod fans;
 pub mod finish;
@@ -1297,6 +1298,8 @@ struct Run {
     bounds: Option<(Vec3, Vec3)>,
     /// the first pass's commands and the deferred pass's, if it draws any
     bundles: [Option<wgpu::RenderBundle>; 2],
+    /// its solid layers' depth alone (`depthfirst`), where that is drawn first
+    first: Option<wgpu::RenderBundle>,
     /// models with anything in either pass, and each pass's draw calls
     drawn: (u32, [u32; 2]),
     /// The same through Dynamic Lighting's pipelines (`lit`), recorded while
@@ -1665,6 +1668,11 @@ pub struct Renderer {
     pipelines: Vec<wgpu::RenderPipeline>,
     /// The same with Z test and write off, for the sky.
     sky_pipelines: Vec<wgpu::RenderPipeline>,
+    /// The zones' solid layers' depth before the frame's colours, where it
+    /// pays (`depthfirst`).
+    depth_first: Option<depthfirst::DepthFirst>,
+    /// Whether it is wanted (`set_depth_first`).
+    first_wanted: bool,
     frame_buf: wgpu::Buffer,
     frame_bg: wgpu::BindGroup,
     sky_frame_buf: wgpu::Buffer,
@@ -2085,6 +2093,19 @@ pub(crate) fn model_pipeline(
     sky: bool,
     format: wgpu::TextureFormat,
 ) -> wgpu::RenderPipeline {
+    model_pipeline_tested(device, layout, module, entries, mode, sky.then_some(wgpu::CompareFunction::Always), format)
+}
+
+/// `model_pipeline`, the sky's with the depth test `sky` (`depthfirst`).
+pub(crate) fn model_pipeline_tested(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    module: &wgpu::ShaderModule,
+    entries: (&str, &str),
+    mode: usize,
+    sky: Option<wgpu::CompareFunction>,
+    format: wgpu::TextureFormat,
+) -> wgpu::RenderPipeline {
     let blend = blend_state(mode);
     kept::render_pipeline(device, &wgpu::RenderPipelineDescriptor {
         label: Some("layer"),
@@ -2124,8 +2145,8 @@ pub(crate) fn model_pipeline(
         // only, no depth write.
         depth_stencil: Some(wgpu::DepthStencilState {
             format: DEPTH_FORMAT,
-            depth_write_enabled: Some(blend.is_none() && !sky),
-            depth_compare: Some(if sky { wgpu::CompareFunction::Always } else { wgpu::CompareFunction::LessEqual }),
+            depth_write_enabled: Some(blend.is_none() && sky.is_none()),
+            depth_compare: Some(sky.unwrap_or(wgpu::CompareFunction::LessEqual)),
             stencil: Default::default(),
             bias: Default::default(),
         }),
@@ -2144,6 +2165,27 @@ pub(crate) fn model_pipeline(
             // fringe where red exceeded alpha.
             targets: &[Some(wgpu::ColorTargetState { format, blend, write_mask: wgpu::ColorWrites::COLOR })],
         }),
+        multiview_mask: None,
+        cache: crate::pipecache::of(device).as_ref(),
+    })
+}
+
+/// `model_pipeline`'s opaque lit one as depth alone (`depthfirst`).
+pub(crate) fn model_pipeline_depth(device: &wgpu::Device, layout: &wgpu::PipelineLayout, module: &wgpu::ShaderModule) -> wgpu::RenderPipeline {
+    kept::render_pipeline(device, &wgpu::RenderPipelineDescriptor {
+        label: Some("depth first"),
+        layout: Some(layout),
+        vertex: wgpu::VertexState { module, entry_point: Some("vs_lit"), compilation_options: Default::default(), buffers: &sunshadow::vertex_buffers() },
+        primitive: wgpu::PrimitiveState { front_face: FRONT_FACE, cull_mode: Some(wgpu::Face::Back), ..Default::default() },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: DEPTH_FORMAT,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::LessEqual),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: Default::default(),
+        fragment: None,
         multiview_mask: None,
         cache: crate::pipecache::of(device).as_ref(),
     })
@@ -2273,9 +2315,11 @@ impl Renderer {
         // context the browser had given back, and the client stopped there
         let (mut refused, mut refusals) = (Vec::new(), Vec::new());
         let skyglow = guarded(device, &Default::default(), &mut refused, &mut refusals, SKY, || Some(skyglow::SkyGlow::new(device, format, &material_layout)));
-        Renderer {
+        let mut r = Renderer {
             pipelines,
             sky_pipelines,
+            depth_first: None,
+            first_wanted: false,
             frame_buf,
             frame_bg,
             sky_frame_buf,
@@ -2379,7 +2423,37 @@ impl Renderer {
             camera_focus: Default::default(),
             storm: Default::default(),
             ahead: Default::default(),
+        };
+        r.set_depth_first(device, depthfirst::built_in(&device_info(device)));
+        r
+    }
+
+    /// Whether the zones' solid layers' depth is drawn before the frame's
+    /// colours (`depthfirst`) while Dynamic Lighting is on: where it pays,
+    /// unless set. To be set before the lit programs are made; the groups
+    /// uploaded before Dynamic Lighting is on are recorded for it in `relight`.
+    pub fn set_depth_first(&mut self, device: &wgpu::Device, on: bool) {
+        self.first_wanted = on;
+        self.depth_first = None;
+        if on {
+            depthfirst::mark_from_now_on();
         }
+        self.make_depth_first(device);
+    }
+
+    /// Its programs, made once the lit ones are drawn through: no other frame
+    /// has a use for them.
+    fn make_depth_first(&mut self, device: &wgpu::Device) {
+        if self.first_wanted && self.lit_on && self.depth_first.is_none() {
+            #[cfg_attr(target_arch = "wasm32", allow(clippy::let_unit_value))]
+            let _lent = self.ahead.lend();
+            self.depth_first = Some(depthfirst::DepthFirst::new(device, [&self.frame_layout, &self.material_layout, &self.palette_layout], self.skyglow.is_some(), self.format));
+        }
+    }
+
+    /// The runs whose depth the last frame drew before its colours.
+    pub fn depth_first_drawn(&self) -> u32 {
+        self.depth_first.as_ref().map_or(0, |d| d.drawn.get())
     }
 
     fn texture(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, id: i32, src: &Textures) -> Option<wgpu::TextureView> {
@@ -3680,6 +3754,20 @@ impl Renderer {
         let storm = rect.is_none() && self.tempest.take(depth);
         let staged = if storm { self.tempest.stage(rel) } else { None };
         let solid = staged.unwrap_or(target);
+        let planes = frustum(view.view_proj);
+        let shown = |r: &&Run| r.bounds.is_some_and(|b| in_view(&planes, b));
+        let lit = self.lit.as_ref().filter(|_| self.lit_on && view.lights.is_some());
+        let shade = match (lit, sun, points) {
+            (None, _, _) => Shade::Ps2,
+            (Some(_), _, Some(p)) => match (self.sun_drawn(), p.with_sun.as_ref()) {
+                (Some(_), Some(w)) => Shade::Points(w, true),
+                _ => Shade::Points(&p.receivers, false),
+            },
+            (Some(_), Some(s), None) => Shade::Sun(s),
+            (Some(l), None, None) => Shade::Lit(l),
+        };
+        // the zones' solid layers' depth, where that is drawn first
+        let first = self.depth_first.as_ref().filter(|d| rect.is_none() && d.draw(self, encoder, depth, shade, sun.is_some(), items, &planes));
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("models"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -3696,7 +3784,7 @@ impl Renderer {
             })],
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                 view: depth,
-                depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
+                depth_ops: Some(wgpu::Operations { load: if first.is_some() { wgpu::LoadOp::Load } else { wgpu::LoadOp::Clear(1.0) }, store: wgpu::StoreOp::Store }),
                 stencil_ops: None,
             }),
             timestamp_writes: None,
@@ -3709,6 +3797,14 @@ impl Renderer {
         }
         // The sky: its own view, no depth, every layer in order.
         if view.sky_view_proj.is_some() {
+            // only where no solid depth was drawn first: at the far end of the
+            // depth's range, its own place in it unread
+            let size = target.texture().size();
+            if first.is_some() {
+                pass.set_viewport(0.0, 0.0, size.width as f32, size.height as f32, 1.0, 1.0);
+            }
+            let pipelines = first.map_or(&self.sky_pipelines, |d| &d.sky);
+            let glow_pipelines = first.and_then(|d| d.glow.as_ref());
             pass.set_bind_group(0, &self.sky_frame_bg, &[]);
             let sky = items.iter().filter_map(|i| match i {
                 Draw::Model(m) => Some(*m),
@@ -3726,43 +3822,31 @@ impl Renderer {
                 for (indices, count, passes, _) in &m.batches {
                     pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
                     for p in passes.iter().take(m.passes_used) {
-                        pass.set_pipeline(&self.sky_pipelines[p.blend]);
+                        pass.set_pipeline(&pipelines[p.blend]);
                         p.stamp_replacement(self.pack.frame());
                         pass.set_bind_group(1, &p.bind_group(), &[]);
                         pass.draw_indexed(0..*count, 0, 0..m.instance_count);
                     }
                 }
                 if !shaded && let Some(glow) = &self.skyglow {
-                    glow.draw(&mut pass);
+                    glow.draw(&mut pass, glow_pipelines);
                     // the sky's frame back for the sun, corona and moon
                     pass.set_bind_group(0, &self.sky_frame_bg, &[]);
                     shaded = true;
                 }
             }
             if !shaded && let Some(glow) = &self.skyglow {
-                glow.draw(&mut pass);
+                glow.draw(&mut pass, glow_pipelines);
+            }
+            if first.is_some() {
+                pass.set_viewport(0.0, 0.0, size.width as f32, size.height as f32, 0.0, 1.0);
             }
         }
         // Dynamic Lighting: this view's lights, its models through the lit
         // pipelines and its groups' runs through their lit bundles (`lit`)
-        let lit = match (view.lights.as_ref(), self.lit.as_ref()) {
-            (Some(l), Some(lit)) if self.lit_on => {
-                pieces::write(queue, &lit.buf, 0, bytemuck::bytes_of(&lit::LightsUniform::new(view.point, l, view.eye, view.view_proj)));
-                Some(lit)
-            }
-            _ => None,
-        };
-        let shade = match (lit, sun, points) {
-            (None, _, _) => Shade::Ps2,
-            (Some(_), _, Some(p)) => match (self.sun_drawn(), p.with_sun.as_ref()) {
-                (Some(_), Some(w)) => Shade::Points(w, true),
-                _ => Shade::Points(&p.receivers, false),
-            },
-            (Some(_), Some(s), None) => Shade::Sun(s),
-            (Some(l), None, None) => Shade::Lit(l),
-        };
-        let planes = frustum(view.view_proj);
-        let shown = |r: &&Run| r.bounds.is_some_and(|b| in_view(&planes, b));
+        if let (Some(l), Some(lit)) = (view.lights.as_ref(), lit) {
+            pieces::write(queue, &lit.buf, 0, bytemuck::bytes_of(&lit::LightsUniform::new(view.point, l, view.eye, view.view_proj)));
+        }
         // a model too, wholly outside the view (`seen`)
         let seen = |m: &GpuModel| Self::draws_anything(m) && Self::seen(&planes, m);
         // Improved Water: its uniform, and its opaque copy made only in a
@@ -4041,9 +4125,6 @@ impl Renderer {
                         draws += self.encode_model(&mut pass, m, deferred, &mut current, r.start..r.end.min(m.instance_count), shade);
                     }
                     Draw::Group(g) => {
-                        // its sun bundles only where recorded for the sun's
-                        // pipelines as they are (map or traced, `sun_gen`)
-                        let current = g.sun_gen == self.sun_gen;
                         for r in g.runs.iter().filter(shown) {
                             if draws - from >= pieces::LONG && rect.is_none() && pieces::splits() {
                                 drop(pass);
@@ -4051,18 +4132,7 @@ impl Renderer {
                                 pass = Self::models_on(encoder, "models, on", if deferred { target } else { solid }, depth);
                                 (from, bound) = (draws, false);
                             }
-                            let earlier = match (lit, sun, &r.sun, &r.lit) {
-                                (Some(_), Some(_), Some(b), _) if current => b,
-                                (Some(_), _, _, Some(b)) => b,
-                                _ => &r.bundles,
-                            };
-                            // Light Shadows' where they are recorded (`relight`)
-                            let bundles = match shade {
-                                Shade::Points(_, true) => r.both.as_ref().filter(|_| current).unwrap_or(earlier),
-                                Shade::Points(_, false) => r.points.as_ref().unwrap_or(earlier),
-                                _ => earlier,
-                            };
-                            if let Some(b) = &bundles[deferred as usize] {
+                            if let Some(b) = &self.lit_bundles(g, r, shade, sun.is_some()).unwrap_or(&r.bundles)[deferred as usize] {
                                 if self.keeps {
                                     next.push(b.clone());
                                 } else {
@@ -4080,6 +4150,23 @@ impl Renderer {
             }
         }
         self.drawn.set((drawn_models, draws));
+    }
+
+    /// The bundles a run of `g` is drawn by through `shade`'s lit programs, or
+    /// those it was last recorded for (`relight`); `None` where it is
+    /// recorded for none, or the shade is the PS2's.
+    fn lit_bundles<'r>(&self, g: &GpuGroup, r: &'r Run, shade: Shade, sun: bool) -> Option<&'r [Option<wgpu::RenderBundle>; 2]> {
+        // its sun bundles only where recorded for the sun's pipelines as they
+        // are (map or traced, `sun_gen`)
+        let current = g.sun_gen == self.sun_gen;
+        let earlier = r.sun.as_ref().filter(|_| sun && current).or(r.lit.as_ref());
+        match shade {
+            Shade::Ps2 => None,
+            // Light Shadows' where they are recorded
+            Shade::Points(_, true) => r.both.as_ref().filter(|_| current).or(earlier),
+            Shade::Points(_, false) => r.points.as_ref().or(earlier),
+            _ => earlier,
+        }
     }
 
     /// A pass that goes on drawing models over what `target` and `depth` hold.
@@ -4565,7 +4652,8 @@ impl Renderer {
             None => !m.water.is_empty(),
         };
         let wet = members.iter().any(|m| m.instances > 0 && water(m));
-        Run { bounds: part.bounds, part, bundles, drawn: (drawn, n), lit, sun, points, both, wet, water_gen: self.water_gen }
+        let first = self.depth_first.as_ref().filter(|_| self.lit_on).and_then(|d| d.bundle(self, device, group, &part));
+        Run { bounds: part.bounds, part, bundles, first, drawn: (drawn, n), lit, sun, points, both, wet, water_gen: self.water_gen }
     }
 
     /// The bundles of a group's members `span` for the two passes (none for
@@ -4601,6 +4689,7 @@ impl Renderer {
         self.make_sun(device);
         self.make_points(device);
         self.make_water(device);
+        self.make_depth_first(device);
     }
 
     /// Turns Sun Shadows on or off (`sunshadow`): drawn only while Dynamic
@@ -5060,6 +5149,8 @@ impl Renderer {
             if g.runs[k].lit.is_none() {
                 let (bundles, _) = self.record(device, g, &part, Shade::Lit(l));
                 g.runs[k].lit = Some(bundles);
+                // and the depth drawn before them
+                g.runs[k].first = self.depth_first.as_ref().and_then(|d| d.bundle(self, device, g, &part));
             }
             // and Sun Shadows' while they are on
             if let Some(s) = sun.filter(|_| g.runs[k].sun.is_none()) {

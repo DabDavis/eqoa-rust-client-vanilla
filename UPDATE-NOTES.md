@@ -5,6 +5,11 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2027-01-02 · Built-in graphics: no work for what a wall hides
+
+- **On a PC with built-in graphics and Dynamic Lighting on, the game no longer lights what you can't see behind a wall or a hill.** It helps most indoors: on our test PC's built-in AMD graphics, a house in Freeport ran 8 to 30% faster, Freeport's docks 3 to 9%, open fields about 5%, and a Freeport street about the same.
+- A few pixels can come out a shade different, far too little to see. PCs with a graphics card of their own, phones and the browser draw as before.
+
 ## 2027-01-02 · Small NPC titles
 
 - An NPC's title, such as "Alchemist Spells 1-20" over a spell merchant, is now a small, soft line above the name. It shows only when you are close, and never hides anyone's name.

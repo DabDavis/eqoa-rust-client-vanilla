@@ -16,7 +16,7 @@
 //!   there `Renderer::programs_ready` is true at once and the frame makes
 //!   them, as it did.
 //! - The thread runs the renderer's own makers (`lit::Lit::new`,
-//!   `sunshadow::Sun::new`, `lightshadow::Points::new`, `water`'s), so the
+//!   `sunshadow::Sun::new`, `lightshadow::Points::new`, `depthfirst`'s, `water`'s), so the
 //!   pipelines are the same; `dry` has them make their maps and tables small.
 //!   A test holds that the renderer then has none compiled.
 //! - Traced Light and Traced Reflections are the program's (`rt::gi`,
@@ -197,6 +197,8 @@ mod native {
         layouts: [wgpu::BindGroupLayout; 3],
         frame_buf: wgpu::Buffer,
         format: wgpu::TextureFormat,
+        /// The zones' depth is drawn first (`depthfirst`).
+        first: bool,
     }
 
     /// Whether the device's pipelines are compiled off the frame's thread: not
@@ -238,6 +240,7 @@ mod native {
                 layouts: [&self.frame_layout, &self.material_layout, &self.palette_layout].map(Clone::clone),
                 frame_buf: self.frame_buf.clone(),
                 format: self.format,
+                first: self.first_wanted,
             };
             let (stop, over) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
             AT_WORK.fetch_add(1, Ordering::AcqRel);
@@ -286,6 +289,9 @@ mod native {
                     w.over_lighting(device, k, [layouts[1], layouts[2]], lit.as_ref(), sun.as_ref(), points.as_ref());
                 }
             }
+        }
+        if lit.is_some() && p.first && on() {
+            crate::depthfirst::DepthFirst::new(device, layouts, true, p.format);
         }
         if want.storm && on() {
             tempest::Tempest::new(p.format).make(device, &p.queue, layouts, sun.as_ref());
