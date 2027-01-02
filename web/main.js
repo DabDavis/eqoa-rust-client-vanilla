@@ -7,6 +7,8 @@
 // (window.eqoaNotices). gpuguard.js first: WebGPU's calls on a lost device
 // give what the spec says, not Safari's InvalidStateError.
 import './gpuguard.js';
+// (drawing programs built while the game goes on)
+import './warm.js';
 import init, { boot, view, disc_id, disc_2002, update_notices, hidden_tick, field_up, field_text, chat_copy_text, chat_copied, field_cut, field_paste, field_letters, field_compose, field_caret, lose_device, gpu_threw, event_loop_stuck, event_loop_stuck_in, alloc_refused, alloc_refused_heap } from './eqoa.js';
 import { canRemember, keptHandle, keepHandle, forgetHandle } from './discstore.js';
 

@@ -5,6 +5,24 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2027-01-01 · Improved Water: wakes, ripples and storm waves
+
+- **The water now answers to you.** With Improved Water on, every stroke, kick and step stirs the water where it lands, throws up drops and leaves churned water and a rippling wake,
+  jumping in sends out a ring, and so does a fishing cast. Ripples spread, bounce off the shore and die away.
+- The surface has real shape and light: fine ripples that catch the sun and sky, and a gentle swell on open water.
+- Shallow water is clearer: the bottom bends under the ripples, and sunlight dances over it in the shallows.
+- Rain makes rings on the water.
+- **The sea gets rough in bad weather.** With Improved Water on, rain, snow and blowing sand now raise real waves on open
+  water. Light rain gives a chop. A heavy storm brings high swells with white foam breaking along the crests, and
+  surf runs up the shore. Swimmers ride the waves.
+- The sea builds up over about half a minute as a storm comes in, and takes a little longer to settle after it passes.
+- Rivers, ponds and other sheltered water stay calm, and in clear weather the sea has only its gentle swell.
+- The waves are only for looks: swimming and fishing work as before, and boats do not rock. With Advanced Weather, a storm's
+  mist no longer has a hard edge over the sea. Improved Water is in Options > Extended >
+  Graphics > World.
+- **In a browser,** turning Improved Water on no longer freezes the game. The ordinary water shows for some seconds
+  while the browser gets the new one ready.
+
 ## 2027-01-01 · More frames a second, and the same picture
 
 - **The game does less work for each frame, so busy places run faster.** On our test PC (GeForce RTX 5070 laptop) at High, Highpass went from about 64 to 94 frames a second, the Elephant Graveyard temple from about 61 to 84, and Freeport's docks from about 52 to 64. Heavy rain with Advanced Weather on Ultra went from about 39 to 53. Nothing is turned down and nothing should look different: if something does, please tell us with `/bug`.

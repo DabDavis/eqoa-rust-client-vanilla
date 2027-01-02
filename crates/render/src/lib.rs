@@ -55,6 +55,7 @@ pub mod trimart;
 pub mod trimglow;
 pub mod ui;
 mod water;
+pub use water::{RIPPLE_CELL, RIPPLE_CELLS, Ripples, SEA_CELL, SEA_CELLS, Sea};
 
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};
@@ -1794,6 +1795,10 @@ pub struct Renderer {
     pub material_detail: bool,
     /// Local rain film, from dry to saturated. Only world surfaces use it.
     pub wetness: f32,
+    /// The storm's waves on Improved Water (`water`; `None`: calm).
+    pub sea: Option<Sea>,
+    /// The ripples of what moves in Improved Water (`water`).
+    pub ripples: Ripples,
     format: wgpu::TextureFormat,
     /// Labels (name plates), once a font is set.
     pub text: Option<text::Text>,
@@ -1867,6 +1872,8 @@ pub struct Renderer {
     /// Whether the last whole frame had water in view: only then is the
     /// scene drawn where the copy can read it (`read_frame_through`).
     water_seen: std::cell::Cell<bool>,
+    /// The eye of the last whole frame with water in it, for `water_lift`.
+    water_eye: std::cell::Cell<Vec3>,
     /// Where the camera looks from this frame (`set_camera_focus`).
     camera_focus: std::cell::Cell<Option<Vec3>>,
     /// A storm's fog on the world as last drawn (`View::fog`,
@@ -2317,6 +2324,8 @@ impl Renderer {
             eyes_sun: Default::default(),
             material_detail: false,
             wetness: 0.0,
+            sea: None,
+            ripples: Default::default(),
             format,
             text: None,
             ui: None,
@@ -2347,6 +2356,7 @@ impl Renderer {
             water_on: false,
             water_gen: 0,
             water_seen: Default::default(),
+            water_eye: Default::default(),
             camera_focus: Default::default(),
             storm: Default::default(),
             ahead: Default::default(),
@@ -3408,6 +3418,19 @@ impl Renderer {
         self.scroll_time.or(self.eye_time).unwrap_or_else(|| self.start.elapsed().as_secs_f32())
     }
 
+    /// The same in doubles.
+    fn clock(&self) -> f64 {
+        self.scroll_time.or(self.eye_time).map_or_else(|| self.start.elapsed().as_secs_f64(), f64::from)
+    }
+
+    /// How far the waves carry the body `id` afloat in the water, its feet at
+    /// `at`, up or down now (0 for one that is not, with no waves, or with
+    /// Improved Water off).
+    pub fn water_lift(&self, id: u32, at: glam::Vec3) -> f32 {
+        let Some(&(_, much)) = self.ripples.afloat.iter().find(|a| a.0 == id) else { return 0.0 };
+        self.sea.as_ref().filter(|_| self.water_on).map_or(0.0, |s| s.lift(at, self.water_eye.get(), self.clock()) * much)
+    }
+
     /// `draw` into the rectangle `rect` of the target (x, y, width, height in
     /// its pixels), as `VIRaster::Viewport` puts a window's 3D into part of
     /// the screen: what the target holds is kept (no clear), depth is cleared,
@@ -3722,6 +3745,9 @@ impl Renderer {
         let wet_seen = self.water_on && items.iter().any(|i| matches!(i, Draw::Group(g) if g.runs.iter().filter(shown).any(|r| r.wet)));
         if rect.is_none() {
             self.water_seen.set(wet_seen);
+            if wet_seen {
+                self.water_eye.set(view.eye);
+            }
         }
         // Character Reflections (`set_character_reflections`): the models
         // near the water's plane at the player, drawn mirrored under it after
@@ -3739,6 +3765,9 @@ impl Renderer {
                 .collect(),
             None => Vec::new(),
         };
+        // the seconds in doubles, for Advanced Weather and the storm's waves:
+        // hours in, a float's step is a drop's
+        let clock = self.clock();
         let copy = match self.water.as_ref().filter(|_| wet_seen) {
             Some(w) => {
                 let ready = if rect.is_none() { w.ready_for(target, depth) } else { None };
@@ -3769,10 +3798,15 @@ impl Renderer {
                     inverse_view_proj: rel.inverse().as_mat4().to_cols_array_2d(),
                     sky: view.clear.extend(ready.is_some() as i32 as f32).to_array(),
                     size: [frame.0 as f32, frame.1 as f32, copy.0 as f32, copy.1 as f32],
-                    march: water::MARCH,
+                    march: w.march,
                     mirror,
+                    sea: self.sea.as_ref().filter(|s| s.strength > 0.0).map_or_else(bytemuck::Zeroable::zeroed, |s| s.uniform(clock, w.light)),
+                    touched: [self.ripples.mid[0], self.ripples.mid[1], self.ripples.plane.unwrap_or(0.0) - view.eye.y, (self.ripples.any && self.ripples.plane.is_some()) as i32 as f32],
+                    weather: [self.ripples.rain, self.ripples.sun, self.sea.as_ref().and_then(|s| s.level).map_or(-1e9, |h| h - view.eye.y), 0.0],
+                    fine: water::layers(self.clock(), [view.eye.x, view.eye.z]),
                 };
                 pieces::write(queue, &w.uniform, 0, bytemuck::bytes_of(&u));
+                w.touch(queue, &self.ripples);
                 ready.is_some()
             }
             None => false,
@@ -3796,8 +3830,6 @@ impl Renderer {
         // drawn through Sun Shadows' traced receivers, which read them
         // the frame's time, for Traced Light's eye (its step by the seconds passed)
         let time = self.time();
-        // (Advanced Weather's in doubles: hours in, a float's step is a drop's)
-        let clock = self.scroll_time.or(self.eye_time).map_or_else(|| self.start.elapsed().as_secs_f64(), f64::from);
         let gi = match (shade, lit, rt::gi()) {
             (Shade::Sun(s), Some(l), Some(g)) if rect.is_none() => s.rt.as_ref().and_then(|r| r.gi.as_ref().filter(|x| x.take()).map(|x| (r, x, l, g))),
             _ => None,
@@ -4958,6 +4990,26 @@ impl Renderer {
     /// Whether Improved Water is on (`set_water`).
     pub fn water(&self) -> bool {
         self.water_on
+    }
+
+    /// Improved Water off, and its pipelines let go: another lighting's are not
+    /// made with that lighting then, but when it is next turned on.
+    pub fn forget_water(&mut self) {
+        if self.water.take().is_some() {
+            self.water_on = false;
+            self.water_gen += 1;
+        }
+    }
+
+    /// Improved Water's pipelines made and dropped, for a browser that builds
+    /// them meanwhile (`eqoa::web::rehearsal`): the option is off after it, and
+    /// nothing this raised counts.
+    pub fn rehearse_water(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        let said = self.refusals.len();
+        self.set_water(device, queue, true);
+        self.forget_water();
+        self.refused.retain(|r| *r != WATER);
+        self.refusals.truncate(said);
     }
 
     /// Whether a page's WebGL2 refused Improved Water's pipelines: asked

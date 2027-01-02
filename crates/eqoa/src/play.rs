@@ -6542,7 +6542,9 @@ impl Play {
             let (matrix, palette) = match p.sprite.as_mut() {
                 Some(cs) => {
                     p.first = false;
-                    let m = centre;
+                    // (one in the water rides the storm's waves, as drawn)
+                    let mut m = centre;
+                    m.m[3].y = m.m[3].y + F::new(g.renderer.water_lift(e.id, glam::Vec3::from(e.actor_pos)));
                     // Feet on Slopes (`feet`): the legs fitted to the ground
                     // under each foot, for a body standing near the eye; drawing
                     // only, after the pose and before what reads its nodes
@@ -16414,6 +16416,25 @@ impl Play {
             let Some(cs) = p.sprite.as_ref() else { continue };
             prints.body(e.id, cs, &p.centre, glam::Vec3::from(e.actor_pos), p.treads, lib, &mut walker.scene);
         }
+    }
+
+    /// The bodies that may be in the water round the player, where they are
+    /// this frame (`ripples`): by id, the feet, and the ends of the limbs as
+    /// last posed (the player's own are the walker's); and where a cast has
+    /// landed.
+    pub fn water_bodies(&mut self) -> (Vec<crate::ripples::Stirs>, Option<glam::Vec3>) {
+        let me = self.self_id32();
+        let mut out: Vec<_> = self.self_at.iter().map(|s| (u32::MAX, glam::Vec3::from(s.0), Vec::new())).collect();
+        let near = out.first().map_or(glam::Vec3::INFINITY, |b| b.1);
+        for (slot, e) in self.entities.slots.iter().enumerate() {
+            let Some(e) = e.as_ref().filter(|e| Some(e.id) != me) else { continue };
+            if let Some(p) = self.puppets[slot].as_ref().filter(|p| p.shown) {
+                let at = glam::Vec3::from(e.actor_pos);
+                let limbs = p.sprite.as_ref().filter(|_| at.distance_squared(near) < 30.0 * 30.0).map_or(Vec::new(), |cs| crate::ripples::limbs(cs, &p.centre));
+                out.push((e.id, at, limbs));
+            }
+        }
+        (out, self.fish.landed.take())
     }
 
     pub fn shadow_casters(&self, walker: &mut Walker, lib: &Library) -> Vec<crate::shadows::Caster> {

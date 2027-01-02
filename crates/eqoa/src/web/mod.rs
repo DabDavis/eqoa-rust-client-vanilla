@@ -59,6 +59,39 @@ fn call_page(name: &str, arg: &JsValue) {
     }
 }
 
+/// What to do about drawing programs the browser may take seconds to build
+/// (`warm`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Warm {
+    /// Make them now as a rehearsal (`rehearsal`), and drop them.
+    Rehearse,
+    /// The browser is at them: ask again next frame.
+    Wait,
+    /// Make them: built already, or the browser cannot do it beside the game.
+    Make,
+}
+
+/// What to do about the programs called `key`
+/// (`window.eqoaWarm`, web/warm.js).
+pub fn warm(key: &str) -> Warm {
+    let said = page_function("eqoaWarm").and_then(|f| f.call2(&JsValue::NULL, &"step".into(), &key.into()).ok()).and_then(|v| v.as_string());
+    match said.as_deref() {
+        Some("rehearse") => Warm::Rehearse,
+        Some("wait") => Warm::Wait,
+        _ => Warm::Make,
+    }
+}
+
+/// `make` with the page answering for the browser, which builds the programs
+/// `key` meanwhile. What `make` made is fit for nothing but to be dropped, in
+/// `make` itself.
+pub fn rehearsal(key: &str, make: impl FnOnce()) {
+    let Some(f) = page_function("eqoaWarm") else { return };
+    let _ = f.call2(&JsValue::NULL, &"begin".into(), &key.into());
+    make();
+    let _ = f.call2(&JsValue::NULL, &"end".into(), &key.into());
+}
+
 /// Whether a row or a macro is on the mouse's side buttons (`binds::sides_bound`):
 /// the page then keeps their presses on the canvas from the browser, whose
 /// back and forward they are (`window.eqoaMouseSidesBound`, web/main.js).

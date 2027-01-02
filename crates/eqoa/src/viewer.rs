@@ -1374,6 +1374,7 @@ pub fn shot_with(
         }
         eprintln!("{}", parts.describe());
         renderer.wetness = weather.wetness();
+        renderer.sea = weather.waves.sea();
         eprintln!("{}", weather.describe());
         if let Some(fx) = &fx {
             eprintln!("{}", fx.describe());
@@ -9440,6 +9441,9 @@ impl App {
                         Some(s) => w.pose_sounding(Some(&mut s.sink())),
                         None => w.pose(),
                     };
+                    // in the water, on the storm's waves (`render::Sea`)
+                    let mut m = m;
+                    m[3][1] += g.renderer.water_lift(u32::MAX, Vec3::from(w.cam.walk.phys.position.to_array()));
                     if let Some(body) = g.models.get_mut(body_at) {
                         g.renderer.set_instances(&g.queue, body, &[m]);
                         g.renderer.set_palette(&g.queue, body, &palette);
@@ -9571,6 +9575,10 @@ impl App {
                     {
                         let (set_up, compiled) = (Instant::now(), render::ahead::compiled());
                         crate::freeze::doing("the lighting's drawing programs made");
+                        // (in a page the water's over this lighting are built
+                        // beside the game, below, not in this frame)
+                        #[cfg(target_arch = "wasm32")]
+                        g.renderer.forget_water();
                         g.renderer.set_traced_light(&g.device, traced);
                         g.renderer.set_traced_reflections(&g.device, reflect);
                         g.renderer.set_sun_shadows(&g.device, sun_shadows);
@@ -9634,7 +9642,24 @@ impl App {
                     // Improved Water as the options have it (`render::water`):
                     // its pipelines; the zones in built again with their
                     // water as zones stream in (`stream`)
-                    if ready && g.renderer.water() != water && !(water && g.renderer.water_refused()) {
+                    let due = ready && g.renderer.water() != water && !(water && g.renderer.water_refused());
+                    // (a page has the browser build them beside the game first,
+                    // the water the game's own meanwhile: web/warm.js)
+                    #[cfg(target_arch = "wasm32")]
+                    let due = due && (!water || {
+                        let key = format!("water {dynamic} {sun_shadows} {light_shadows}");
+                        match crate::web::warm(&key) {
+                            crate::web::Warm::Make => true,
+                            crate::web::Warm::Wait => false,
+                            crate::web::Warm::Rehearse => {
+                                let at = Instant::now();
+                                crate::web::rehearsal(&key, || g.renderer.rehearse_water(&g.device, &g.queue));
+                                crate::say(&format!("water: its programs given to the browser to build ({:.0?})", at.elapsed()));
+                                false
+                            }
+                        }
+                    });
+                    if due {
                         let made = Instant::now();
                         crate::freeze::doing("the water's drawing programs made");
                         g.renderer.set_water(&g.device, &g.queue, water);
@@ -9709,6 +9734,22 @@ impl App {
                         wx.frame(&mut w.scene, sound.as_mut(), &w.eye, &e, now, game_hour(play.as_ref(), clock));
                     }
                     g.renderer.wetness = weather.as_ref().map_or(0.0, |wx| wx.wetness());
+                    g.renderer.sea = weather.as_ref().and_then(|wx| wx.waves.sea());
+                    // what moves in the water, and its rings (`ripples`)
+                    if let Some(wx) = weather.as_mut() {
+                        crate::freeze::doing("the water's ripples");
+                        let (bodies, cast) = match play.as_mut() {
+                            _ if !crate::settings::client().improved_water => (Vec::new(), None),
+                            Some(p) => p.water_bodies(),
+                            None => (vec![(u32::MAX, Vec3::from(world_at.to_array()), Vec::new())], None),
+                        };
+                        // (the player's own limbs are the walker's)
+                        let mut bodies = bodies;
+                        if let Some(me) = bodies.iter_mut().find(|b| b.0 == u32::MAX) {
+                            me.2 = crate::ripples::walker_limbs(w);
+                        }
+                        wx.ripples.frame(&mut w.scene, Vec3::from(world_at.to_array()), &bodies, cast, loading, now, &mut g.renderer.ripples);
+                    }
                     mark(perf, 6);
                     let aspect = g.config.width as f32 / g.config.height as f32;
                     let (mut proj, mut v) = w.view(aspect);
@@ -9790,6 +9831,13 @@ impl App {
                     // the weapon trails (VITrailFxRender) after them unlit
                     crate::spells::light_bolts(&mut bolts, &lights.0, fx.as_ref().map_or(Vec3::ZERO, |f| f.raster_normal()));
                     g.renderer.strips = bolts;
+                    // the drops thrown up out of the water (`ripples`), in the
+                    // day's light; they light nothing
+                    if let Some(wx) = weather.as_ref() {
+                        let lift = g.renderer.water_lift(u32::MAX, Vec3::from(w.cam.walk.phys.position.to_array()));
+                        let day = (lights.0.ambient + lights.0.sun * 0.5).min(Vec3::ONE);
+                        g.renderer.strips.extend(wx.ripples.drops(lift, w.eye_position(), day));
+                    }
                     if let Some(p) = play.as_mut() {
                         g.renderer.strips.append(&mut p.trail_strips);
                         if !loading && p.rime.active() {
