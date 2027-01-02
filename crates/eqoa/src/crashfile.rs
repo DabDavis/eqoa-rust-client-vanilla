@@ -21,6 +21,10 @@
 //! makes no offer (the reference server's, eqoa.live's, an older go-eqoa-server) is sent
 //! nothing, and a crash stays kept for one that does. Nothing else leaves:
 //! the log stays the player's (`logfile`).
+//!
+//! Only our own builds send them ([`sends`]: CI's, or a built page's); a
+//! build of one's own keeps its crashes where they are (the server owner,
+//! 2027-01-02), since what stopped may be nothing of ours.
 
 use net::session::Session;
 
@@ -32,6 +36,16 @@ pub const SENT_A_LOGIN: usize = 3;
 /// one line for the bug note, `bugnote::last_crash`, apart).
 #[cfg(target_arch = "wasm32")]
 pub const PAGE_KEY: &str = "eqoa.crashReport";
+
+/// Whether this client's crashes are sent: our own builds' (CI's, or a built
+/// page's). `EQOA_REPORTS`, a test's own report server, sends any build's.
+pub fn sends() -> bool {
+    sends_from(&crate::bugnote::build(), std::env::var_os("EQOA_REPORTS").is_some())
+}
+
+fn sends_from(build: &str, own_server: bool) -> bool {
+    build != "local" || own_server
+}
 
 /// A report's text: the facts, then the panic and its stack.
 pub fn compose(facts: &[(&str, String)], panic: &str, stack: &str) -> String {
@@ -221,7 +235,7 @@ pub fn reports_url() -> String {
 /// with `EQOA_NO_REPORTS` set sends nothing.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn post_to_board() {
-    if std::env::var_os("EQOA_NO_REPORTS").is_some() {
+    if std::env::var_os("EQOA_NO_REPORTS").is_some() || !sends() {
         return;
     }
     let Some(d) = dir() else { return };
@@ -357,6 +371,9 @@ pub fn answered(number: u32) -> bool {
 /// The server offered to take crash reports (`most` bytes of each): each kept
 /// is sent. How many went.
 pub fn send_pending(session: &mut Session, most: usize) -> usize {
+    if !sends() {
+        return 0;
+    }
     let kept = pending();
     for k in &kept {
         session.send_crash_report(k.number, &k.text, most);
@@ -470,5 +487,13 @@ mod tests {
         assert_eq!(files_in(&d).len(), KEPT - 1);
         assert_eq!(pending_in(&d)[0].text, format!("report {}", KEPT));
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_build_of_ones_own_sends_nothing() {
+        assert!(!sends_from("local", false));
+        assert!(sends_from("local", true), "a test's report server");
+        assert!(sends_from("dev-d266565", false));
+        assert!(sends_from("page 54bb79225fde", false));
     }
 }
