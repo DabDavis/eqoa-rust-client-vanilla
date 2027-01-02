@@ -9,7 +9,8 @@
 // made or run. It draws only: the swimming plane, the collision and the
 // art are the game's.
 //
-// Four parts, each as the pilot drew them:
+// Four parts, each as the pilot drew them, and a fifth, the waves a storm
+// raises on open water (`water_waves`, 2026-12-31):
 // - ripples: the art's UVs moved a little and the surface tilted by small
 //   waves anchored in the world, over longer swells; each band fades before
 //   it would turn half a cycle in a pixel, and with distance, so the water
@@ -38,12 +39,35 @@ struct Water {
     size: vec4<f32>,
     // x: the reflections' ray's steps (12), y: its halvings (4): from the
     // uniform, so no compiler unrolls the loops into a larger shader, slower
-    // to make and to run
+    // to make and to run (WebGL2 through Direct3D: half a minute); z: the
+    // small ripples' layers (4), w: the rain's grids (2)
     march: vec4<u32>,
     // Character Reflections (look test): x 1 when on (`water_surface`'s
     // water), y 1 when this frame's mirrored characters were drawn, w the
     // plane's height less the eye's
     mirror: vec4<f32>,
+    // The storm's waves (`water.rs`'s `Sea`). x: the storm's strength, 0 to 1
+    // (0: none, and nothing below is read); y, z: the most the waves rise over
+    // the water's plane and sink under it; w: the steps of the march to them
+    waves: vec4<f32>,
+    // four waves by column: x and z radians a unit (whole turns over 512
+    // units), phase, height; `swell` moves the surface, `chop` tilts it only
+    swell: mat4x4<f32>,
+    chop: mat4x4<f32>,
+    // how open the water is, a byte a cell of 24 units, 32 by 32 of them
+    // round the player, each at its place in the world (wrapped)
+    open: array<vec4<u32>, 64>,
+    // the ripples made by what moves in the water (`Ripples`): xy the middle
+    // of their map in the world, z the height of the water they are on less
+    // the eye's, w 1 when there are any
+    touched: vec4<f32>,
+    // x: the rain on the water, 0 to 1; y: the light the bottom gets through
+    // the ripples (the sun's, 0 under a storm's cloud); z: the sea's height
+    // less the eye's: waves are on the water at that height alone
+    weather: vec4<f32>,
+    // the small ripples' layers (`water_fine`, `water.rs`'s `layers`): xy the
+    // way one runs over its tile's length, zw where the eye is on the tile now
+    fine: array<vec4<f32>, 4>,
 };
 @group(0) @binding(1) var<uniform> water: Water;
 @group(0) @binding(2) var water_scene: texture_2d<f32>;
@@ -52,6 +76,11 @@ struct Water {
 @group(0) @binding(5) var water_mirror: texture_2d<f32>;
 @group(0) @binding(6) var water_mirror_depth: texture_2d<f32>;
 @group(0) @binding(7) var water_nearest: sampler;
+// a texel 3/16 of a unit, each at its place in the world (wrapped over 256):
+// the ripples' slope (x, z), where a body lies, and the foam stirred up
+@group(0) @binding(8) var water_touch: texture_2d<f32>;
+@group(0) @binding(9) var water_grain: texture_2d_array<f32>;
+@group(0) @binding(10) var water_repeat: sampler;
 
 const WATER_TAU: f32 = 6.28318530718;
 
@@ -60,34 +89,512 @@ struct WaterSurface {
     slope: vec2<f32>,
 };
 
-// The ripples at `rel` (the point less the eye), `dx` and `dy` its xz's
-// change a pixel across and down: the art's UV moved, and the surface's
-// slope (x, z). Integer frequencies over a 256-unit tile (the swells' 128)
-// keep the waves whole where the world position is wrapped. Seen from
-// beneath (the eye under the surface) the water is the game's.
-fn water_ripples(uv: vec2<f32>, rel: vec3<f32>, dx: vec2<f32>, dy: vec2<f32>) -> WaterSurface {
+// The storm's waves: the water's plane moved up and down where the water is
+// open, with no vertex more. The eye's ray is marched from the most a wave
+// rises over the plane to the most one sinks under it, and the fragment is
+// drawn where it meets the wave: crests hide the troughs behind them, and
+// where the ray meets the ground or a hull before the wave there is no water
+// (`water_alpha`), so the sea runs up a shore and back.
+struct WaterSea {
+    // the point on the wave, less the eye (the plane's own where it is calm)
+    rel: vec3<f32>,
+    slope: vec2<f32>,
+    // 1 where there are waves
+    on: f32,
+};
+// how far the wave lifts this fragment, its height (0 trough to 1 crest) by
+// how open the water is, and the white of its crest
+var<private> water_lift: f32 = 0.0;
+var<private> water_crest: f32 = 0.0;
+var<private> water_cap: f32 = 0.0;
+var<private> water_rough: f32 = 0.0;
+
+fn water_open_cell(c: vec2<i32>) -> f32 {
+    let k = u32((c.y & 31) * 32 + (c.x & 31));
+    let four = water.open[k >> 4u][(k >> 2u) & 3u];
+    return f32((four >> ((k & 3u) * 8u)) & 255u) / 255.0;
+}
+
+fn water_open(world: vec2<f32>) -> f32 {
+    let g = world / 24.0 - vec2<f32>(0.5);
+    let c = vec2<i32>(floor(g));
+    let f = smoothstep(vec2<f32>(0.0), vec2<f32>(1.0), g - floor(g));
+    return mix(
+        mix(water_open_cell(c), water_open_cell(c + vec2<i32>(1, 0)), f.x),
+        mix(water_open_cell(c + vec2<i32>(0, 1)), water_open_cell(c + vec2<i32>(1, 1)), f.x),
+        f.y,
+    );
+}
+
+// A wave's shape: narrow crests over wide troughs, 0.632 of its height over
+// the plane and 0.318 under it at most (`water.rs`'s RISE and SINK).
+fn water_shape(turn: vec4<f32>) -> vec4<f32> {
+    return exp(1.5 * (sin(turn) - vec4<f32>(1.0)));
+}
+
+fn water_height(p: vec2<f32>) -> f32 {
+    let turn = water.swell[0] * p.x + water.swell[1] * p.y + water.swell[2];
+    return dot(water_shape(turn) - vec4<f32>(0.368), water.swell[3]);
+}
+
+// Chance and foam, worked out once into a texture (`water.rs`'s `grain`; as
+// arithmetic in each pixel they were most of what WebGL2's compiler had to
+// chew on): r, g two rough grounds, b how far a place is from the nearest of a
+// scatter of points, 32 of them across (0 at one, 1 between), a more chance.
+// It tiles every 256 texels. Its second layer is the small ripples' map
+// (`water_fine`).
+fn water_rand(c: vec2<i32>) -> vec4<f32> {
+    return textureLoad(water_grain, c & vec2<i32>(255), 0, 0);
+}
+
+// Two smooth noises at `p`, a cell a unit.
+fn water_noise2(p: vec2<f32>) -> vec2<f32> {
+    let c = floor(p);
+    let f = p - c;
+    return textureSampleLevel(water_grain, water_repeat, (c + f * f * (vec2<f32>(3.0) - 2.0 * f) + vec2<f32>(0.5)) / 256.0, 0, 0.0).rg;
+}
+
+fn water_noise(p: vec2<f32>) -> f32 {
+    return water_noise2(p).x;
+}
+
+// The place of `rel` in the world, wrapped to 4,096 units: whole tiles of the
+// grain at every size it is used.
+fn water_ground(rel: vec3<f32>) -> vec2<f32> {
+    return frame.eye.xz - floor(frame.eye.xz / 4096.0) * 4096.0 + rel.xz;
+}
+
+// How far the sheet is drawn over the water's plane, the eye `height` over
+// it, for a crest to stand before what is behind it: as high as a wave rises.
+// The fragment then finds the water under the sheet, and where the ray meets
+// the ground or a body first there is none (`water_alpha`), so only where the
+// opaque copy says what stands there.
+fn water_raise(height: f32) -> f32 {
+    if (water.waves.x <= 0.0 || water.sky.w < 0.5 || abs(height + water.weather.z) > 0.25) {
+        return 0.0;
+    }
+    return clamp((height - 0.4) * 0.5, 0.0, water.waves.y);
+}
+
+// The point of the plane the eye sees through the sheet's point `top`.
+fn water_flat(top: vec3<f32>) -> vec3<f32> {
+    if (water.waves.x <= 0.0 || water.sky.w < 0.5 || top.y >= -0.4) {
+        return top;
+    }
+    // `water_raise` turned back
+    let whole = -top.y + water.waves.y;
+    let height = select(-2.0 * top.y - 0.4, whole, (whole - 0.4) * 0.5 >= water.waves.y);
+    // (a fountain's or a pond's sheet, at another height, was not raised)
+    if (abs(height + water.weather.z) > 0.26) {
+        return top;
+    }
+    return top * (height / -top.y);
+}
+
+// The wind's own small ripples, from some 12 units long down to a tenth of
+// one: a map of some thousands of random wavelets (`water.rs`'s `ripple_map`),
+// laid over the water a few times, each time another size, turned another way
+// and going its own pace, and the smaller riding on the larger. (A few trains
+// of plain waves, however they cross, draw a grid.) Each layer comes and goes
+// over the water in gusts, so it is ruffled here and smooth there. Their
+// slope; what is too small for a pixel goes into `water_gloss` instead.
+var<private> water_fine_slope: vec2<f32> = vec2<f32>(0.0);
+var<private> water_gloss: f32 = 0.0;
+fn water_fine(rel: vec3<f32>, dx: vec2<f32>, dy: vec2<f32>, small: vec2<f32>) -> vec2<f32> {
+    if (rel.y > 0.02) {
+        return vec2<f32>(0.0);
+    }
+    let ground = water_ground(rel);
+    let gusts = vec4<f32>(
+        water_noise2(ground * 0.03125 + vec2<f32>(frame.sun.w * 0.03, 7.0)),
+        water_noise2(ground * 0.0859375 + vec2<f32>(19.0, frame.sun.w * 0.04)),
+    );
+    let blows = vec4<f32>(0.35) + 1.1 * smoothstep(vec4<f32>(0.2), vec4<f32>(0.8), gusts.xzyw * 0.65 + gusts.zxwy * 0.35);
+    var s = vec2<f32>(0.0);
+    var lost = 0.0;
+    for (var k = 0; k < i32(water.march.z); k++) {
+        let l = water.fine[k];
+        let across = vec2<f32>(-l.y, l.x);
+        let p = rel.xz + s * 0.5;
+        let t = textureSampleGrad(water_grain, water_repeat, vec2<f32>(dot(p, l.xy), dot(p, across)) + l.zw, 1,
+            vec2<f32>(dot(dx, l.xy), dot(dx, across)), vec2<f32>(dot(dy, l.xy), dot(dy, across)));
+        let v = t.xy * 2.0 - vec2<f32>(1.0);
+        let much = blows[k] * 0.68;
+        // (the map's third is its slope squared: what the smaller levels lost)
+        lost += max(t.z - dot(v, v), 0.0) * much * much;
+        s += (l.xy * v.x + across * v.y) * inverseSqrt(dot(l.xy, l.xy)) * much;
+    }
+    water_gloss = sqrt(lost) * 2.0;
+    // (a wake smooths them out, and shows by it)
+    water_fine_slope = s * (0.85 + 0.45 * water_rough) * (1.0 - 0.65 * smoothstep(0.03, 0.22, length(small)));
+    return water_fine_slope;
+}
+
+// How white the water is where `amount` (0 to 1) of foam lies at the wrapped
+// place `p`: a lace of bubbles where it is thin, closing up as it thickens.
+fn water_lace(p: vec2<f32>, amount: f32, pixel: f32) -> f32 {
+    if (amount <= 0.01) {
+        return 0.0;
+    }
+    let warp = water_noise2(p) * 1.6;
+    // (the walls between the cells are where it lies: large ones, and small
+    // ones in them)
+    let large = textureSampleLevel(water_grain, water_repeat, (p + warp * 0.6) / 32.0, 0, 0.0).b;
+    let small = textureSampleLevel(water_grain, water_repeat, (p * 4.0 + warp) / 32.0, 0, 0.0).b;
+    let wall = large * 0.62 + mix(small, 0.5, smoothstep(0.08, 0.25, pixel)) * 0.38;
+    let least = 1.02 - amount * 1.12;
+    return smoothstep(least, least + 0.32, wall) * (0.55 + 0.45 * amount);
+}
+
+// What the fog leaves of the water at `rel`: the vertices', but where the sheet
+// was raised it is the water's own distance, not the sheet's.
+fn water_fog(rel: vec3<f32>, of_sheet: f32) -> f32 {
+    // (all of it where the zone or the options have no fog)
+    if (frame.fog_color.w < 0.5) {
+        return 1.0;
+    }
+    if (water.waves.x <= 0.0) {
+        return of_sheet;
+    }
+    let w = (frame.view_proj * vec4<f32>(rel, 1.0)).w;
+    return clamp((frame.fog.y - w) / (frame.fog.y - frame.fog.x), 0.0, 1.0);
+}
+
+fn water_waves(flat_rel: vec3<f32>, dx: vec2<f32>, dy: vec2<f32>) -> WaterSea {
+    var s: WaterSea;
+    s.rel = flat_rel;
+    s.slope = vec2<f32>(0.0);
+    s.on = 0.0;
+    let height = -flat_rel.y;
+    let far = length(flat_rel);
+    if (water.waves.x <= 0.0 || height <= 0.0 || far > 380.0 || abs(height + water.weather.z) > 0.26) {
+        return s;
+    }
+    let eye = frame.eye.xz - floor(frame.eye.xz / 512.0) * 512.0;
+    let q = eye + flat_rel.xz;
+    // larger waves here, smaller there
+    let sets = 0.78 + 0.22 * sin(dot(q, vec2<f32>(4.0, 1.0)) * (WATER_TAU / 512.0))
+        * sin(dot(q, vec2<f32>(-2.0, 5.0)) * (WATER_TAU / 512.0) + 1.3);
+    let open = water_open(flat_rel.xz + frame.eye.xz) * sets * (1.0 - smoothstep(260.0, 380.0, far));
+    if (open < 0.01) {
+        return s;
+    }
+    s.on = 1.0;
+    // the surface moved: not where the eye is at the water itself, nor so far
+    // that a step would pass over a whole wave
+    let reach = (water.waves.y + water.waves.z) * length(flat_rel.xz) / height;
+    let moved = open * smoothstep(0.4, 2.5, height) * (1.0 - smoothstep(120.0, 240.0, far)) * min(1.0, 40.0 / max(reach, 0.001));
+    if (moved > 0.01) {
+        let first = max(1.0 - water.waves.y * moved / height, 0.05);
+        let last = 1.0 + water.waves.z * moved / height;
+        // (looking down the ray crosses little of a wave: fewer steps)
+        let steps = clamp(ceil(reach * moved * 0.25) + 2.0, 3.0, water.waves.w);
+        // (and where it crosses no more than a small part of one, the height
+        // right there says how far on the water is: two looks, or three, each
+        // from where the last put it)
+        let easy = reach * moved < 3.0;
+        // Steps down the ray to the first point under the water, then two more
+        // looks between it and the one before, where the line between them
+        // crosses. The height is worked out in one place, whatever the look is
+        // for: each more is all of it again for a compiler that puts every
+        // call in line (WebGL2's took half a minute).
+        var t0 = first;
+        var over0 = 0.0;
+        var t1 = last;
+        var over1 = 0.0;
+        var t = select(first, 1.0, easy);
+        var found = 0;
+        for (var k = 0.0; k <= steps + 2.0; k += 1.0) {
+            let over = height * (1.0 - t) - moved * water_height(eye + flat_rel.xz * t);
+            if (easy) {
+                t = clamp(t + over / height, first, last);
+                if (k > 1.5 || (k > 0.5 && reach * moved < 1.2)) {
+                    break;
+                }
+                continue;
+            }
+            if (over <= 0.0) {
+                t1 = t;
+                over1 = over;
+                if (k == 0.0) {
+                    break;
+                }
+                found += 1;
+            } else {
+                t0 = t;
+                over0 = over;
+                found += min(found, 1);
+            }
+            if (found > 0) {
+                t = mix(t0, t1, over0 / max(over0 - over1, 0.00001));
+                if (found > 2) {
+                    break;
+                }
+            } else {
+                if (k >= steps) {
+                    t = last;
+                    break;
+                }
+                t = mix(first, last, (k + 1.0) / steps);
+            }
+        }
+        s.rel = flat_rel * t;
+        water_lift = s.rel.y - flat_rel.y;
+    }
+    let p = eye + s.rel.xz;
+    let turn = water.swell[0] * p.x + water.swell[1] * p.y + water.swell[2];
+    let shape = water_shape(turn);
+    // each wave's slope fades before it would turn half a cycle in a pixel
+    let wide = max(abs(water.swell[0] * dx.x + water.swell[1] * dx.y), abs(water.swell[0] * dy.x + water.swell[1] * dy.y));
+    let rise = 1.5 * cos(turn) * shape * water.swell[3] * (vec4<f32>(1.0) - smoothstep(vec4<f32>(0.65), vec4<f32>(2.4), wide));
+    let turn2 = water.chop[0] * p.x + water.chop[1] * p.y + water.chop[2];
+    let wide2 = max(abs(water.chop[0] * dx.x + water.chop[1] * dx.y), abs(water.chop[0] * dy.x + water.chop[1] * dy.y));
+    let rise2 = cos(turn2) * water.chop[3] * (vec4<f32>(1.0) - smoothstep(vec4<f32>(0.65), vec4<f32>(2.4), wide2));
+    s.slope = open * vec2<f32>(dot(rise, water.swell[0]) + dot(rise2, water.chop[0]), dot(rise, water.swell[1]) + dot(rise2, water.chop[1]));
+    let lifted = dot(shape - vec4<f32>(0.368), water.swell[3]);
+    water_rough = open * water.waves.x;
+    water_crest = clamp((lifted + water.waves.z) / max(water.waves.y + water.waves.z, 0.001), 0.0, 1.0);
+    // the wind breaks the higher crests white: torn along the crest, and a
+    // lace of foam left behind it
+    let blown = smoothstep(0.25, 0.85, water_rough);
+    if (blown > 0.0 && water_crest > 0.14) {
+        let g = water_ground(s.rel);
+        let large = water_noise(g * 0.25);
+        let peak = water_crest + (large - 0.5) * 0.22;
+        if (peak < 0.25) {
+            return s;
+        }
+        let pixel = max(length(dx), length(dy));
+        let small = mix(water_noise(g), 0.5, smoothstep(0.4, 1.2, pixel));
+        let fine = mix(water_noise(g * 4.0 + vec2<f32>(small * 3.0)), 0.5, smoothstep(0.1, 0.35, pixel));
+        let cap = smoothstep(0.25, 0.38, peak) * smoothstep(0.46, 0.8, peak + (small - 0.5) * 0.3 + (fine - 0.5) * 0.6);
+        let lace = (1.0 - smoothstep(0.0, 0.2, abs(fine - 0.5))) * smoothstep(0.35, 0.75, small) * smoothstep(0.25, 0.55, peak);
+        // (how much: its lace is drawn once, for all the foam there is: `water_foamed`)
+        water_cap = blown * clamp(cap * 1.05 + lace * 0.4, 0.0, 1.0);
+    }
+    return s;
+}
+
+// The ripples of what moves in the water at the plane's point `rel`: xy
+// their slope, z the foam; and how much of a body lies there (`water_body`).
+var<private> water_body: f32 = 0.0;
+var<private> water_near_body: f32 = 0.0;
+// how churned the water is: clouded with air, before it is white
+var<private> water_milk: f32 = 0.0;
+fn water_touched(rel: vec3<f32>, lifted: f32) -> vec3<f32> {
+    if (water.touched.w < 0.5 || abs(rel.y - lifted - water.touched.z) > 0.4) {
+        return vec3<f32>(0.0);
+    }
+    let world = rel.xz + frame.eye.xz;
+    let from_mid = abs(world - water.touched.xy);
+    let edge = max(from_mid.x, from_mid.y);
+    if (edge > 21.0) {
+        return vec3<f32>(0.0);
+    }
+    // (torn a little: what stirs it is not as even as its map)
+    let torn = (water_noise2(water_ground(rel) * 2.5) - vec2<f32>(0.5)) * 0.3;
+    let at = world + torn;
+    let t = textureSampleLevel(water_touch, water_repeat, (at - floor(at / 48.0) * 48.0) / 48.0, 0.0);
+    let k = 1.0 - smoothstep(15.0, 21.0, edge);
+    // (the map's third: to a quarter how near one is, over that how much of
+    // it is under the water)
+    water_body = clamp((t.z - 0.25) / 0.75, 0.0, 1.0) * k;
+    water_near_body = clamp(t.z * 4.0, 0.0, 1.0) * k;
+    let stirred = max(t.w, 0.0) * k;
+    water_milk = smoothstep(0.01, 0.55, stirred);
+    // (a steep one is not all one glare)
+    var slope = t.xy * 0.8;
+    // and a wake is feathered: small ripples run along it, here more, there less
+    let rough = length(slope);
+    if (rough > 0.01) {
+        let grain = water_noise2(water_ground(rel) * 1.3);
+        let feather = water_noise2(water_ground(rel) * 4.3 + vec2<f32>(frame.sun.w * 0.9, -frame.sun.w * 0.7)) - vec2<f32>(0.5);
+        slope = slope * (0.35 + 1.1 * grain.x) + feather * min(rough * 2.2, 0.5);
+    }
+    return vec3<f32>(slope / (1.0 + 1.6 * length(slope)), stirred) * vec3<f32>(k, k, 1.0);
+}
+
+// The rings rain makes: in each cell of two grids a drop now and then, its
+// ring going out and fading. The slope they give the surface.
+fn water_rain(rel: vec3<f32>, dx: vec2<f32>, dy: vec2<f32>) -> vec2<f32> {
+    let amount = water.weather.x;
+    let near = (1.0 - smoothstep(22.0, 55.0, length(rel))) * (1.0 - smoothstep(0.05, 0.16, max(length(dx), length(dy))));
+    if (amount <= 0.0 || near <= 0.0 || rel.y > 0.02) {
+        return vec2<f32>(0.0);
+    }
+    let eye = frame.eye.xz - floor(frame.eye.xz / 512.0) * 512.0;
+    var slope = vec2<f32>(0.0);
+    for (var k = 0; k < i32(water.march.w); k++) {
+        // small drops, and fewer large ones
+        let p = (eye + rel.xz) * select(1.0, 0.5, k == 1);
+        let c = vec2<i32>(floor(p));
+        let drop = water_rand(c + vec2<i32>(83 * k, 0));
+        let turn = frame.sun.w * (1.1 + 0.6 * drop.x) + 9.0 * drop.w;
+        let n = i32(floor(turn)) & 255;
+        let age = fract(turn);
+        let where_to = water_rand(c + vec2<i32>(n * 7, n * 13));
+        if (where_to.w > 0.25 + 0.75 * amount) {
+            continue;
+        }
+        let at = vec2<f32>(0.35) + 0.3 * where_to.xy;
+        let away = fract(p) - at;
+        let d = length(away);
+        let off = d - age * 0.36;
+        let ring = sin(off * 48.0) * exp(-off * off * 320.0) * (1.0 - age) * (1.0 - age);
+        slope += away / max(d, 0.02) * ring;
+    }
+    return slope * near * (0.4 + 0.2 * amount) * (1.0 - 0.75 * water_cap);
+}
+
+// The water's `rgb` with a small ripple of `slope` on it: bright toward the
+// light and dark away from it, as a little wave shows seen from above, where
+// the mirror of the sky is faint.
+// The light on the water's fragment (its shade, its lamps, the sun left to
+// it), for what is white of itself: foam, and the sky in a ripple's side,
+// which neither glow in the dark nor ignore a torch.
+var<private> water_lit: vec3<f32> = vec3<f32>(1.0);
+
+// Foam in that light: white, so the light's brightness with the sky's colour.
+fn water_white() -> vec3<f32> {
+    return vec3<f32>(dot(water_lit, vec3<f32>(0.3, 0.55, 0.15))) * 0.95 + water_lit * 0.1 + water.sky.rgb * 0.3;
+}
+
+fn water_glance(rgb: vec3<f32>, slope: vec2<f32>, sun_seen: f32) -> vec3<f32> {
+    let day = clamp(dot(water_lit, vec3<f32>(0.5)), 0.0, 1.0);
+    let flat_sun = -frame.sun_dir.xz;
+    let toward = (flat_sun + vec2<f32>(0.25, 0.4)) / max(length(flat_sun + vec2<f32>(0.25, 0.4)), 0.1);
+    // (the smallest less: they shine more than they shade)
+    let lit = -dot(slope - water_fine_slope * 0.3, toward) * 3.2;
+    let g = lit / (1.0 + abs(lit) * 0.9);
+    // a thin bright line where a ripple's crest faces the light
+    let crest = smoothstep(0.42, 0.85, g);
+    return rgb * max(1.0 + g * 0.95, 0.12) + (water.sky.rgb * 0.3 * day + frame.sun.rgb * 0.12 * sun_seen) * crest * crest + (water.sky.rgb * 0.16 * day + frame.sun.rgb * 0.05 * sun_seen) * max(g, 0.0);
+}
+
+// What the sun draws on the bottom at `p` through the ripples: a net of
+// bright lines, moving; 0 to about 1.
+fn water_caustics(p: vec2<f32>) -> f32 {
+    let t = frame.sun.w;
+    let q = p + vec2<f32>(sin(p.y * 0.7 + t * 0.8), cos(p.x * 0.6 - t * 0.7)) * 0.35;
+    let a = 1.0 - abs(2.0 * water_noise(q + vec2<f32>(sin(t * 0.31), cos(t * 0.27)) * 1.5) - 1.0);
+    let b = 1.0 - abs(2.0 * water_noise(q * 2.0 - vec2<f32>(cos(t * 0.23), sin(t * 0.29)) * 2.0) - 1.0);
+    let net = a * 0.6 + b * 0.4;
+    return smoothstep(0.62, 0.98, net) * net;
+}
+
+// The water's colour as blended (`lay`: rgb, alpha) with the bottom seen
+// through it bent by the ripples (`n` the surface's normal), darker the
+// deeper, with the sun's net of light on it. What is blended under the water
+// later than the opaque copy still shows by a part.
+fn water_bottom(water_lay: vec4<f32>, rel: vec3<f32>, n: vec3<f32>, at: vec2<f32>, below: vec4<f32>, sun_seen: f32, fog: f32) -> vec4<f32> {
+    let gap = rel.y - below.y;
+    let far = length(rel);
+    var lay = water_lay;
+    // Character Reflections' water lays its reflection and foam over whatever
+    // is there: on a storm's raised sheet, not over what stands out of it
+    if (water.waves.x > 0.0 && water.mirror.x > 0.5 && below.w > 0.5 && rel.y <= 0.02) {
+        lay.a *= smoothstep(0.0, 0.15, gap);
+    }
+    // far off deep water is its own colour, as dark as its bottom made it, and
+    // hides what is under it: the ground there ends before the water does,
+    // and the sky behind it drew a wide ring on the sea
+    if (rel.y <= 0.02 && water.sky.w > 0.5) {
+        let hides = select(max(smoothstep(40.0, 110.0, far) * smoothstep(1.0, 5.0, gap), smoothstep(7.0, 12.0, gap)), smoothstep(15.0, 30.0, far), below.w < 0.5);
+        lay = vec4<f32>(lay.rgb * mix(1.0, 1.0 - 0.65 * (1.0 - lay.a), hides * fog), mix(lay.a, 1.0, hides));
+    }
+    if (below.w < 0.5 || rel.y > 0.02 || gap < 0.02 || far > 140.0 || lay.a > 0.985 || fog < 0.02) {
+        return lay;
+    }
+    let near = 1.0 - smoothstep(90.0, 140.0, far);
+    let uv = at / max(water.size.xy, vec2<f32>(1.0));
+    let to_texture = water.size.zw / vec2<f32>(textureDimensions(water_scene));
+    let here = textureSampleLevel(water_scene, water_sampler, uv * to_texture, 0.0).rgb;
+    // the point of the bottom moved by the surface's tilt, by its depth
+    // (less and less further off and deeper, where it does not show: there the
+    // one look above is all)
+    let bend = (1.0 - smoothstep(35.0, 55.0, far)) * (1.0 - smoothstep(5.0, 9.0, gap));
+    var through = here;
+    var floor_at = below.xyz;
+    var bent = vec4<f32>(0.0);
+    if (bend > 0.0) {
+        bent = water_project(frame.view_proj * vec4<f32>(below.xyz - vec3<f32>(n.x, 0.0, n.z) * min(gap, 3.0) * 0.55 * bend, 1.0));
+    }
+    if (bent.w > 0.5 && all(bent.xy > vec2<f32>(0.002)) && all(bent.xy < vec2<f32>(0.998))) {
+        let z = water_depth_at(bent.xy);
+        if (z < 0.999999) {
+            let found = water_point(bent.xy, z);
+            // not what stands out of the water before it
+            if (found.y < rel.y - 0.02) {
+                through = textureSampleLevel(water_scene, water_sampler, bent.xy * to_texture, 0.0).rgb;
+                floor_at = found;
+            }
+        }
+    }
+    let deep = max(rel.y - floor_at.y, 0.0);
+    // (the copy has its fog in it already: only what is left of the bottom is
+    // dimmed and lit)
+    through *= mix(vec3<f32>(1.0), exp(-min(deep, 12.0) * vec3<f32>(0.10, 0.035, 0.025)), fog);
+    let light = fog * water.weather.y * clamp(dot(frame.sun.rgb, vec3<f32>(0.6)), 0.0, 1.0) * sun_seen * smoothstep(0.05, 0.5, deep) * exp(-deep * 0.28) * (1.0 - smoothstep(35.0, 70.0, far));
+    if (light > 0.01) {
+        through *= 1.0 + light * (1.5 * water_caustics(water_ground(floor_at)) - 0.12);
+    }
+    let a = mix(lay.a, max(lay.a, 0.8), smoothstep(0.02, 0.3, gap) * near);
+    let wanted = lay.rgb * lay.a + through * (1.0 - lay.a) - here * (1.0 - a);
+    return vec4<f32>(mix(lay.rgb, clamp(wanted / max(a, 0.001), vec3<f32>(0.0), vec3<f32>(1.0)), near), mix(lay.a, a, near));
+}
+
+// All the foam at `rel`: a breaker's (`water_cap`, as how much of it there
+// is), what moves in the water stirred up (`stirred`), the hem at the water's
+// edge that comes and goes with the swell, and a storm's surf in lines that
+// run up the shore. Its lace is drawn here, once.
+fn water_foamed(rel: vec3<f32>, below: vec4<f32>, stirred: f32, pixel: f32) {
+    if (rel.y > 0.02) {
+        return;
+    }
+    let p = water_ground(rel);
+    // (the churned is white only where it is thickest, in small bubbles)
+    let churned = water_lace(p * 2.7, smoothstep(0.04, 0.6, stirred) * 0.86, pixel * 2.7) * 0.9;
+    var amount = water_cap;
+    let gap = rel.y - below.y;
+    if (below.w > 0.5 && gap >= 0.0 && gap < 2.2) {
+        let torn = water_noise(p * 0.25);
+        let wash = 0.5 + 0.5 * sin(frame.sun.w * 0.8 + 6.0 * torn);
+        amount = max(amount, (1.0 - smoothstep(0.05, 0.35 + 0.45 * wash, gap)) * smoothstep(0.0, 0.05, gap) * (0.4 + 0.3 * wash));
+        let run = fract(gap * 0.8 + frame.sun.w * 0.22 + torn * 0.7);
+        let line = smoothstep(0.0, 0.12, run) * (1.0 - smoothstep(0.12, 0.6, run)) * (1.0 - smoothstep(0.8, 2.2, gap));
+        amount = max(amount, line * (0.4 + 0.4 * torn) * min(water_rough * 1.8 - 0.3, 1.0) * smoothstep(0.015, 0.1, gap));
+    }
+    water_cap = max(water_lace(p, amount, pixel), churned);
+}
+
+// How far the art's UV moves with the point from the plane to the wave, by
+// the plane's change of both a pixel (`du`, `dv`: the UV's, `dx`, `dy`: xz's).
+fn water_moved_uv(moved: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, du: vec2<f32>, dv: vec2<f32>) -> vec2<f32> {
+    let det = dx.x * dy.y - dx.y * dy.x;
+    if (abs(det) < 1e-12) {
+        return vec2<f32>(0.0);
+    }
+    return (du * (moved.x * dy.y - moved.y * dy.x) + dv * (dx.x * moved.y - dx.y * moved.x)) / det;
+}
+
+// The long swells of water that is not the sea (a river, a pond) at `rel`
+// (the point less the eye): the surface's slope (x, z), and the art's `uv`.
+// Integer frequencies over a 128-unit tile keep them whole where the world
+// position is wrapped. Seen from beneath (the eye under the surface) the
+// water is the game's.
+fn water_ripples(uv: vec2<f32>, rel: vec3<f32>) -> WaterSurface {
     let above = select(1.0, 0.0, rel.y > 0.02);
     let world = rel.xz + frame.eye.xz;
     let d = length(rel);
-    let p = world - floor(world / 256.0) * 256.0;
-    let kx = vec4<f32>(11.0, -19.0, 47.0, -61.0) * (WATER_TAU / 256.0);
-    let kz = vec4<f32>(7.0, 31.0, 23.0, 103.0) * (WATER_TAU / 256.0);
-    let phase = kx * p.x + kz * p.y + vec4<f32>(-0.42, 0.67, -1.04, 1.37) * frame.sun.w + vec4<f32>(0.4, 2.1, 4.3, 1.2);
-    // how far a band's phase turns in a pixel, and the distance
-    let footprint = max(abs(kx * dx.x + kz * dx.y), abs(kx * dy.x + kz * dy.y));
-    let weight = (vec4<f32>(1.0) - smoothstep(vec4<f32>(0.65), vec4<f32>(2.4), footprint))
-        * (vec4<f32>(1.0) - smoothstep(vec4<f32>(80.0, 50.0, 32.0, 18.0), vec4<f32>(220.0, 140.0, 85.0, 50.0), vec4<f32>(d)))
-        * above;
-    let inv = inverseSqrt(kx * kx + kz * kz);
-    let along_x = kx * inv;
-    let along_z = kz * inv;
-    let warp = sin(phase) * weight * vec4<f32>(0.0032, 0.0022, 0.0014, 0.0008);
-    let tilt = cos(phase) * weight * vec4<f32>(0.032, 0.026, 0.018, 0.011);
     var s: WaterSurface;
-    s.uv = uv + vec2<f32>(dot(warp, along_x), dot(warp, along_z));
-    s.slope = vec2<f32>(dot(tilt, along_x), dot(tilt, along_z));
+    s.uv = uv;
+    s.slope = vec2<f32>(0.0);
     // the swells: the pilot lifted the vertices by them (0.18 at most); their
     // slope alone is what shows, on the same mesh as the game's
+    // (the sea has its own, `water_waves`)
+    if (water_rough > 0.0) {
+        return s;
+    }
     let q = world - floor(world / 128.0) * 128.0;
     let sx = vec3<f32>(3.0, -5.0, 9.0) * (WATER_TAU / 128.0);
     let sz = vec3<f32>(2.0, 7.0, 4.0) * (WATER_TAU / 128.0);
@@ -130,16 +637,24 @@ fn water_normal(original: vec3<f32>, slope: vec2<f32>) -> vec3<f32> {
 // The layer's texel at the rippled `uv`: filtered by its own footprint (the
 // ripples move it), or the base level alone while the options' Mipmaps are
 // off, as every other texture is then.
-fn water_texel(uv: vec2<f32>) -> vec4<f32> {
-    let du = dpdx(uv);
-    let dv = dpdy(uv);
+// On the storm's waves (`waves` 1) the footprint is the plane's, `flat_du` and
+// `flat_dv`: the UV jumps at a crest's edge.
+fn water_texel(uv: vec2<f32>, waves: f32, flat_du: vec2<f32>, flat_dv: vec2<f32>) -> vec4<f32> {
+    var du = select(dpdx(uv), flat_du, waves > 0.5);
+    var dv = select(dpdy(uv), flat_dv, waves > 0.5);
     if (layer.flags.x < 0.5) {
         return vec4<f32>(1.0);
     }
     if (frame.eye.w < 0.5) {
         return textureSampleLevel(tex, samp, uv, -16.0);
     }
-    return textureSampleGrad(tex, samp, uv, du, dv);
+    // the painting is stretched wide: near the eye it is a smear, so it gives
+    // the water its colour there and the ripples give it its surface
+    let sharp = textureSampleGrad(tex, samp, uv, du, dv);
+    let size = vec2<f32>(textureDimensions(tex));
+    let wide = max(length(du * size), length(dv * size));
+    let soft = textureSampleLevel(tex, samp, uv, max(log2(max(wide, 0.0001)), 0.0) + 4.0);
+    return vec4<f32>(mix(soft.rgb, sharp.rgb, 0.3 + 0.5 * smoothstep(0.3, 1.5, wide)), sharp.a);
 }
 
 // This frame's opaque depth under `uv` (0 to 1 across the frame) as the
@@ -199,7 +714,8 @@ fn water_scene_reflection(rel: vec3<f32>, n: vec3<f32>, dir: vec3<f32>, d: f32) 
     let along = frame.view_proj * vec4<f32>(dir, 0.0);
     let most = water.march.x;
     let steps = clamp(u32(f32(most) * 24.0 / max(d, 24.0)), min(4u, most), most);
-    let stretch = f32(most) / f32(max(steps, 1u));
+    // (as far however many they are)
+    let stretch = 12.0 / f32(max(steps, 1u));
     var before = 0.12;
     var behind = false;
     for (var k = 1u; k <= steps; k++) {
@@ -311,7 +827,7 @@ fn water_mirror_point(uv: vec2<f32>, z: f32) -> vec3<f32> {
 // reflected ray from the water at `rel` (normal `n`, `view` toward the eye)
 // meets first.
 fn water_characters(refl: vec3<f32>, rel: vec3<f32>, n: vec3<f32>, view: vec3<f32>) -> vec3<f32> {
-    if (water.mirror.y < 0.5 || abs(rel.y - water.mirror.w) > 0.3) {
+    if (water.mirror.y < 0.5 || abs(rel.y - water_lift - water.mirror.w) > 0.3) {
         return refl;
     }
     let here = water_mirror_uv(rel);
@@ -356,7 +872,18 @@ fn water_alpha(alpha: f32, rel: vec3<f32>, below: vec4<f32>) -> f32 {
     if (rel.y > 0.02 || below.w < 0.5) {
         return alpha;
     }
-    return alpha * smoothstep(0.015, 0.4, max(rel.y - below.y, 0.0));
+    let gap = max(rel.y - below.y, 0.0);
+    // a body in the water is under it from its very surface: not a shore
+    if (water_body > 0.0) {
+        let over = mix(smoothstep(0.015, 0.25, gap), smoothstep(0.0, 0.07, gap), water_body);
+        let hides = max(alpha * mix(0.42, 1.0, smoothstep(0.2, 4.0, gap)), (0.34 + 0.4 * smoothstep(0.0, 0.7, gap)) * water_body);
+        return mix(hides, 1.0, max(water_cap * mix(0.45, 1.0, smoothstep(0.05, 0.8, gap)), water_milk * 0.45)) * over;
+    }
+    // (foam is thin over what is just under it: a swimmer is seen through it)
+    let thick = water_cap * mix(0.3, 1.0, smoothstep(0.1, 1.6, gap));
+    // clear where it is shallow, its own colour where it is deep
+    let own = alpha * mix(mix(1.0, 0.42, water.weather.y), 1.0, smoothstep(0.2, 4.0, gap));
+    return mix(own, 1.0, thick) * smoothstep(0.015, 0.25, gap);
 }
 
 // The lit texel `base` of the water at `rel`: the reflections, the sun's
@@ -368,7 +895,10 @@ fn water_colour(base: vec3<f32>, rel: vec3<f32>, normal: vec3<f32>, slope: vec2<
     }
     let n = water_normal(normal, slope);
     let view = normalize(-rel + vec3<f32>(0.0, 0.00001, 0.0));
-    let reflected = reflect(-view, n);
+    // (what is reflected is broken by the small ripples less than they shine)
+    let calmer = water_normal(normal, slope - water_fine_slope * (0.6 + 0.4 * smoothstep(15.0, 70.0, length(rel))));
+    var reflected = reflect(-view, calmer);
+    reflected.y = abs(reflected.y);
     // (with Improved Sky, both as it shades the sky the ray leaves toward)
     let horizon = select(sky_look(reflected, water.sky.rgb), fog_rgb(reflected), frame.fog_color.w > 0.5);
     var mirror = mix(horizon, sky_look(reflected, water.sky.rgb), clamp(reflected.y, 0.0, 1.0));
@@ -376,24 +906,44 @@ fn water_colour(base: vec3<f32>, rel: vec3<f32>, normal: vec3<f32>, slope: vec2<
     // Character Reflections' water (`water_surface`): Fresnel alone, over the
     // light through the water; else the pilot's share, in the water's colour
     let physical = water.mirror.x > 0.5;
-    let share = select(min(fresnel * 0.65, 0.65), fresnel, physical);
+    let share = select(min(0.03 + fresnel * 0.8, 0.75), min(fresnel + 0.02, 1.0), physical);
+    // the sky overhead is deeper than the sky low down: what tells one side of
+    // a ripple from the other
+    mirror *= mix(1.18, 0.62, smoothstep(0.05, 0.9, reflect(-view, n).y));
+    // (what stands over the water by the larger waves: in the smallest it is
+    // but dark specks)
+    reflected = reflect(-view, water_normal(normal, slope - water_fine_slope * 0.95));
+    reflected.y = abs(reflected.y);
     // the scene only where enough of it would show: past 6% of the colour
     if (share > 0.06 && fog > 0.02) {
         let scene = water_scene_reflection(rel, n, reflected, length(rel));
-        mirror = mix(mirror, scene.rgb, scene.a);
+        // (its own ripples break a body's reflection at its very edge into dark
+        // scraps)
+        mirror = mix(mirror, scene.rgb, scene.a * (1.0 - water_near_body));
     }
     var colour = base;
+    // the light through a wave's crest, and the storm's darker troughs
+    if (water_rough > 0.0) {
+        colour *= mix(vec3<f32>(1.0), mix(vec3<f32>(0.62, 0.68, 0.74), vec3<f32>(1.25, 1.6, 1.5), smoothstep(0.05, 0.8, water_crest)), min(water_rough * 1.4, 1.0));
+    }
+    // churned water: the air in it, pale under the surface
+    colour = mix(colour, water_white() * vec3<f32>(0.40, 0.74, 0.74), water_milk * 0.5);
     if (physical) {
         water_refl = vec4<f32>(water_characters(mirror, rel, n, view), share);
     } else {
-        colour = mix(base, mirror, share);
+        colour = mix(colour, mirror, share);
     }
     if (dot(frame.sun_dir.xyz, frame.sun_dir.xyz) > 0.00001) {
         let toward_sun = -normalize(frame.sun_dir.xyz);
         let halfway = toward_sun + view;
         if (dot(halfway, halfway) > 0.00001) {
-            let glint = pow(max(dot(n, normalize(halfway)), 0.0), 160.0);
-            let g = frame.sun.rgb * glint * max(dot(n, toward_sun), 0.0) * sun_seen * 0.65;
+            // the sun in each ripple: sharp near, spread where the ripples are
+            // too small to see
+            let nh = max(dot(n, normalize(halfway)), 0.0);
+            let spread = clamp(water_gloss * 1.6, 0.0, 1.0);
+            let glint = mix(pow(nh, 420.0) * 2.6 + pow(nh, 60.0) * 0.16, pow(nh, 36.0) * 0.42, spread);
+            let clear = 1.0 - 0.85 * smoothstep(0.1, 0.5, water_rough);
+            let g = frame.sun.rgb * glint * sqrt(max(dot(n, toward_sun), 0.0)) * sun_seen * clear;
             if (physical) {
                 water_glint = g;
             } else {
@@ -402,18 +952,28 @@ fn water_colour(base: vec3<f32>, rel: vec3<f32>, normal: vec3<f32>, slope: vec2<
         }
     }
     let gap = rel.y - below.y;
-    if (below.w > 0.5 && gap >= 0.0 && gap < 0.8) {
+    // (a storm's surf is wider)
+    let surf = 1.0 + 2.0 * water_rough;
+    if (below.w > 0.5 && gap >= 0.0 && gap < 0.8 * surf) {
         let world = rel.xz + frame.eye.xz;
         let p = world - floor(world / 128.0) * 128.0;
         let breakup = 0.55 + 0.25 * sin(dot(p, vec2<f32>(11.0, 7.0)) * (WATER_TAU / 128.0) + frame.sun.w * 0.6)
             + 0.20 * sin(dot(p, vec2<f32>(-23.0, 37.0)) * (WATER_TAU / 128.0) - frame.sun.w * 0.9);
-        let band = smoothstep(0.015, 0.07, gap) * (1.0 - smoothstep(0.18, 0.65, gap));
+        let band = smoothstep(0.015, 0.07, gap) * (1.0 - smoothstep(0.18, 0.65 * surf, gap));
         let foam = band * smoothstep(0.25, 0.8, breakup) * 0.42;
-        let foam_colour = clamp(frame.ambient.rgb + frame.sun.rgb * sun_seen * 0.25, vec3<f32>(0.12), vec3<f32>(0.8));
+        let foam_colour = clamp(water_white(), vec3<f32>(0.03), vec3<f32>(0.92)) * (1.0 - 0.8 * clamp(dot(slope, vec2<f32>(0.5, 0.6)), -0.25, 0.6));
         if (physical) {
             water_foam = vec4<f32>(foam_colour, foam);
         } else {
             colour = mix(colour, foam_colour, foam);
+        }
+    }
+    if (water_cap > 0.0) {
+        let white = clamp(water_white() * 1.08, vec3<f32>(0.03), vec3<f32>(0.95)) * (1.0 - 0.9 * clamp(dot(slope, vec2<f32>(0.5, 0.6)), -0.3, 0.6));
+        if (physical) {
+            water_foam = vec4<f32>((water_foam.rgb * water_foam.a + white * water_cap) / (water_foam.a + water_cap), max(water_foam.a, water_cap));
+        } else {
+            colour = mix(colour, white, water_cap);
         }
     }
     return colour;

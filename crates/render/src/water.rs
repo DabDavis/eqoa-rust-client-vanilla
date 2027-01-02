@@ -39,10 +39,24 @@ const LIT_PART: &str = concat!(include_str!("water.wgsl"), "\n", include_str!("w
 const SEEN: &str = "fn water_sun_seen(i: LitOut, n: vec3<f32>) -> f32 {\n    return clamp(i.base.w, 0.0, 1.0);\n}\n";
 const SEEN_SHADOWED: &str = "fn water_sun_seen(i: LitOut, n: vec3<f32>) -> f32 {\n    return min(clamp(i.base.w, 0.0, 1.0), sun_shadow(i, n));\n}\n";
 
+/// A lit module's text with its `vs_lit` a plain function, which the water's
+/// own vertex stage calls (`vs_lit_water`); and the sun's map, where it has
+/// one, looked at once a fragment (`water_sun_once`), for the light and the
+/// glints alike.
+fn plain_vertex(source: &str) -> String {
+    let text = source.replacen("@vertex\nfn vs_lit(", "fn vs_lit(", 1);
+    const SUN: &str = "fn sun_shadow(i: LitOut, n: vec3<f32>) -> f32 {";
+    if !text.contains(SUN) {
+        return format!("{text}\nfn water_sun_once(i: LitOut, n: vec3<f32>) {{}}\n");
+    }
+    let once = "var<private> water_sun_kept: f32 = 1.0;\nfn water_sun_once(i: LitOut, n: vec3<f32>) {\n    water_sun_kept = sun_shadow_looked_up(i, n);\n}\nfn sun_shadow(i: LitOut, n: vec3<f32>) -> f32 {\n    return water_sun_kept;\n}\n";
+    text.replacen(SUN, &format!("{once}fn sun_shadow_looked_up(i: LitOut, n: vec3<f32>) -> f32 {{"), 1)
+}
+
 /// A lit module's text `source` (lit.rs's, or a receivers' with the sun's
 /// map when `sun`) with the water's entry points after it.
 pub(crate) fn lit_source(source: &str, sun: bool) -> String {
-    [source, LIT_PART, if sun { SEEN_SHADOWED } else { SEEN }].join("\n")
+    [plain_vertex(source).as_str(), LIT_PART, if sun { SEEN_SHADOWED } else { SEEN }].join("\n")
 }
 
 /// The screen-space ray's call in `water_colour`, which Traced Reflections
@@ -63,13 +77,13 @@ pub(crate) fn traced_source(source: &str) -> Option<String> {
         let part = LIT_PART
             .replace(SCREEN_RAY, "water_traced_reflection(rel, n, reflected, length(rel))")
             .replace(GATE, "if ((share > 0.06 && fog > 0.02) || sun.lamps.z == 2u) {");
-        [source, &part, SEEN_SHADOWED, include_str!("waterrt.wgsl")].join("\n")
+        [plain_vertex(source).as_str(), &part, SEEN_SHADOWED, include_str!("waterrt.wgsl")].join("\n")
     })
 }
 
 /// water.wgsl's `Water`.
 #[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable, Default)]
+#[derive(Clone, Copy, Pod, Zeroable)]
 pub(crate) struct WaterUniform {
     pub(crate) inverse_view_proj: [[f32; 4]; 4],
     pub(crate) sky: [f32; 4],
@@ -79,10 +93,320 @@ pub(crate) struct WaterUniform {
     /// when on (`water.wgsl`'s `water_surface`), y 1 when this frame's
     /// mirrored characters were drawn, w the plane's height less the eye's.
     pub(crate) mirror: [f32; 4],
+    /// The storm's waves (`Sea::uniform`).
+    pub(crate) sea: SeaUniform,
+    /// What moves in the water (`Ripples`): the middle of its map, the
+    /// plane's height less the eye's, 1 when there is any.
+    pub(crate) touched: [f32; 4],
+    /// The rain on the water, and the sun on the bottom.
+    pub(crate) weather: [f32; 4],
+    /// The small ripples (`layers`).
+    pub(crate) fine: [[f32; 4]; LAYERS.len()],
 }
 
-/// The reflections' ray: its steps and its halvings (`water.wgsl`).
-pub(crate) const MARCH: [u32; 4] = [12, 4, 0, 0];
+/// The small ripples' layers (`water.wgsl`'s `water_fine`): the units
+/// `ripple_map` is laid over, how far off the wind (0.39, as `eqoa::waves`) it is turned (radians) and
+/// its pace (units a second). No two in step.
+const LAYERS: [(f64, f64, f64); 4] = [(29.0, 0.25, 1.9), (17.3, -0.55, 1.35), (7.9, 0.7, 0.95), (41.0, -1.0, 2.3)];
+
+/// The layers at `clock` for an eye at `eye` (x, z): x and z over the tile,
+/// and where on it the eye is.
+pub(crate) fn layers(clock: f64, eye: [f32; 2]) -> [[f32; 4]; LAYERS.len()] {
+    LAYERS.map(|(tile, turn, pace)| {
+        let (s, c) = (0.39 + turn).sin_cos();
+        let (x, z) = (eye[0] as f64, eye[1] as f64);
+        let at = [(x * c + z * s - pace * clock) / tile, (z * c - x * s) / tile].map(|v| v.rem_euclid(1.0) as f32);
+        [(c / tile) as f32, (s / tile) as f32, at[0], at[1]]
+    })
+}
+
+/// The ripples' map: its cells each way (a power of two), and a cell's side.
+pub const RIPPLE_CELLS: usize = 256;
+pub const RIPPLE_CELL: f32 = 0.1875;
+
+/// The ripples of what moves in the water near the player
+/// (`Renderer::ripples`; Improved Water only), as the client works them out
+/// (`eqoa::ripples`), and the water they are on.
+#[derive(Default)]
+pub struct Ripples {
+    /// Slope x and z (of 0.8), where a body lies and foam a cell, signed bytes; a cell at
+    /// its world place modulo `RIPPLE_CELLS`.
+    pub texels: Vec<[i8; 4]>,
+    /// Whether they changed since they were last drawn.
+    pub new: Cell<bool>,
+    /// There is something to draw.
+    pub any: bool,
+    /// The bodies afloat in it (not those that stand on its bed), and how far
+    /// each has come to ride the waves (0 to 1).
+    pub afloat: Vec<(u32, f32)>,
+    /// The middle (x, z: the player's place), and the water's height.
+    pub mid: [f32; 2],
+    pub plane: Option<f32>,
+    /// The rain on the water, and how much sun gets to its bottom (0 to 1).
+    pub rain: f32,
+    pub sun: f32,
+}
+
+/// `Sea::open`'s cells each way, and a cell's side in units.
+pub const SEA_CELLS: usize = 32;
+pub const SEA_CELL: f32 = 24.0;
+
+/// The waves a storm raises on open water (`Renderer::sea`; Improved Water
+/// only): drawn in `water.wgsl`'s `water_waves`, with no vertex more.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Sea {
+    /// 0 calm to 1 the heaviest storm's.
+    pub strength: f32,
+    /// The way the waves run (x, z), of length 1: kept while there are waves
+    /// (another way is another set of waves, at once).
+    pub toward: [f32; 2],
+    /// The sea's height, where known: the waves are on the water there alone,
+    /// and what floats in it rides them (`lift`).
+    pub level: Option<f32>,
+    /// How open the water is in each cell round the player (0 sheltered or no
+    /// water, 255 open sea), a cell at its world place modulo `SEA_CELLS`.
+    pub open: Box<[u8; SEA_CELLS * SEA_CELLS]>,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub(crate) struct SeaUniform {
+    waves: [f32; 4],
+    swell: [[f32; 4]; 4],
+    chop: [[f32; 4]; 4],
+    open: [u8; SEA_CELLS * SEA_CELLS],
+}
+
+/// A wave: its length, its height at the full storm, the strength's power it
+/// grows by (a long wave needs the harder storm), and how far off the wind it
+/// runs (radians).
+type Wave = (f32, f32, f32, f32);
+const SWELL: [Wave; 4] = [(43.0, 1.9, 1.5, -0.28), (26.0, 1.15, 1.25, 0.34), (15.5, 0.6, 1.0, -0.7), (9.5, 0.3, 0.8, 0.6)];
+/// The waves too small to move the surface: they tilt it.
+const CHOP: [Wave; 4] = [(6.3, 0.13, 0.7, -0.2), (4.1, 0.08, 0.7, 0.9), (2.6, 0.04, 0.6, -1.1), (1.7, 0.022, 0.6, 0.3)];
+/// What a wave rises over the plane and sinks under it, of its height
+/// (`water_shape` less its mean, 0.368).
+const RISE: f32 = 0.632;
+const SINK: f32 = 0.319;
+/// The march's steps.
+const STEPS: f32 = 12.0;
+/// On a chip built into the processor.
+const STEPS_LIGHT: f32 = 7.0;
+/// The waves' tile in units: each has whole turns over it, so they stay whole
+/// where the place is wrapped.
+const TILE: f64 = 512.0;
+
+impl Sea {
+    /// How far the waves carry a body whose feet are at `at` up or down at
+    /// `clock`, as the surface over it is drawn for the eye `eye`
+    /// (`water_waves`); none on land, deep under the water or over it.
+    pub(crate) fn lift(&self, at: glam::Vec3, eye: glam::Vec3, clock: f64) -> f32 {
+        let Some(plane) = self.level else { return 0.0 };
+        let under = plane - at.y;
+        let ease = |v: f32| v.clamp(0.0, 1.0).powi(2) * (3.0 - 2.0 * v.clamp(0.0, 1.0));
+        let held = ease((under - 0.6) / 0.8) * (1.0 - ease((under - 4.0) / 3.0));
+        if held <= 0.0 || self.strength <= 0.0 {
+            return 0.0;
+        }
+        let g = [at.x, at.z].map(|v| v / SEA_CELL - 0.5);
+        let (c, f) = (g.map(f32::floor), g.map(|v| ease(v - v.floor())));
+        let cell = |x: f32, z: f32| {
+            let n = SEA_CELLS as i32;
+            self.open[((c[1] + z) as i32).rem_euclid(n) as usize * SEA_CELLS + ((c[0] + x) as i32).rem_euclid(n) as usize] as f32 / 255.0
+        };
+        let open = (cell(0.0, 0.0) * (1.0 - f[0]) + cell(1.0, 0.0) * f[0]) * (1.0 - f[1]) + (cell(0.0, 1.0) * (1.0 - f[0]) + cell(1.0, 1.0) * f[0]) * f[1];
+        if open < 0.01 {
+            return 0.0;
+        }
+        let (x, z) = (at.x.rem_euclid(TILE as f32), at.z.rem_euclid(TILE as f32));
+        let k = std::f32::consts::TAU / TILE as f32;
+        let sets = 0.78 + 0.22 * ((4.0 * x + z) * k).sin() * ((5.0 * z - 2.0 * x) * k + 1.3).sin();
+        let u = self.uniform(clock, false);
+        let high: f32 = (0..4).map(|i| ((1.5 * ((u.swell[0][i] * x + u.swell[1][i] * z + u.swell[2][i]).sin() - 1.0)).exp() - 0.368) * u.swell[3][i]).sum();
+        // (a little over it: a swimmer is never lost in a crest)
+        let (height, flat, far) = (eye.y - plane, (at.x - eye.x).hypot(at.z - eye.z), (at - eye).length());
+        let reach = (u.waves[1] + u.waves[2]) * flat / height.max(0.001);
+        let drawn = ease((height - 0.4) / 2.1) * (1.0 - ease((far - 120.0) / 120.0)) * (40.0 / reach.max(0.001)).min(1.0);
+        (high * sets + 0.35 * self.strength) * open * held * drawn
+    }
+
+    pub(crate) fn uniform(&self, clock: f64, light: bool) -> SeaUniform {
+        // no open water round here (a storm inland): as in a calm
+        if self.strength <= 0.0 || self.level.is_none() || self.open.iter().all(|&o| o == 0) {
+            return SeaUniform::zeroed();
+        }
+        let s = self.strength.clamp(0.0, 1.0);
+        let columns = |waves: &[Wave; 4]| {
+            let mut m = [[0.0f32; 4]; 4];
+            for (i, &(length, high, power, off)) in waves.iter().enumerate() {
+                let (sin, cos) = off.sin_cos();
+                let way = [self.toward[0] * cos - self.toward[1] * sin, self.toward[0] * sin + self.toward[1] * cos];
+                let turns = way.map(|w| (w as f64 * TILE / length as f64).round());
+                let k = turns.map(|n| n * std::f64::consts::TAU / TILE);
+                // deep water's: the longer the faster (a little slowed)
+                let speed = (9.8 * k[0].hypot(k[1])).sqrt() * 0.8;
+                m[0][i] = k[0] as f32;
+                m[1][i] = k[1] as f32;
+                m[2][i] = (i as f64 * 1.7 - speed * clock).rem_euclid(std::f64::consts::TAU) as f32;
+                m[3][i] = high * s.powf(power);
+            }
+            m
+        };
+        let (swell, chop) = (columns(&SWELL), columns(&CHOP));
+        let high: f32 = swell[3].iter().sum();
+        SeaUniform { waves: [s, high * RISE, high * SINK, if light { STEPS_LIGHT } else { STEPS }], swell, chop, open: *self.open }
+    }
+}
+
+/// The reflections' ray: its steps and its halvings; the small ripples'
+/// layers; the rain's grids (`water.wgsl`).
+const MARCH: [u32; 4] = [12, 4, LAYERS.len() as u32, 2];
+/// On a chip built into the processor: shorter of breath by far, so with one
+/// layer less and a coarser ray.
+const MARCH_LIGHT: [u32; 4] = [5, 4, 3, 2];
+
+/// The grain's texels each way.
+const GRAIN: usize = 256;
+
+/// The water's grain (`water.wgsl`'s `water_grain`): chance in r, g and a, and
+/// in b how far each place is from the nearest of 32 by 32 scattered points,
+/// tiling. The same at every start.
+fn grain() -> Vec<u8> {
+    const POINTS: i32 = 32;
+    let mut seed = 0x9E37_79B9u32;
+    let mut next = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        (seed >> 24) as u8
+    };
+    let points: Vec<[f32; 2]> = (0..POINTS * POINTS).map(|_| [next() as f32 / 255.0, next() as f32 / 255.0]).collect();
+    let mut out = Vec::with_capacity(GRAIN * GRAIN * 4);
+    for y in 0..GRAIN {
+        for x in 0..GRAIN {
+            let at = [x, y].map(|v| (v as f32 + 0.5) * POINTS as f32 / GRAIN as f32);
+            let c = at.map(|v| v.floor() as i32);
+            let mut near = f32::MAX;
+            for dy in -1..=1 {
+                for dx in -1..=1 {
+                    let (i, j) = (c[0] + dx, c[1] + dy);
+                    let p = points[(j.rem_euclid(POINTS) * POINTS + i.rem_euclid(POINTS)) as usize];
+                    near = near.min((i as f32 + p[0] - at[0]).hypot(j as f32 + p[1] - at[1]));
+                }
+            }
+            out.extend([next(), next(), (near * 255.0).min(255.0) as u8, next()]);
+        }
+    }
+    out
+}
+
+/// The small ripples as a map, tiling: thousands of wavelets, each of a random
+/// height and phase, most of them along x (the wind) and the fewer the more
+/// they cross it; their crests drawn narrow, their troughs wide. The slope
+/// along x and y (-1 to 1, as 0 to 1), and its square.
+fn ripple_map() -> Vec<[f32; 3]> {
+    let mut seed = 0x1234_5679u32;
+    let mut next = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed as f32 / u32::MAX as f32
+    };
+    let n = GRAIN;
+    let mut waves = vec![[0.0f32; 2]; n * n];
+    const MOST: i32 = 72;
+    for y in -MOST..=MOST {
+        for x in -MOST..=MOST {
+            let long = (x as f32).hypot(y as f32);
+            let (high, phase) = (next() + next(), next() * std::f32::consts::TAU);
+            if !(2.5..MOST as f32).contains(&long) {
+                continue;
+            }
+            // (the map goes the way of its x: none against it)
+            let along = (x as f32 / long).max(0.0);
+            let high = high * long.powf(-1.9) * (0.12 + along * along) * (1.0 - (long / MOST as f32).powi(4));
+            waves[y.rem_euclid(n as i32) as usize * n + x.rem_euclid(n as i32) as usize] = [high * phase.cos(), high * phase.sin()];
+        }
+    }
+    // their sum: along every row, then along every column
+    let mut line = vec![[0.0f32; 2]; n];
+    for (step, next_line) in [(1, n), (n, 1)] {
+        for k in 0..n {
+            (0..n).for_each(|i| line[i] = waves[k * next_line + i * step]);
+            sum_of_waves(&mut line);
+            (0..n).for_each(|i| waves[k * next_line + i * step] = line[i]);
+        }
+    }
+    let high: Vec<f32> = waves.iter().map(|w| w[0]).collect();
+    let even = |v: &[f32]| (v.iter().map(|h| h * h).sum::<f32>() / v.len() as f32).sqrt();
+    let most = even(&high);
+    let crest: Vec<f32> = high.iter().map(|h| (0.45 * h / most).exp()).collect();
+    let slope = |x: usize, y: usize| [crest[y * n + (x + 1) % n] - crest[y * n + (x + n - 1) % n], crest[(y + 1) % n * n + x] - crest[(y + n - 1) % n * n + x]];
+    let slopes: Vec<[f32; 2]> = (0..n * n).map(|i| slope(i % n, i / n)).collect();
+    let scale = 0.17 / even(slopes.as_flattened());
+    slopes.iter().map(|s| s.map(|v| (v * scale).clamp(-1.0, 1.0))).map(|[x, y]| [x, y, x * x + y * y]).collect()
+}
+
+/// The inverse Fourier sum of `v` (a power of two long), in place.
+fn sum_of_waves(v: &mut [[f32; 2]]) {
+    let n = v.len();
+    let bits = n.trailing_zeros();
+    for i in 0..n {
+        let j = i.reverse_bits() >> (usize::BITS - bits);
+        if i < j {
+            v.swap(i, j);
+        }
+    }
+    let mut half = 1;
+    while half < n {
+        for k in 0..half {
+            let (s, c) = (std::f32::consts::PI * k as f32 / half as f32).sin_cos();
+            for i in (k..n).step_by(half * 2) {
+                let ([a, b], [x, y]) = (v[i], v[i + half]);
+                let t = [x * c - y * s, x * s + y * c];
+                v[i] = [a + t[0], b + t[1]];
+                v[i + half] = [a - t[0], b - t[1]];
+            }
+        }
+        half *= 2;
+    }
+}
+
+/// The grain and the ripples' map as the two layers of a texture, with their
+/// smaller levels (each the mean of four: the ripples' are what is left of
+/// the slope, and of its square).
+fn upload_grain(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::TextureView {
+    let levels = GRAIN.trailing_zeros() + 1;
+    let size = wgpu::Extent3d { width: GRAIN as u32, height: GRAIN as u32, depth_or_array_layers: 2 };
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("water grain"),
+        size,
+        mip_level_count: levels,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let grain: Vec<[f32; 4]> = grain().chunks_exact(4).map(|t| [0, 1, 2, 3].map(|k| t[k] as f32 / 255.0)).collect();
+    let ripples: Vec<[f32; 4]> = ripple_map().iter().map(|r| [r[0] * 0.5 + 0.5, r[1] * 0.5 + 0.5, r[2], 1.0]).collect();
+    for (layer, mut texels) in [grain, ripples].into_iter().enumerate() {
+        let mut side = GRAIN;
+        for level in 0..levels {
+            let bytes: Vec<u8> = texels.as_flattened().iter().map(|v| (v * 255.0).round() as u8).collect();
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo { texture: &texture, mip_level: level, origin: wgpu::Origin3d { x: 0, y: 0, z: layer as u32 }, aspect: wgpu::TextureAspect::All },
+                &bytes,
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(side as u32 * 4), rows_per_image: None },
+                wgpu::Extent3d { width: side as u32, height: side as u32, depth_or_array_layers: 1 },
+            );
+            side /= 2;
+            let of = |x: usize, y: usize| texels[y * side * 2 + x];
+            texels = (0..side * side).map(|i| (i % side * 2, i / side * 2)).map(|(x, y)| std::array::from_fn(|k| (of(x, y)[k] + of(x + 1, y)[k] + of(x, y + 1)[k] + of(x + 1, y + 1)[k]) / 4.0)).collect();
+        }
+    }
+    texture.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() })
+}
 
 /// The largest copy each way before it is halved (`Capture::size_for`).
 const COPY_MOST: (u32, u32) = (2560, 1600);
@@ -180,6 +504,11 @@ pub(crate) struct Water {
     pub(crate) both: Option<[wgpu::RenderPipeline; 2]>,
     copy_layout: wgpu::BindGroupLayout,
     copy: wgpu::RenderPipeline,
+    /// The ripples' map (`Ripples`), the grain (`grain`) and its sampler.
+    touch: (wgpu::Texture, wgpu::TextureView, wgpu::Sampler),
+    /// The loops' bounds, by the chip, and whether it is built into the processor.
+    pub(crate) march: [u32; 4],
+    pub(crate) light: bool,
     /// A texel, bound until the first copy and after `release`.
     blank: wgpu::TextureView,
     /// A depth texel, the mirrored characters' depth while there is none.
@@ -207,7 +536,8 @@ impl Water {
             label: Some("water frame"),
             entries: &[
                 crate::uniform_entry(0, wgpu::ShaderStages::VERTEX_FRAGMENT),
-                crate::uniform_entry(1, fs),
+                // (the vertices too: the sheet raised for the storm's crests)
+                crate::uniform_entry(1, wgpu::ShaderStages::VERTEX_FRAGMENT),
                 texture(2, true),
                 texture(3, false),
                 wgpu::BindGroupLayoutEntry { binding: 4, visibility: fs, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None },
@@ -216,8 +546,37 @@ impl Water {
                 texture(5, true),
                 texture(6, false),
                 wgpu::BindGroupLayoutEntry { binding: 7, visibility: fs, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::NonFiltering), count: None },
+                // the ripples' map, and the grain with its sampler
+                texture(8, true),
+                wgpu::BindGroupLayoutEntry {
+                    ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2Array, multisampled: false },
+                    ..texture(9, true)
+                },
+                wgpu::BindGroupLayoutEntry { binding: 10, visibility: fs, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None },
             ],
         });
+        let touch = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("water ripples"),
+            size: wgpu::Extent3d { width: RIPPLE_CELLS as u32, height: RIPPLE_CELLS as u32, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Snorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let repeat = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("water repeat"),
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            anisotropy_clamp: 4,
+            ..Default::default()
+        });
+        let light = crate::device_info(device).device_type == wgpu::DeviceType::IntegratedGpu;
+        let touch = (touch, upload_grain(device, queue), repeat);
         let uniform = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("water"),
             size: size_of::<WaterUniform>() as u64,
@@ -270,7 +629,7 @@ impl Water {
         // until the first copy: a texel each
         let blank = crate::upload_rgba(device, queue, 1, 1, &[0; 4]);
         let blank_depth = crate::depth_view(device, 1, 1);
-        let bg = Self::group(device, &layout, frame_buf, &uniform, [&blank, &blank, &blank, &blank_depth], [&linear, &nearest]);
+        let bg = Self::group(device, &layout, frame_buf, &uniform, &touch, [&blank, &blank, &blank, &blank_depth], [&linear, &nearest]);
         Water {
             layout,
             bg,
@@ -285,6 +644,9 @@ impl Water {
             both: None,
             copy_layout,
             copy,
+            touch,
+            march: if light { MARCH_LIGHT } else { MARCH },
+            light,
             blank,
             blank_depth,
             mirror_wanted: false,
@@ -295,9 +657,21 @@ impl Water {
         }
     }
 
+    /// The ripples' map as they are now, where they changed.
+    pub(crate) fn touch(&self, queue: &wgpu::Queue, r: &Ripples) {
+        if r.texels.len() == RIPPLE_CELLS * RIPPLE_CELLS && r.new.replace(false) {
+            queue.write_texture(
+                self.touch.0.as_image_copy(),
+                bytemuck::cast_slice(&r.texels),
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(RIPPLE_CELLS as u32 * 4), rows_per_image: None },
+                self.touch.0.size(),
+            );
+        }
+    }
+
     /// `views`: the copy's scene and depth, the mirrored characters' colour
     /// and depth; `samplers`: linear, nearest.
-    fn group(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, frame: &wgpu::Buffer, uniform: &wgpu::Buffer, views: [&wgpu::TextureView; 4], samplers: [&wgpu::Sampler; 2]) -> wgpu::BindGroup {
+    fn group(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, frame: &wgpu::Buffer, uniform: &wgpu::Buffer, touch: &(wgpu::Texture, wgpu::TextureView, wgpu::Sampler), views: [&wgpu::TextureView; 4], samplers: [&wgpu::Sampler; 2]) -> wgpu::BindGroup {
         let [scene, depth, mirror, mirror_depth] = views;
         let [linear, nearest] = samplers;
         device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -312,6 +686,9 @@ impl Water {
                 wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(mirror) },
                 wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(mirror_depth) },
                 wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::Sampler(nearest) },
+                wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(&touch.0.create_view(&Default::default())) },
+                wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::TextureView(&touch.1) },
+                wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::Sampler(&touch.2) },
             ],
         })
     }
@@ -359,7 +736,7 @@ impl Water {
             bind_group_layouts: &[Some(&self.layout), Some(layouts[0]), Some(layouts[1]), Some(layout3)],
             immediate_size: 0,
         });
-        ["fs_lit_water", "fs_lit_water_baked"].map(|fs| crate::model_pipeline(device, &layout, &module, ("vs_lit", fs), 3, false, self.format))
+        ["fs_lit_water", "fs_lit_water_baked"].map(|fs| crate::model_pipeline(device, &layout, &module, ("vs_lit_water", fs), 3, false, self.format))
     }
 
     /// Readies the copy for a world drawn into `target` over `depth`: its
@@ -381,7 +758,7 @@ impl Water {
             let grown = self.capture.as_ref().map_or(copy, |c| (c.size.0.max(copy.0), c.size.1.max(copy.1)));
             let c = Capture::new(device, self.format, grown, self.mirror_wanted);
             let (mirror, mirror_depth) = c.mirror.as_ref().map_or((&self.blank, &self.blank_depth), |(m, d)| (m, d));
-            self.bg = Self::group(device, &self.layout, &self.frame_buf, &self.uniform, [&c.scene, &c.depth, mirror, mirror_depth], [&self.linear, &self.nearest]);
+            self.bg = Self::group(device, &self.layout, &self.frame_buf, &self.uniform, &self.touch, [&c.scene, &c.depth, mirror, mirror_depth], [&self.linear, &self.nearest]);
             self.capture = Some(c);
             self.armed = None;
             remade = true;
@@ -408,7 +785,7 @@ impl Water {
     pub(crate) fn release(&mut self, device: &wgpu::Device) {
         self.capture = None;
         self.armed = None;
-        self.bg = Self::group(device, &self.layout, &self.frame_buf, &self.uniform, [&self.blank, &self.blank, &self.blank, &self.blank_depth], [&self.linear, &self.nearest]);
+        self.bg = Self::group(device, &self.layout, &self.frame_buf, &self.uniform, &self.touch, [&self.blank, &self.blank, &self.blank, &self.blank_depth], [&self.linear, &self.nearest]);
     }
 
     /// The frame's and the copy's sizes when a world drawn into `target`
@@ -453,6 +830,23 @@ impl Water {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A swimmer rides the waves, up and down and never in a jump; one on
+    /// land, deep under or in sheltered water does not.
+    #[test]
+    fn a_swimmer_rides_the_waves() {
+        let eye = glam::Vec3::new(25_215.0, 62.0, 16_590.0);
+        let sea = |open: u8, level| Sea { strength: 1.0, toward: [0.8, 0.6], level, open: Box::new([open; SEA_CELLS * SEA_CELLS]) };
+        let at = |under: f32| glam::Vec3::new(25_225.0, 50.0 - under, 16_600.0);
+        let s = sea(255, Some(50.0));
+        let ride: Vec<f32> = (0..600).map(|k| s.lift(at(1.5), eye, k as f64 / 30.0)).collect();
+        let (low, high) = ride.iter().fold((9.0f32, -9.0f32), |(l, h), &v| (l.min(v), h.max(v)));
+        assert!(low < -0.2 && high > 0.6 && high < 3.0, "from {low} to {high}");
+        assert!(ride.windows(2).all(|w| (w[1] - w[0]).abs() < 0.15), "a jump");
+        for (what, v) in [("on land", s.lift(at(-1.0), eye, 3.0)), ("deep", s.lift(at(9.0), eye, 3.0)), ("sheltered", sea(0, Some(50.0)).lift(at(1.5), eye, 3.0)), ("no water known", sea(255, None).lift(at(1.5), eye, 3.0)), ("the eye at the water", s.lift(at(1.5), glam::Vec3::new(25_215.0, 50.3, 16_590.0), 3.0))] {
+            assert_eq!(v, 0.0, "{what}");
+        }
+    }
 
     #[test]
     fn the_copy_is_the_window_s_size_or_halved_past_it() {

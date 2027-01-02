@@ -136,6 +136,10 @@ pub struct Weather {
     probed: Option<i64>,
     /// Advanced Weather's: what of the storm lies and stands (`tempest`)
     pub tempest: crate::tempest::Tempest,
+    /// the storm's waves on Improved Water (`waves`)
+    pub waves: crate::waves::Waves,
+    /// what moves in the water, and the rain and the sun on it (`ripples`)
+    pub ripples: crate::ripples::Water,
     /// the last `frame`'s eye, and where it looks
     eye: glam::Vec3,
     looks: glam::Vec3,
@@ -221,6 +225,8 @@ impl Weather {
             dust: Default::default(),
             probed: None,
             tempest: Default::default(),
+            waves: Default::default(),
+            ripples: Default::default(),
             eye: glam::Vec3::ZERO,
             looks: glam::Vec3::Z,
         };
@@ -277,6 +283,8 @@ impl Weather {
         self.roof_eased = None;
         self.damp = None;
         self.tempest.forget();
+        self.waves.forget();
+        self.ripples.forget();
         if let Some(g) = &world.grid {
             self.atm.set_sky(&g.profile_blend(&eye.position), true);
             self.first = false;
@@ -323,6 +331,7 @@ impl Weather {
             a.pf48.0
         ) + &format!(", dome {:?}", a.pals.get(&a.sky_sprite).and_then(|p| p.first()).map(|m| m.used().iter().map(|l| (l.texture, l.blend, l.color)).collect::<Vec<_>>()))
             + &format!("; {}", self.tempest.describe())
+            + &format!("; {}; {}", self.waves.describe(), self.ripples.describe())
             + &format!(", dust {} grains {} wisps, ground {:?}", self.dust.grain_count, self.dust.wisp_count, self.dust.ground)
     }
 
@@ -433,7 +442,10 @@ impl Weather {
             roof: self.roof_share,
             outdoors: self.outdoors.intensity.0,
         };
-        self.tempest.frame(world, glam::Vec3::new(at.x.0, at.y.0, at.z.0), falling, time);
+        let feet = glam::Vec3::new(at.x.0, at.y.0, at.z.0);
+        self.waves.frame(world, feet, &falling, self.tempest.loading, time);
+        self.ripples.weather(&falling);
+        self.tempest.frame(world, feet, falling, time);
         // the sand's drops on the sampled sand and wind (none at 0)
         let (e, d) = (eye.position, eye.direction);
         // (Advanced Weather draws its own in their place, `dust_strips`: their

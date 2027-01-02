@@ -240,7 +240,7 @@ fn highest(world: &mut World<Ee>, x: f32, y: f32, z: f32) -> f32 {
 }
 
 /// The same from `top` down to `low`.
-fn highest_in(world: &mut World<Ee>, x: f32, top: f32, low: f32, z: f32) -> f32 {
+pub(crate) fn highest_in(world: &mut World<Ee>, x: f32, top: f32, low: f32, z: f32) -> f32 {
     let top = Vect3::of(x, top, z);
     let mut end = Vect3::of(x, low, z);
     let mut r = CollRay::default();
