@@ -829,6 +829,9 @@ pub struct HudMenus {
     /// The cells the Utility Bars last drew, as `stacked_hits` (in their
     /// own place, `draw_utility`).
     utility_hits: Vec<(usize, i32, [i32; 4])>,
+    /// The menus whose stacked cells were last drawn faint (a server without
+    /// the second bar): drawn, not the d-pad's to stand on (`note_nav`).
+    stacked_off: Vec<usize>,
     equipment_hits: Vec<(usize, i32, [i32; 4])>,
     equipment_hover: Option<i32>,
     /// The Utility Bars' cell the mouse is over (petitions 2926, 2928:
@@ -1021,6 +1024,7 @@ impl Default for HudMenus {
             next: None,
             stacked: false,
             stacked_hits: Vec::new(),
+            stacked_off: Vec::new(),
             utility_hits: Vec::new(),
             equipment_hits: Vec::new(),
             equipment_hover: None,
@@ -1089,10 +1093,19 @@ impl HudMenus {
         let lists: [(u8, &Vec<(usize, i32, [i32; 4])>); 3] = [(0, &self.stacked_hits), (1, &self.equipment_hits), (2, &self.utility_hits)];
         for (kind, hits) in lists {
             for &(m, n, c) in hits {
+                // a cell drawn faint (its bar not the server's) is not stood on
+                if kind == 0 && self.stacked_off.contains(&m) {
+                    continue;
+                }
                 if !self.nav.iter().any(|h| h.0 == m && h.1 == n) {
                     self.nav.push((m, n, f(kind, c)));
                 }
             }
+        }
+        // a third or fourth row's cell no longer drawn (fewer rows, another
+        // interface) is stood on no more
+        if self.pad_cell.is_some_and(|c| !self.nav.iter().any(|h| (h.0, h.1) == c)) {
+            self.pad_cell = None;
         }
     }
 
@@ -1312,6 +1325,7 @@ impl HudMenus {
     fn draw_stacked_inner(&mut self, vui: &Vui, r: &mut dyn Raster, chat_top: i32, left: i32, bars: Bars, layout: Layout, pc_rows: Option<usize>) {
         let pc = pc_rows.is_some();
         self.stacked_hits.clear();
+        self.stacked_off.clear();
         let frame = vui.entry(29);
         let s = stacked_px;
         let (cw, ch) = (s(CELL[0]), s(CELL[1]));
@@ -1343,6 +1357,9 @@ impl HudMenus {
             // the legacy five-slot Ability Bars setting is independent. A
             // non-expansion server still supports only the first five.
             let unavailable = pc && bars.abilities < 2 && menu != 0;
+            if unavailable {
+                self.stacked_off.push(menu);
+            }
             for n in 0..def.count.max(0) {
                 // Packed special slots 252–255 remain reachable in their own
                 // short row above the normal ten-wide block.
@@ -1856,6 +1873,11 @@ impl HudMenus {
 
     /// The ability selected on the bar up, its id (○ or E held on it: `autocast`).
     pub fn selected_ability(&self) -> Option<i64> {
+        // the third and fourth rows' cell the d-pad stands on, as `key` uses it
+        if let Some((m, n)) = self.pad_cell {
+            let e = self.pc_defs.get(m.wrapping_sub(MENUS)).and_then(|d| d.entries.get(n.max(0) as usize)).copied()?;
+            return (e.msg == 0x8060000 && e.icon2 != -1).then_some(e.id);
+        }
         let k = self.up();
         let e = self.defs[k].entries.get(self.menus[k].sel.max(0) as usize).copied()?;
         (e.msg == 0x8060000 && e.icon2 != -1).then_some(e.id)
@@ -2973,6 +2995,25 @@ mod tests {
         assert_eq!(h.key(Key::Use, 0, bars, true, &mut cues), Some((0x8060000, 77)));
         assert_eq!(h.key(Key::Down, 0, bars, true, &mut cues), None);
         assert_eq!((h.pad_cell, h.up(), h.menus[0].sel), (None, 0, 2));
+        // the ability stood on is the one named to hold ○ on, on either kind of row
+        h.defs[0].entries[2] = Entry { icon2: 1, msg: 0x8060000, id: 12, ..Default::default() };
+        h.pc_defs[0].entries[2].icon2 = 1;
+        assert_eq!(h.selected_ability(), Some(12));
+        h.key(Key::Up, 0, bars, true, &mut cues);
+        assert_eq!((h.pad_cell, h.selected_ability()), (Some((MENUS, 2)), Some(77)));
+        // that row no longer drawn: back on the bar
+        h.stacked_hits = (0..5).map(|n| (0, n, [100 + 20 * n, 300, 120 + 20 * n, 320])).collect();
+        h.note_nav(|_, c| c.map(|v| v as f32));
+        assert_eq!((h.pad_cell, h.selected_ability()), (None, Some(12)));
+        // a bar drawn faint is not gone to; the control: the same one not faint
+        h.stacked_hits.extend((0..5).map(|n| (1, n, [200 + 20 * n, 300, 220 + 20 * n, 320])));
+        h.menus[0].sel = 4;
+        h.stacked_off = vec![1];
+        h.note_nav(|_, c| c.map(|v| v as f32));
+        assert_eq!(h.nav_step(Key::Right), Some((0, 0)), "round to the first");
+        h.stacked_off.clear();
+        h.note_nav(|_, c| c.map(|v| v as f32));
+        assert_eq!(h.nav_step(Key::Right), Some((1, 0)));
         // the places not known (the carousel): the keys as before
         h.forget_nav();
         assert_eq!(h.nav_step(Key::Right), None);
