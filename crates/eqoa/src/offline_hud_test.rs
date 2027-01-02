@@ -205,6 +205,31 @@ fn offline_lfg_tab_png() {
     crate::settings::testing::reset(false);
 }
 
+/// Each setup a new character may choose (`playstyle`), on a computer's screen
+/// and a phone's.
+#[test]
+#[ignore = "manual offline GPU fixture: requires local disc and output directory"]
+fn offline_play_styles_png() {
+    use crate::playstyle::Style;
+    let (mut lib, src, output) = offline_assets();
+    let script = crate::viewer::Script { ms: 1000, controls: Default::default() };
+    for (style, phone, size) in [
+        (Style::Pc, false, (1280, 720)), (Style::Controller, false, (1280, 720)), (Style::Original, false, (1280, 720)),
+        (Style::Pc, false, (1024, 768)), (Style::Controller, false, (1024, 768)),
+        (Style::Controller, true, (844, 390)), (Style::Controller, true, (390, 844)),
+    ] {
+        crate::settings::testing::reset(false);
+        crate::settings::set_client(style.apply(crate::settings::client(), phone, phone));
+        assert!(crate::settings::save_hud_layout(style.hud(phone).unwrap_or_default()));
+        crate::hudlayout::testing_reset();
+        let mut p = fixture_play();
+        p.touched = phone;
+        let name = format!("style-{}-{}x{}.png", style.key(), size.0, size.1);
+        crate::viewer::shot_with(&mut lib, &src, None, Some(script), size, output.join(name).to_str().unwrap(), Some(p)).expect("play style capture");
+    }
+    crate::settings::testing::reset(false);
+}
+
 #[test]
 #[ignore = "offline touch editor visual check with a local disc and output directory"]
 fn offline_touch_layout_editor_png() {

@@ -310,8 +310,14 @@ impl Preset {
     }
 
     /// Whether `c`'s rows are this preset's.
+    /// The two limits a new character's setup raises (`playstyle::raised`) do
+    /// not make them Custom.
     pub fn matches(self, c: &ClientOptions) -> bool {
-        self.apply(*c) == *c
+        let p = self.apply(*c);
+        p == *c || [false, true].into_iter().any(|weak| {
+            let r = crate::playstyle::raised(p, weak);
+            ClientOptions { entity_slots: r.entity_slots, spell_effects: r.spell_effects, ..p } == *c
+        })
     }
 
     /// The preset `c`'s rows are, if any (else Custom).

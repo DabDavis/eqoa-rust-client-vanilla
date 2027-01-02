@@ -1940,7 +1940,7 @@ fn modifiers((ctrl, alt, shift): (bool, bool, bool), names: [&str; 3], join: &st
     [ctrl, alt, shift].into_iter().zip(names).filter(|(held, _)| *held).map(|(_, m)| format!("{m}{join}")).collect()
 }
 
-fn display_key(name: &str) -> String {
+pub fn display_key(name: &str) -> String {
     match name {
         "" => "-".into(),
         n if crate::onehand::inner(n) => "-".into(),

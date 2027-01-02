@@ -13,7 +13,7 @@
 
 # The game's own chat commands
 all: You can type /say to speak one line aloud to those near you.
-all: You can type /shout (or /s) to call out to everyone in the zone.
+all: You can type /shout (or /s) to call out to everyone on the server.
 all: You can type /group (or /g) to speak to your group.
 all: You can type /guild (or /gu) to speak to your guild.
 all: You can type /tell (or /t) and a name to send someone a private message.

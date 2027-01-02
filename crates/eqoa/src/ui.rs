@@ -384,6 +384,17 @@ impl UiAssets {
         }
     }
 
+    /// A picture of the client's own into the layer as surface `id`, once.
+    pub fn add_picture(&mut self, ui: &mut Ui, device: &wgpu::Device, queue: &wgpu::Queue, id: u32, picture: impl FnOnce() -> Option<esf::Image>) {
+        if !self.surfaces.contains_key(&id)
+            && let Some(p) = picture()
+        {
+            // opaque: `read_png` gives a picture without alpha the GS's 0x80
+            let rgba: Vec<u8> = p.rgba.as_chunks::<4>().0.iter().flat_map(|c| [c[0], c[1], c[2], 255]).collect();
+            self.surfaces.insert(id, ui.add_texture(device, queue, p.width, p.height, &rgba));
+        }
+    }
+
     /// The white texel solid fills draw with.
     pub fn add_white(&mut self, ui: &mut Ui, device: &wgpu::Device, queue: &wgpu::Queue) {
         self.white = Some(ui.add_texture(device, queue, 1, 1, &[255; 4]));
@@ -402,6 +413,53 @@ impl UiAssets {
     pub fn raster<'a>(&'a self, ui: &'a mut Ui) -> UiRaster<'a> {
         UiRaster { assets: self, ui, glyphs: Default::default(), native_list_scrollbars: true, bars: Vec::new() }
     }
+}
+
+/// `text` broken into lines no wider than `width` (at a space, else at a
+/// character), measured as the window measures (`TextWidth`, the inline
+/// glyphs counted).
+pub(crate) fn wrap(w: &vi::ui::Window, vui: &vi::ui::Vui, r: &dyn vi::ui::Raster, text: &[u16], width: i32) -> Vec<Vec<u16>> {
+    let t = lang::tr(text);
+    let text = t.as_deref().unwrap_or(text);
+    let _keep = lang::keep();
+    let mut out = Vec::new();
+    let mut cur: Vec<u16> = Vec::new();
+    // a word, and in a language without spaces the pieces it may be broken in
+    let words = text.split(|&c| c == b' ' as u16).filter(|w| !w.is_empty()).flat_map(|w| {
+        let pieces: Vec<Vec<u16>> = if lang::on() { crate::language::pieces(&String::from_utf16_lossy(w)).iter().map(|p| vi::ui::wide(p)).collect() } else { vec![w.to_vec()] };
+        pieces.into_iter().enumerate().map(|(k, p)| (k == 0, p))
+    });
+    for (spaced, word) in words {
+        let word = &word[..];
+        let mut next = cur.clone();
+        if !next.is_empty() && spaced {
+            next.push(b' ' as u16);
+        }
+        next.extend_from_slice(word);
+        if cur.is_empty() || w.text_width(vui, r, &next) <= width {
+            cur = next;
+        } else {
+            out.push(std::mem::take(&mut cur));
+            cur = word.to_vec();
+        }
+        // a word wider than the line on its own: cut after the last '/'
+        // that fits (an address), else at the character
+        while w.text_width(vui, r, &cur) > width && cur.len() > 1 {
+            let mut k = cur.len() - 1;
+            while k > 1 && w.text_width(vui, r, &cur[..k]) > width {
+                k -= 1;
+            }
+            if let Some(j) = cur[..k].iter().rposition(|&c| c == b'/' as u16).filter(|&j| j > 0) {
+                k = j + 1;
+            }
+            out.push(cur[..k].to_vec());
+            cur = cur[k..].to_vec();
+        }
+    }
+    if !cur.is_empty() || out.is_empty() {
+        out.push(cur);
+    }
+    out
 }
 
 pub struct UiRaster<'a> {

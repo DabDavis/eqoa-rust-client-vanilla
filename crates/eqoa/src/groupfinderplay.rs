@@ -26,6 +26,23 @@ pub struct GroupFinder {
     keys: Vec<(i32, bool)>,
     /// the start menu's entry as last set (`group_finder_menu`)
     menu: Option<bool>,
+    /// the welcome (`finderwelcome`): still to come on this install (`None`: not asked yet),
+    /// what it waits for, and it is what opens the window
+    welcome: Option<bool>,
+    wait: crate::finderwelcome::Wait,
+    greet: bool,
+}
+
+impl GroupFinder {
+    /// The welcome is up, or about to be: its pictures are wanted.
+    pub fn welcoming(&self) -> bool {
+        self.greet || self.wnd.welcoming()
+    }
+
+    /// The welcome is not to come any more; whether it still was.
+    pub fn welcomed(&mut self) -> bool {
+        self.welcome.replace(false) != Some(false)
+    }
 }
 
 impl Play {
@@ -64,6 +81,7 @@ impl Play {
         if self.session.group_finder {
             self.group_finder.open = true;
             self.group_finder.looking = false;
+            self.group_finder.greet = false;
             self.group_finder.keys.clear();
             self.mode = MODE;
         }
@@ -125,6 +143,41 @@ impl Play {
         self.group_finder_menu();
     }
 
+    /// The tutorial's card tells of the finder (`tutorial`): no welcome after it.
+    pub(super) fn group_finder_welcomed(&mut self) -> bool {
+        self.group_finder.welcomed()
+    }
+
+    /// The welcome, once an install: when the player is alone, looks for no group yet, and
+    /// has stood still a while in the world with nothing up. Never in a run a script plays,
+    /// but where `EQOA_FINDER_WELCOME` asks for it.
+    fn group_finder_welcome(&mut self, now: i64) {
+        if self.group_finder.welcome == Some(false) || !self.session.group_finder || self.tutorial.on() {
+            return;
+        }
+        let asked = std::env::var_os("EQOA_FINDER_WELCOME").is_some();
+        let due = *self.group_finder.welcome.get_or_insert_with(|| asked || crate::input::by_hand() && std::env::var_os("EQOA_OFFSCREEN").is_none() && crate::settings::finder_welcome_due());
+        if !due {
+            return;
+        }
+        let s = &self.group_finder.data.standing;
+        let free = s.alone() && s.looking.is_none() && !self.group.in_group && self.group.invites.is_empty() && crate::settings::client().finder_button && !self.loading_up() && self.quiet();
+        if self.group_finder.wait.over(free, self.last_pos, now) {
+            self.greet_group_finder();
+        }
+    }
+
+    /// The welcome up, and kept as shown: another window of the game open beside this one, or
+    /// a crash under it, does not show it again.
+    pub(super) fn greet_group_finder(&mut self) {
+        self.group_finder.welcome = Some(false);
+        if !crate::settings::finder_welcome_seen() {
+            eprintln!("play: the group finder's welcome could not be kept as shown");
+        }
+        self.open_group_finder();
+        self.group_finder.greet = self.mode == MODE;
+    }
+
     /// The window's open, keys and drawing, and what it asks; its close goes back
     /// to play. The server is told as it opens and as it goes, whatever took it
     /// down.
@@ -134,11 +187,13 @@ impl Play {
         if self.mode == MODE && self.group_finder.wnd.idle() && !self.group.in_group && !self.group.invites.is_empty() {
             self.mode = 0;
         }
+        let now = vui.time;
+        self.group_finder_welcome(now);
         let up = self.mode == MODE;
         if !up && !self.group_finder.told {
+            self.group_finder.greet = false;
             return;
         }
-        let now = vui.time;
         let range = self.lfg_range();
         let v = View { now, level: self.dump.player.level as i32, range };
         let g = &mut self.group_finder;
@@ -148,7 +203,9 @@ impl Play {
             self.session.send(&ask_open(up));
         }
         if std::mem::take(&mut g.open) {
-            if std::mem::take(&mut g.looking) {
+            if std::mem::take(&mut g.greet) {
+                g.wnd.open_welcome(vui, r, &g.data, &v);
+            } else if std::mem::take(&mut g.looking) {
                 g.wnd.open_looking(vui, r, &g.data, &v);
             } else {
                 g.wnd.open(vui, r, &g.data, &v);
@@ -279,6 +336,39 @@ mod tests {
         p.run_group_finder(&vui, &mut r);
         p.run_group_finder(&vui, &mut r);
         assert_eq!(p.mode, 0);
+    }
+
+    /// The welcome comes to one alone who has stood still with nothing up, and once: kept, it
+    /// is not due again. The controls: no finder, one on the list already, one in a group, or
+    /// a window up, and it waits.
+    #[test]
+    fn the_welcome_comes_once() {
+        let mut p = play();
+        let (mut vui, mut r) = (crate::pointer::testing::vui(), crate::pointer::testing::NullRaster);
+        let mut wait = |p: &mut super::Play| {
+            for _ in 0..3 {
+                vui.time += 4000;
+                p.run_group_finder(&vui, &mut r);
+            }
+            p.group_finder.welcoming()
+        };
+        p.group_finder.welcome = Some(true); // as on an install that has not seen it
+        p.loading.wait = None; // in the world
+        assert!(crate::settings::finder_welcome_due() && !wait(&mut p), "no finder");
+        p.session.group_finder = true;
+        p.group_finder_data(&tests::standing(&Standing { may: true, looking: Some(true), ..Default::default() }));
+        assert!(!wait(&mut p), "on the list");
+        p.group_finder_data(&tests::standing(&Standing { may: true, ..Default::default() }));
+        p.group.in_group = true;
+        assert!(!wait(&mut p), "in a group");
+        p.group.in_group = false;
+        p.mode = 5;
+        assert!(!wait(&mut p), "a window up");
+        p.mode = 0;
+        assert!(wait(&mut p) && p.group_finder_owns());
+        assert!(!crate::settings::finder_welcome_due(), "kept as it comes");
+        p.group_finder_key(crate::pointer::key::TRIANGLE, true);
+        assert!(!wait(&mut p) && p.mode == 0, "Not now, and not again");
     }
 
     /// A group begun without an invitation: the roster after the server's word makes

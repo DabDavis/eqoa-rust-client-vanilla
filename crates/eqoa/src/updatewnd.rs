@@ -14,6 +14,7 @@
 //! never a click on what is behind it (`pointer`). Left alone it goes
 //! (`update::BOX_MS`), a Later.
 
+use crate::ui::wrap;
 use crate::update::{Section, WhatsNew};
 use vi::ui::{Raster, UI_COLORS, Vui, Window, wide};
 
@@ -98,53 +99,6 @@ fn note(s: &str) -> Vec<u16> {
     }
     let t = crate::language::paragraph(s).or_else(|| s.split_once(" \u{b7} ").and_then(|(date, title)| Some(format!("{date} \u{b7} {}", crate::language::paragraph(title)?))));
     ui_text(t.as_deref().unwrap_or(s))
-}
-
-/// `text` broken into lines no wider than `width` (at a space, else at a
-/// character), measured as the window measures (`TextWidth`, the inline
-/// glyphs counted).
-fn wrap(w: &Window, vui: &Vui, r: &dyn Raster, text: &[u16], width: i32) -> Vec<Vec<u16>> {
-    let t = lang::tr(text);
-    let text = t.as_deref().unwrap_or(text);
-    let _keep = lang::keep();
-    let mut out = Vec::new();
-    let mut cur: Vec<u16> = Vec::new();
-    // a word, and in a language without spaces the pieces it may be broken in
-    let words = text.split(|&c| c == b' ' as u16).filter(|w| !w.is_empty()).flat_map(|w| {
-        let pieces: Vec<Vec<u16>> = if lang::on() { crate::language::pieces(&String::from_utf16_lossy(w)).iter().map(|p| wide(p)).collect() } else { vec![w.to_vec()] };
-        pieces.into_iter().enumerate().map(|(k, p)| (k == 0, p))
-    });
-    for (spaced, word) in words {
-        let word = &word[..];
-        let mut next = cur.clone();
-        if !next.is_empty() && spaced {
-            next.push(b' ' as u16);
-        }
-        next.extend_from_slice(word);
-        if cur.is_empty() || w.text_width(vui, r, &next) <= width {
-            cur = next;
-        } else {
-            out.push(std::mem::take(&mut cur));
-            cur = word.to_vec();
-        }
-        // a word wider than the line on its own: cut after the last '/'
-        // that fits (an address), else at the character
-        while w.text_width(vui, r, &cur) > width && cur.len() > 1 {
-            let mut k = cur.len() - 1;
-            while k > 1 && w.text_width(vui, r, &cur[..k]) > width {
-                k -= 1;
-            }
-            if let Some(j) = cur[..k].iter().rposition(|&c| c == b'/' as u16).filter(|&j| j > 0) {
-                k = j + 1;
-            }
-            out.push(cur[..k].to_vec());
-            cur = cur[k..].to_vec();
-        }
-    }
-    if !cur.is_empty() || out.is_empty() {
-        out.push(cur);
-    }
-    out
 }
 
 impl NotesWnd {

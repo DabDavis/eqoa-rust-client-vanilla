@@ -3512,6 +3512,9 @@ struct App {
     one_axis: crate::input::OneAxis,
     /// One-Handed Mode's half controller (`onehand`), and the way its stick is pushed
     pad_hand: crate::onehand::PadHand,
+    /// Select down, and the tutorial's card's (`tutorial`)
+    tutorial_select: bool,
+    tutorial_has: bool,
     pad_pushed: Option<usize>,
     /// keys it holds down for a moment, until when
     hand_holds: Vec<(&'static str, Instant)>,
@@ -3765,7 +3768,7 @@ fn run_app(lib: Library, source: Source, play: Option<crate::play::Play>, pendin
         mouse_keys: Vec::new(),
         wheel_notches: Default::default(),
         pad_edge: Default::default(),
-        one_axis: Default::default(), pad_hand: Default::default(), pad_pushed: None, hand_holds: Vec::new(),
+        one_axis: Default::default(), pad_hand: Default::default(), tutorial_select: false, tutorial_has: false, pad_pushed: None, hand_holds: Vec::new(),
         macro_run: Default::default(),
         macro_frame: false,
         run_hold: Default::default(),
@@ -4487,6 +4490,7 @@ impl App {
         // a controller in use: the touch screen's pad goes
         if report.buttons != 0 || report.sticks.iter().any(|v| v.abs() > 0.5) {
             self.touch.hide();
+            crate::tutorial::used(crate::tutorial::Device::Pad);
         }
         if let Some(s) = &self.pad_script {
             report.merge(&s.at(self.clock.elapsed().as_millis() as i64));
@@ -4501,6 +4505,16 @@ impl App {
         let capturing = capture.is_some();
         if let (Some(p), Some(g)) = (self.play.as_mut(), self.gfx.as_ref()) {
             p.hud_pad(&mut report, (g.config.width, g.config.height), self.clock.elapsed().as_millis() as i64, capturing);
+        }
+        // Select while the tutorial's card is up: the card's (`tutorial`)
+        let select = !capturing && report.buttons & crate::input::bit::SELECT != 0;
+        if select != self.tutorial_select {
+            self.tutorial_select = select;
+            let now = self.clock.elapsed().as_millis() as i64;
+            self.tutorial_has = self.play.as_mut().is_some_and(|p| p.tutorial_button(select, now)) && select;
+        }
+        if self.tutorial_has {
+            report.buttons &= !crate::input::bit::SELECT;
         }
         // a one-handed layout's half (`onehand::PadHand`): its stick walks, and
         // with a window up its buttons are the window's
@@ -5376,6 +5390,7 @@ impl App {
         if phase == Phase::Started {
             self.pad_last = false;
         }
+        crate::tutorial::used(crate::tutorial::Device::Touch);
         // A touch on a controller-opened chat's text brings the device's
         // keyboard up: a browser shows it only during the gesture, before a
         // queued touchpad click is handled in the next frame.
@@ -6127,6 +6142,7 @@ impl App {
         self.arrival_pad(report.buttons);
         if report.buttons != 0 || report.sticks.iter().any(|v| v.abs() > 0.5) {
             self.touch.hide();
+            crate::tutorial::used(crate::tutorial::Device::Pad);
         }
         if let Some(s) = &self.pad_script {
             report.merge(&s.at(self.clock.elapsed().as_millis() as i64));
@@ -6514,6 +6530,13 @@ impl App {
             }
         }
         if crate::onehand::on() && self.one_hand_keys(&event) {
+            return;
+        }
+        // Backspace, free in play: the tutorial's card's (`tutorial`)
+        if event.logical_key == Key::Named(NamedKey::Backspace)
+            && let Some(p) = self.play.as_mut()
+            && (event.repeat && p.tutorial_up() || !event.repeat && p.tutorial_button(event.state == ElementState::Pressed, self.clock.elapsed().as_millis() as i64))
+        {
             return;
         }
         // F9 (`era`): the art swapped, whatever window is up
@@ -8358,6 +8381,7 @@ impl App {
         // options' Keyboard Compact holds for a controller's R3 too)
         if pressed && !is_synthetic {
             crate::editbox::keyboard_pressed();
+            crate::tutorial::used(crate::tutorial::Device::Keys);
         }
         if self.leaving() {
             self.leave_play(el);

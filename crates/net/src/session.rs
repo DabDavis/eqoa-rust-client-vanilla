@@ -527,6 +527,10 @@ pub const OP_GROUP_FINDER: u16 = 0x7EDA;
 /// Its lists and asks, both ways, a u8 first saying which
 /// (`groupfinder::Finder::recv`, `groupfinder::FinderUp::ask`).
 pub const OP_GROUP_FINDER_DATA: u16 = 0x7EDB;
+/// The new player's guide, go-eqoa-server's own and not the live client's: at world entry the
+/// server offers (1) to keep its welcome boxes to itself, and the client answers 1 while the
+/// character has the client's guide on and 0 while not (`agree_tutorial`). A PS2 ignores it.
+pub const OP_TUTORIAL: u16 = 0x7EDC;
 /// go-eqoa-server's own, no retail message either: the chess tables (`chess`), a u32
 /// after the opcode. The server offers them (1) once the player is in the world; this
 /// client answers 1 at once and opens the board as the player talks to a table. A PS2
@@ -2096,6 +2100,9 @@ pub struct Session {
     /// and the set it last sent ([`OP_POWER_BARS_DATA`]: ids and power of
     /// 255).
     pub power_bars_offer: bool,
+    /// The server's [`OP_TUTORIAL`] offer, and what it was last told
+    tutorial_offer: bool,
+    tutorial_told: Option<bool>,
     power_bars_asked: Option<bool>,
     pub power_bars: Vec<(u32, u8)>,
     /// Whether the server offered the regional weather on this connection
@@ -2472,6 +2479,8 @@ impl Session {
             raid_roster_offer: false,
             raid_roster_asked: None,
             power_bars_offer: false,
+            tutorial_offer: false,
+            tutorial_told: None,
             power_bars_asked: None,
             power_bars: Vec::new(),
             weather_offer: false,
@@ -2750,6 +2759,17 @@ impl Session {
         }
         self.power_bars_asked = Some(want);
         self.send_op_int(OP_POWER_BARS, want as u32);
+    }
+
+    /// The guide for new players: a server that offered to hold its own welcome
+    /// ([`OP_TUTORIAL`]) is told whether this character has it on, at once and
+    /// whenever that changes; one that made no offer is told nothing.
+    pub fn agree_tutorial(&mut self, on: bool) {
+        if !self.tutorial_offer || self.tutorial_told == Some(on) {
+            return;
+        }
+        self.tutorial_told = Some(on);
+        self.send_op_int(OP_TUTORIAL, on as u32);
     }
 
     /// The regional weather: a server that offered it ([`OP_WEATHER`]) is
@@ -3684,6 +3704,8 @@ impl Session {
                 self.quest_marks_asked = None;
                 // others' power: offered again at the next world entry
                 self.power_bars_offer = false;
+                self.tutorial_offer = false;
+                self.tutorial_told = None;
                 self.power_bars_asked = None;
                 self.power_bars.clear();
                 // the regional weather: offered again at the next world entry
@@ -4385,6 +4407,14 @@ impl Session {
             OP_MEMBER_INVITES => {
                 if r.u32() != 0 && !r.error {
                     self.member_invites = true;
+                }
+            }
+            OP_TUTORIAL => {
+                // an offer (again at every world entry): told afresh
+                r.u32();
+                if !r.error {
+                    self.tutorial_offer = true;
+                    self.tutorial_told = None;
                 }
             }
             OP_POWER_BARS => {
@@ -6664,6 +6694,35 @@ mod tests {
         assert!(!s.power_bars_offer && s.power_bars.is_empty(), "a new connection, no offer yet");
         s.agree_power_bars(true);
         assert_eq!(answers(&mut s), [], "and nothing asked");
+    }
+
+    // go-eqoa-server's 0x7EDC offer: nothing said before it, the guide's state once and as it
+    // changes, and again at each offer (a world entry's).
+    #[test]
+    fn tutorial_offer_and_answer() {
+        let sent = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let mut s = Session::connect_with(Box::new(Rec(sent.clone())), ([127, 0, 0, 1], 40000), ([127, 0, 0, 1], 10070), "test", [0; 32]).unwrap();
+        let answers = |s: &mut Session| -> Vec<Vec<u8>> {
+            s.flush();
+            let m = sent.borrow().iter().flat_map(|d| messages(d)).map(|(_, d)| d).filter(|d| d.starts_with(&[0xDC, 0x7E])).collect();
+            sent.borrow_mut().clear();
+            m
+        };
+        let (offer, on, off) = (vec![0xDC, 0x7E, 1, 0, 0, 0], vec![0xDC, 0x7E, 1, 0, 0, 0], vec![0xDC, 0x7E, 0, 0, 0, 0]);
+        s.agree_tutorial(true);
+        assert!(answers(&mut s).is_empty(), "no offer, nothing said");
+        deliver(&mut s, drdp::TYPE_GUARANTEED, offer.clone());
+        s.agree_tutorial(true);
+        s.agree_tutorial(true);
+        assert_eq!(answers(&mut s), [on.clone()], "once");
+        s.agree_tutorial(false);
+        assert_eq!(answers(&mut s), [off.clone()]);
+        deliver(&mut s, drdp::TYPE_GUARANTEED, offer);
+        s.agree_tutorial(false);
+        assert_eq!(answers(&mut s), [off], "a new offer");
+        deliver(&mut s, drdp::TYPE_CONNECT, Vec::new());
+        s.agree_tutorial(true);
+        assert!(answers(&mut s).is_empty(), "a new connection");
     }
 
     // go-eqoa-server's 0x7E93 weather offer: nothing asked before it, the

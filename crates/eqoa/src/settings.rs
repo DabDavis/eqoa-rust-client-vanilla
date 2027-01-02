@@ -54,6 +54,7 @@
 //! or the device's own graphics, and put in place where each is kept here.
 
 use crate::options::GameOptions;
+use crate::playstyle::Style;
 use std::cell::Cell;
 use vi::fpu::{Ee, F};
 
@@ -602,11 +603,21 @@ pub fn set_character(id: i64, name: &str) {
         return;
     }
     let had = ["game", "client"].iter().any(|w| store::read(&account_file(&key, w)).is_some());
+    // how it is to be played, chosen as it was made (`playstyle`)
+    let style = take_play_style(name).filter(|&s| s != Style::Same);
     let start: Vec<(&str, Vec<u8>)> = if had {
         Vec::new()
     } else {
         CHARACTER_FILES.into_iter().filter_map(|w| {
             let b = match w {
+                "client" if style.is_some() => {
+                    let c = read_client();
+                    let weak = recommended() == crate::presets::Preset::Low || crate::presets::Preset::of(&c) == Some(crate::presets::Preset::Low);
+                    style.map(|s| s.apply(c, crate::playstyle::phone(), weak).rows_text().into_bytes())
+                }
+                "hud" if style.is_some() => style.and_then(|s| s.hud(crate::playstyle::phone())).map(|h| h.as_bytes().to_vec()),
+                // a setup's HUD stands where it was made to, not where the last character dragged its own
+                _ if style.is_some() && w != "game" => None,
                 "game" => settings_read(w).or_else(game_card).and_then(|b| GameOptions::from_card(&b)).map(|o| o.to_card().to_vec()),
                 "client" => Some(read_client().rows_text().into_bytes()),
                 "hud" | "hud-pc" => kept_layout(w),
@@ -625,6 +636,47 @@ pub fn set_character(id: i64, name: &str) {
     bump_generation();
     #[cfg(target_arch = "wasm32")]
     crate::web::keyboard_profile(pc_mode());
+}
+
+const PLAY_STYLE_FILE: &str = "play-style";
+
+fn play_styles() -> Vec<(String, Style)> {
+    let text = account_read(PLAY_STYLE_FILE).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+    text.lines().filter_map(|l| l.split_once('=')).filter_map(|(n, s)| Some((n.to_string(), Style::from_key(s)?))).collect()
+}
+
+fn write_play_styles(all: &[(String, Style)]) -> Result<(), String> {
+    account_write(PLAY_STYLE_FILE, all.iter().map(|(n, s)| format!("{n}={}\n", s.key())).collect::<String>().as_bytes())
+}
+
+/// Keeps how the character just made is to be played, by its name until it is
+/// first in the world (`set_character`; the game may be closed before then).
+pub fn keep_play_style(name: &str, style: Style) {
+    let name = account_name("", name);
+    let mut all = play_styles();
+    all.retain(|(n, _)| *n != name);
+    all.push((name, style));
+    if let Err(e) = write_play_styles(&all) {
+        crate::say(&format!("how the new character is played was not kept: {e}"));
+    }
+}
+
+/// The choice kept for `name`, taken: it is put on once.
+fn take_play_style(name: &str) -> Option<Style> {
+    let name = account_name("", name);
+    let mut all = play_styles();
+    let at = all.iter().position(|(n, _)| *n == name)?;
+    let (_, style) = all.remove(at);
+    if let Err(e) = write_play_styles(&all) {
+        crate::say(&format!("how the new character is played was not cleared: {e}"));
+    }
+    Some(style)
+}
+
+/// Whether a character of this account was played here before, whose settings a
+/// new one may have.
+pub fn has_last_character() -> bool {
+    character_key().is_some()
 }
 
 /// A login (`server`, the login name): from now the options are this
@@ -687,6 +739,29 @@ pub fn account_notice_due() -> bool {
 pub fn account_notice_seen() {
     set_noticed();
     let _ = store::write(NOTICE_FILE, b"seen\n");
+}
+
+/// The group finder's welcome (`finderwelcome`) has not been shown on this install.
+const FINDER_WELCOME_FILE: &str = "group-finder-welcome.opt";
+
+pub fn finder_welcome_due() -> bool {
+    store::read(FINDER_WELCOME_FILE).is_none()
+}
+
+/// It is up: never again, on any character. False when that could not be kept.
+pub fn finder_welcome_seen() -> bool {
+    store::write(FINDER_WELCOME_FILE, b"seen\n").is_ok()
+}
+
+/// The new player's tutorial (`tutorial`): the characters that have one, a line each.
+const TUTORIAL_FILE: &str = "tutorial.opt";
+
+pub fn tutorial_kept() -> String {
+    store::read(TUTORIAL_FILE).and_then(|b| String::from_utf8(b).ok()).unwrap_or_default()
+}
+
+pub fn keep_tutorial(s: &str) -> bool {
+    store::write(TUTORIAL_FILE, s.as_bytes()).is_ok()
 }
 
 // ---- Graphics Preset by the device (`presets`) ---------------------------------------
@@ -4436,7 +4511,7 @@ impl ClientOptions {
         }
     }
 
-    fn first_pc(self) -> Self {
+    pub(crate) fn first_pc(self) -> Self {
         let mut routes = self.chat_tabs;
         // LFG's tab is there from the start, and is no choice of tabs
         let lfg = crate::chat::Kind::Lfg.index();
@@ -7494,6 +7569,48 @@ mod tests {
         assert_eq!((pc_mode(), client().camera_distance), (false, 14));
         set_character(2361, "Zarkisx");
         assert_eq!((pc_mode(), client().camera_distance, game_options()), (true, 30, GameOptions::default()));
+        testing::reset(false);
+    }
+
+    /// The setup chosen as a character was made is put on at its first entry,
+    /// over what the last character left, and never again; its HUD is not the
+    /// last one's. The control: the same with nothing chosen.
+    #[test]
+    fn a_new_characters_setup_is_put_on_once() {
+        testing::reset(false);
+        set_account("live", "zark");
+        set_character(1, "Old");
+        set_ui_mode(true).unwrap();
+        set_client(ClientOptions { brightness: 3, pc_action_rows: 1, ..kept_client() });
+        assert!(save(&changed()) && save_hud_layout("chat r 5 b 5\n"));
+        assert!(has_last_character());
+        keep_play_style("Padder", Style::Pc);
+        keep_play_style("Padder", Style::Controller);
+        restart();
+        set_account("live", "zark");
+        set_character(2, "Padder");
+        assert_eq!((pc_mode(), ability_bars(), client().brightness, game_options()), (false, 3, 3, changed()), "kept over a restart, the later choice");
+        assert!(stacked_bars());
+        assert_eq!(hud_layout(), Style::Controller.hud(false).unwrap(), "its own, not the last one's");
+        // the player's own change stays at the next entry
+        set_client(ClientOptions { ability_bars: 2, ..kept_client() });
+        assert!(save(&changed()));
+        set_character(1, "Old");
+        set_character(2, "Padder");
+        assert_eq!(ability_bars(), 2);
+        // the one played before is as it was
+        set_character(1, "Old");
+        assert!(pc_mode() && client().pc_action_rows == 1 && hud_layout() == "chat r 5 b 5\n");
+        keep_play_style("Plain", Style::Original);
+        set_character(3, "Plain");
+        assert!(!pc_mode() && ability_bars() == ABILITY_BARS_GAME && !stacked_bars());
+        set_character(1, "Old");
+        keep_play_style("Twin", Style::Same);
+        for (id, name) in [(4, "Twin"), (5, "Unasked")] {
+            set_character(1, "Old");
+            set_character(id, name);
+            assert!(pc_mode() && client().pc_action_rows == 1 && hud_layout() == "chat r 5 b 5\n", "{name}");
+        }
         testing::reset(false);
     }
 
