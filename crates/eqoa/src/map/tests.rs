@@ -16,13 +16,13 @@ fn it_opens_on_the_player_and_triangle_closes_it() {
     assert!(m.key(key::TRIANGLE, true));
     assert!(!m.open);
     assert!(!m.key(key::CROSS, true), "the control: not up, not the map's");
-    // Start is the list of places' (`places`): opened and closed again, the
-    // map up through both; △ with the list up closes the list alone
+    // Start is More's (`panel::MORE`): opened and closed again, the map up
+    // through both; △ with a list up closes the list alone
     m.show();
     m.key(key::START, true);
-    assert!(m.open && m.places.open);
+    assert!(m.open && m.panel.more.is_some());
     m.key(key::START, true);
-    assert!(m.open && !m.places.open);
+    assert!(m.open && m.panel.more.is_none());
     m.key(KEY_PLACES, true);
     assert!(m.places.open);
     m.key(key::TRIANGLE, true);
@@ -41,7 +41,7 @@ fn a_town_of_the_players_world_is_shown_close_in() {
     let mut m = up(size);
     m.names.names[0] = Some(1);
     m.names.names[1] = Some(2);
-    m.key(key::START, true);
+    m.key(KEY_PLACES, true);
     assert_eq!(m.places.sel, 0, "on Where I am");
     let rows = m.place_rows();
     assert_eq!(rows[..3], [places::Row::Here, places::Row::World(0), places::Row::Town(rows.iter().find_map(|r| if let places::Row::Town(t) = r { Some(*t) } else { None }).unwrap())]);
@@ -54,9 +54,9 @@ fn a_town_of_the_players_world_is_shown_close_in() {
     let v = m.view.unwrap();
     assert!(!m.places.open && !m.follow && m.shown.is_none() && m.home.is_none());
     assert_eq!((v.center, v.scale), ([25270.0, 15710.0], places::TOWN_SCALE));
-    m.key(key::CROSS, true);
+    m.key(key::R3, true);
     assert!(m.follow);
-    m.key(key::DOWN, true);
+    m.keyboard_key("down", true, false);
     assert!(m.held[1], "the control: without the list, down pans");
 }
 
@@ -72,7 +72,7 @@ fn another_world_is_shown_and_the_players_comes_back() {
     m.names.names[0] = Some(1);
     m.names.names[1] = Some(2);
     let left = m.view.unwrap();
-    m.key(key::START, true);
+    m.key(KEY_PLACES, true);
     let rows = m.place_rows();
     let rathe = rows.iter().position(|&r| r == places::Row::World(1)).unwrap();
     m.key(KEY_PLACE_ROW + rathe as i32, true);
@@ -95,36 +95,36 @@ fn another_world_is_shown_and_the_players_comes_back() {
     assert_eq!(m.view.unwrap().center, left.center, "the control: the player's view as it was left");
 }
 
-/// R1 zooms in a step and L1 out, from the middle; the steps stop at the
+/// + zooms in a step and - out, from the middle; the steps stop at the
 /// limits: in to a world unit a pixel, out to the whole world. The
 /// control: a step's factor.
 #[test]
-fn the_shoulders_zoom_a_step_within_the_limits() {
+fn the_buttons_zoom_a_step_within_the_limits() {
     let size = (1280, 720);
     let mut m = up(size);
     let s0 = m.view.unwrap().scale;
-    m.key(key::R1, true);
+    m.key(KEY_IN, true);
     m.steer(size, 0.0, [0.0; 4], None);
     assert!((m.view.unwrap().scale - s0 / ZOOM_STEP).abs() < 1e-4);
-    m.key(key::L1, true);
-    m.key(key::L1, true);
+    m.key(KEY_OUT, true);
+    m.key(KEY_OUT, true);
     m.steer(size, 0.0, [0.0; 4], None);
     assert!((m.view.unwrap().scale - s0 * ZOOM_STEP).abs() < 1e-3);
     assert_ne!(m.view.unwrap().scale, s0, "the control");
     let (lo, hi) = view::limits(m.world.as_ref().unwrap().builder.cells.extent(), size);
     for _ in 0..60 {
-        m.key(key::R1, true);
+        m.key(KEY_IN, true);
     }
     m.steer(size, 0.0, [0.0; 4], None);
     assert_eq!(m.view.unwrap().scale, lo);
     for _ in 0..60 {
-        m.key(key::L1, true);
+        m.key(KEY_OUT, true);
     }
     m.steer(size, 0.0, [0.0; 4], None);
     assert_eq!(m.view.unwrap().scale, hi);
 }
 
-/// A held d-pad arm pans by the time it is held, the same in a second at 30
+/// A held arrow pans by the time it is held, the same in a second at 30
 /// frames and at 165 (the clock's, not the frames'); it stops following the
 /// player; ✕ follows again. The control: a pan by the frame, not the time,
 /// goes 5.5 times as far at 165.
@@ -133,11 +133,11 @@ fn a_held_pan_goes_by_the_clock() {
     let size = (1564, 857);
     let held_for_a_second = |hz: u32| {
         let mut m = up(size);
-        m.key(key::RIGHT, true);
+        m.key(KEY_PAN + 3, true);
         for _ in 0..hz {
             m.steer(size, 1.0 / hz as f32, [0.0; 4], Some(FREEPORT));
         }
-        m.key(key::RIGHT, false);
+        m.key(KEY_PAN + 3, false);
         m.steer(size, 1.0 / hz as f32, [0.0; 4], Some(FREEPORT));
         (m.view.unwrap().center[0] - FREEPORT[0], m.follow)
     };
@@ -150,13 +150,13 @@ fn a_held_pan_goes_by_the_clock() {
     let by_frame = |hz: u32| hz as f32 * PAN_RATE * size.1 as f32 / 30.0;
     assert!(by_frame(165) / by_frame(30) > 5.0, "the control");
     let mut m = up(size);
-    m.key(key::DOWN, true);
+    m.key(KEY_PAN + 1, true);
     m.steer(size, 0.5, [0.0; 4], Some(FREEPORT));
     assert!(m.view.unwrap().center[1] > FREEPORT[1], "down is south, +z");
-    m.key(key::DOWN, false);
-    m.key(key::CROSS, true);
+    m.key(KEY_PAN + 1, false);
+    m.key(KEY_FIND, true);
     m.steer(size, 0.016, [0.0; 4], Some([20000.0, 9000.0]));
-    assert_eq!(m.view.unwrap().center, [20000.0, 9000.0], "✕: back to the player, following");
+    assert_eq!(m.view.unwrap().center, [20000.0, 9000.0], "Find me: back to the player, following");
 }
 
 /// The left stick pans (pushed up, north), the right stick zooms (pushed
@@ -563,7 +563,7 @@ fn square_held_is_the_groups() {
 }
 
 /// A click with Shift held asks the group to be told of the spot under it
-/// (a coach's own spot on its horseshoe), and leaves the player's waypoint
+/// (a coach's own spot on its horse), and leaves the player's waypoint
 /// be; a finger held still asks the same (`long_press`), but not on the
 /// chrome's buttons; off the world's edge nothing. The control: the same
 /// click without Shift puts the player's own.
@@ -602,7 +602,7 @@ fn shift_and_a_click_or_a_finger_held_tell_the_group() {
 
 /// A GM's click with Ctrl held, while the server offers travel by the map,
 /// asks to travel to the spot under it (a coach's own spot on its
-/// horseshoe), and leaves the waypoints be; a finger's tap never travels. The
+/// horse), and leaves the waypoints be; a finger's tap never travels. The
 /// controls: Ctrl without the offer is a click (the player's own waypoint),
 /// the offer without Ctrl a click too, and off the world's edge nothing.
 #[test]
@@ -828,7 +828,7 @@ fn reaching_the_waypoint_takes_it_away() {
     assert_eq!(m.waypoint(0), None, "reached");
 }
 
-/// The markers answer the pointer: the mouse over Coachman Ronks's horseshoe
+/// The markers answer the pointer: the mouse over Coachman Ronks's horse
 /// shows its card and off every marker none; a finger's tap shows the card and
 /// puts no waypoint, a second tap puts the waypoint on the coach, a click on a
 /// camp at once; the pad's middle cross over a marker shows its card once the
@@ -849,7 +849,7 @@ fn the_markers_answer_the_pointer() {
     m.mouse_moved(p);
     assert_eq!(m.card_marker(true), Some(Marker::Coach(ronks)), "the mouse over it");
     let empty = [40.0, 680.0];
-    assert_eq!(markers::under(0, v, size, empty, true), None, "a corner with no marker");
+    assert_eq!(markers::under(0, v, size, empty, true, m.shown_now()), None, "a corner with no marker");
     m.mouse_moved(empty);
     assert_eq!(m.card_marker(true), None, "off every marker");
     m.let_go();
@@ -872,51 +872,17 @@ fn the_markers_answer_the_pointer() {
     assert_eq!(m.card_marker(true), None, "with a keyboard in use, its mouse decides");
     m.view = Some(v);
     m.follow = true;
-    // hidden: X is ○
-    assert_eq!(keyboard("x"), Some((key::CIRCLE, Hold::Once)));
-    assert!(m.key(key::CIRCLE, true));
+    // hidden: X
+    assert_eq!(keyboard("x"), Some((KEY_MARKERS, Hold::Once)));
+    assert!(m.key(KEY_MARKERS, true));
     assert!(!crate::settings::map_markers(), "hidden, and kept");
     m.mouse_moved(p);
     assert_eq!(m.card_marker(true), None, "hidden: no card");
     m.click([p[0] + 5.0, p[1]], false);
     let put = m.waypoint(0).unwrap();
     assert!(near(put, v.to_world(size, [p[0] + 5.0, p[1]]), 1e-3) && !near(put, at, 1.0), "the control: put where clicked, {put:?}");
-    m.key(key::CIRCLE, true);
+    m.key(KEY_MARKERS, true);
     assert!(crate::settings::map_markers(), "shown again");
-}
-
-/// The horseshoe comes off the disc once: the builder keeps it out of a zone
-/// it reads while it is wanted, and not when it is not (the control).
-#[test]
-fn the_builder_keeps_the_stable_signs_horseshoe() {
-    let mut b = build::Builder::new(WORLD_FILE, &tunaria(), None, None);
-    let zone = |with: bool| {
-        // a zone's records with one surface: the sign's horseshoe, or another
-        let id = if with { markers::ICON } else { 0x1234_5678 };
-        let mut body = Vec::new();
-        for v in [id, 2, 2, 1, 1, 1] {
-            body.extend_from_slice(&v.to_le_bytes());
-        }
-        body.extend_from_slice(&[255, 255, 255, 255]);
-        body.extend_from_slice(&2i32.to_le_bytes());
-        body.extend_from_slice(&[0, 0, 0, 0]);
-        let mut rec = Vec::new();
-        rec.extend_from_slice(&0x1000u16.to_le_bytes());
-        rec.extend_from_slice(&[0, 0]);
-        rec.extend_from_slice(&(body.len() as u32).to_le_bytes());
-        rec.extend_from_slice(&0u32.to_le_bytes());
-        rec.extend_from_slice(&body);
-        esf::Container::parse_records(rec)
-    };
-    b.want_icon(false);
-    b.look_for_icon(&zone(true));
-    assert!(b.icon.is_none(), "the control: not wanted, not kept");
-    b.want_icon(true);
-    b.look_for_icon(&zone(false));
-    assert!(b.icon.is_none(), "another surface");
-    b.look_for_icon(&zone(true));
-    let im = b.icon.take().expect("kept");
-    assert_eq!((im.width, im.height), (2, 2));
 }
 
 /// T (Select on a pad) hides the towns' names and shows them again, kept,
@@ -925,7 +891,7 @@ fn the_builder_keeps_the_stable_signs_horseshoe() {
 fn t_turns_the_town_names() {
     crate::settings::testing::reset(false);
     let mut m = up((1280, 720));
-    assert_eq!(keyboard("t"), Some((key::SELECT, Hold::Once)));
+    assert_eq!(keyboard("t"), Some((KEY_TOWNS, Hold::Once)));
     assert!(crate::settings::map_towns(), "on at first");
     m.keyboard_key("t", true, false);
     assert!(!crate::settings::map_towns() && crate::settings::map_markers(), "hidden, the markers kept");
@@ -941,8 +907,7 @@ fn t_turns_the_town_names() {
 /// (the control: the mark gone, the coach's); a finger's tap shows the mark's
 /// card with no waypoint, a second tap puts the waypoint on the giver; a coach
 /// a finger tapped keeps its card under the mouse over a mark (the control:
-/// let go, the mark's). J is R3: hidden, kept, the set let go and nothing
-/// answers; R3 again shows them.
+/// let go, the mark's). J hides the quests to take, kept, and shows them again.
 #[test]
 fn the_quest_marks_answer_the_pointer_over_the_markers() {
     use super::markers::Marker;
@@ -955,7 +920,7 @@ fn the_quest_marks_answer_the_pointer_over_the_markers() {
     let ronks = COACHES.iter().position(|c| c.coachman == "Coachman Ronks").unwrap();
     let at = COACHES[ronks].at;
     let p = v.to_window(size, at);
-    let giver = QuestMark { kind: 1, world: 0, x: at[0] + 1.0, z: at[1], npc: "Commander Nothard".into(), quests: vec![MarkQuest { name: "The Militia Bracer".into(), levels: (1, 60), line: "Every recruit wears our bracer.".into(), detail: "430 XP".into(), ability: false, later: false }] };
+    let giver = QuestMark { kind: 1, world: 0, x: at[0] + 1.0, z: at[1], npc: "Commander Nothard".into(), quests: vec![MarkQuest { name: "The Militia Bracer".into(), levels: (1, 60), line: "Every recruit wears our bracer.".into(), detail: "430 XP".into(), ability: false, later: false, repeat: false, side: Default::default() }] };
     m.quests.set(std::slice::from_ref(&giver));
     m.mouse_moved(p);
     assert_eq!(m.cards(true), (Some(0), None), "the mark's card over the coach's");
@@ -977,13 +942,12 @@ fn the_quest_marks_answer_the_pointer_over_the_markers() {
     assert_eq!(m.cards(true), (None, Some(Marker::Coach(ronks))), "the tapped coach's");
     m.pinned = None;
     assert_eq!(m.cards(true), (Some(0), None), "the control: let go, the mark's under the mouse");
-    // J is R3: hidden and kept, the set let go, nothing answers
-    assert_eq!(keyboard("j"), Some((key::R3, Hold::Once)));
-    assert!(m.key(key::R3, true));
-    assert!(!crate::settings::quest_markers(), "hidden, and kept");
-    assert!(m.quests.marks.is_empty() && m.cards(true).0.is_none(), "nothing answers");
-    assert!(m.key(key::R3, true));
-    assert!(crate::settings::quest_markers(), "shown again");
+    // J: the quests to take hidden and kept (`the_switches_...` has the set)
+    assert_eq!(keyboard("j"), Some((KEY_QUESTS, Hold::Once)));
+    assert!(m.key(KEY_QUESTS, true));
+    assert!(!panel::Kind::New.on() && panel::Kind::Mine.on(), "hidden, and kept; the player's own stay");
+    assert!(m.key(KEY_QUESTS, true));
+    assert!(panel::Kind::New.on(), "shown again");
 }
 
 /// On a server that takes a quest filter, J (R3, the Quests button) opens the
@@ -999,48 +963,48 @@ fn the_quests_list_takes_a_filter() {
     crate::settings::testing::reset(false);
     let mut m = up((1280, 720));
     m.quest_filters = true;
-    assert!(m.key(key::R3, true));
+    assert!(m.key(KEY_QUESTS, true));
     assert!(m.quest_list.open && m.quest_list.sel == 0, "opened on every quest");
     assert!(crate::settings::quest_markers(), "nothing taken yet");
     m.key(key::DOWN, true);
     m.key(key::DOWN, true);
     assert!(m.key(key::CROSS, true));
     assert!(!m.quest_list.open, "taken: closed");
-    assert_eq!(crate::settings::quest_filter(), Filter::Armor);
+    assert_eq!(crate::settings::quest_filter(), Filter::Spells);
     // opened again on the filter shown; R3 closes it, nothing taken
-    m.key(key::R3, true);
+    m.key(KEY_QUESTS, true);
     assert_eq!((m.quest_list.open, m.quest_list.sel), (true, 2));
-    m.key(key::R3, true);
+    m.key(KEY_QUESTS, true);
     assert!(!m.quest_list.open);
-    assert_eq!(crate::settings::quest_filter(), Filter::Armor, "closed, nothing taken");
+    assert_eq!(crate::settings::quest_filter(), Filter::Spells, "closed, nothing taken");
     // Hide Quests by a click on its row (the chrome's hit), and shown again
     // by a filter's
-    m.key(key::R3, true);
+    m.key(KEY_QUESTS, true);
     assert!(m.key(KEY_QUEST_ROW + 7, true));
-    assert!(!crate::settings::quest_markers() && !m.quest_list.open, "hidden");
-    m.key(key::R3, true);
+    assert!(!panel::Kind::New.on() && panel::Kind::Mine.on() && !m.quest_list.open, "hidden, the player's own not");
+    m.key(KEY_QUESTS, true);
     assert_eq!(m.quest_list.sel, 7, "opened on Hide Quests");
-    m.key(KEY_QUEST_ROW + 5, true);
-    assert!(crate::settings::quest_markers(), "a filter shows them again");
+    m.key(KEY_QUEST_ROW + 1, true);
+    assert!(panel::Kind::New.on(), "a filter shows them again");
     assert_eq!(crate::settings::quest_filter(), Filter::Hunt);
-    // Weres & Vampires, the row before Hide Quests
-    m.key(key::R3, true);
-    m.key(KEY_QUEST_ROW + 6, true);
+    // Wereforms
+    m.key(KEY_QUESTS, true);
+    m.key(KEY_QUEST_ROW + 4, true);
     assert_eq!(crate::settings::quest_filter(), Filter::Weres);
     assert_eq!(Filter::Weres.bits(), 32, "the server's bit");
     // the lists close each other
-    m.key(key::R3, true);
+    m.key(KEY_QUESTS, true);
     m.key(KEY_PLACES, true);
     assert!(m.places.open && !m.quest_list.open);
     m.key(key::TRIANGLE, true);
-    m.key(key::R3, true);
+    m.key(KEY_QUESTS, true);
     assert!(m.quest_list.open && !m.places.open);
     m.key(key::TRIANGLE, true);
     assert!(!m.quest_list.open && m.open, "△ closes the list, not the map");
     // the control: no filters taken, R3 hides as before
     m.quest_filters = false;
-    m.key(key::R3, true);
-    assert!(!m.quest_list.open && !crate::settings::quest_markers());
+    m.key(KEY_QUESTS, true);
+    assert!(!m.quest_list.open && !panel::Kind::New.on());
     crate::settings::testing::reset(false);
 }
 
@@ -1055,11 +1019,11 @@ fn the_quests_button_turns_the_helper_on() {
         crate::settings::set_client(crate::settings::ClientOptions { quest_helper: false, quest_markers: false, ..Default::default() });
         let mut m = up((1280, 720));
         m.quest_filters = filters;
-        assert!(m.key(key::R3, true));
+        assert!(m.key(KEY_QUESTS, true));
         assert!(crate::settings::quest_helper() && crate::settings::quest_markers(), "on, its marks shown (filters {filters})");
         assert!(!m.quest_list.open, "no list with it");
-        assert!(m.key(key::R3, true));
-        assert_eq!((m.quest_list.open, crate::settings::quest_markers()), (filters, filters), "then the button's own");
+        assert!(m.key(KEY_QUESTS, true));
+        assert_eq!((m.quest_list.open, panel::Kind::New.on()), (filters, filters), "then the button's own");
         assert!(crate::settings::quest_helper(), "which leaves the helper on");
     }
     crate::settings::testing::reset(false);
@@ -1131,13 +1095,13 @@ fn the_community_markers_answer_the_pointer() {
     m.view = Some(v);
     m.follow = true;
     // hidden with the markers
-    assert!(m.key(key::CIRCLE, true));
+    assert!(m.key(KEY_MARKERS, true));
     m.mouse_moved(head);
     assert_eq!(m.card_community(true), None, "hidden: no card");
     m.click(head, false);
     let put = m.waypoint(0).unwrap();
     assert!(near(put, v.to_world(size, head), 1e-3) && !near(put, at, 1.0), "the control: put where clicked, {put:?}");
-    m.key(key::CIRCLE, true);
+    m.key(KEY_MARKERS, true);
 }
 
 /// N (L3, the Suggest button) asks to suggest a spot of the map's world, once:
@@ -1234,10 +1198,10 @@ fn m_in_a_town_opens_the_towns_map() {
     assert_eq!(m.view, Some(world), "as it was left");
     m.keyboard_key("m", true, false);
     assert!(!m.open, "M again closes it");
-    // a pad: ✕ is the step
+    // a pad: R3 is the step
     m.show();
     assert!(m.town().is_some());
-    m.key(key::CROSS, true);
+    m.key(key::R3, true);
     assert!(m.open && m.town().is_none() && m.follow);
     m.close();
     // the controls: outside every town; the row off
@@ -1265,4 +1229,209 @@ fn tiles_on_screen_are_never_let_go() {
     assert_eq!(tiles.len(), MAX_TILES + 4);
     tiles.insert(999, (999, 50));
     assert_eq!(let_go(&mut tiles, 101, MAX_TILES), vec![999], "the control: the old one goes, the rest kept");
+}
+
+/// A map over Tunaria with the list's rows made, the player at Freeport's
+/// coach at level 20, two quests of theirs and one to take.
+fn listed(way: panel::Way) -> Map {
+    use net::session::{MarkQuest, QuestMark};
+    crate::settings::testing::reset(false);
+    let mut m = up((1280, 720));
+    (m.way, m.level, m.player_at) = (way, Some(20), Some([25270.0, 15710.0]));
+    let mark = |kind, x, z, npc: &str, name: &str| QuestMark { kind, world: 0, x, z, npc: npc.into(), quests: vec![MarkQuest { name: name.into(), ..Default::default() }] };
+    m.quests.set(&[mark(1, 25464.0, 15529.0, "Captain Norgam", "Bandits"), mark(3, 25021.0, 16706.0, "desert madman", "The Firesplint Leggings"), mark(2, 25500.0, 15649.0, "Ilenar Crelwin", "Assassination")]);
+    m.new_quests = 1;
+    m.sheet(None);
+    m
+}
+
+/// The list says where to go: the player's own quests first, nearest first,
+/// then what is near; a row taken shows its place and puts the waypoint on it,
+/// taken again takes it away.
+#[test]
+fn a_row_of_the_list_shows_the_way() {
+    let mut m = listed(panel::Way::Mouse);
+    let s = m.sheet(None).unwrap();
+    assert_eq!((s.mine, s.rows[0].name.as_str(), s.rows[1].name.as_str(), s.rows[1].sub.as_str()), (2, "Assassination", "The Firesplint Leggings", "Hunt desert madman"));
+    assert!(m.key(KEY_ROW + 1, true));
+    assert_eq!((m.waypoint(0), m.view.unwrap().center, m.follow), (Some([25021.0, 16706.0]), [25021.0, 16706.0], false));
+    m.key(KEY_ROW + 1, true);
+    assert_eq!(m.waypoint(0), None, "again: taken away");
+    crate::settings::testing::reset(false);
+}
+
+/// The switches: the camps near the player's level unless every one is asked
+/// for, a level asked for its own; each kind hidden and shown again, a click
+/// on a hidden one finding nothing; New quests off leaves the player's own,
+/// on the map and in the list (the rule: a filter never hides a quest taken).
+#[test]
+fn the_switches_hide_what_they_say_alone() {
+    let mut m = listed(panel::Way::Mouse);
+    let camps = |m: &mut Map| m.sheet(None).unwrap().kinds[2].2;
+    let near = camps(&mut m);
+    m.key(KEY_LEVEL_ALL, true);
+    let all = camps(&mut m);
+    assert!(near > 20 && near * 3 < all, "{near} of {all}");
+    m.camp_level = Some(44);
+    let asked = camps(&mut m);
+    assert!(asked > 0 && asked < all);
+    m.key(KEY_LEVEL_MINE, true);
+    assert_eq!((camps(&mut m), m.camp_level), (near, None));
+    for (i, k) in panel::KINDS.into_iter().enumerate().skip(1) {
+        m.key(KEY_KIND + i as i32, true);
+        assert!(!k.on() && panel::KINDS.iter().filter(|o| **o != k).all(|o| o.on()), "{k:?} alone off");
+        assert!(k == panel::Kind::Towns || !m.sheet(None).unwrap().rows.iter().any(|e| e.kind == k), "{k:?} off the list");
+        m.key(KEY_KIND + i as i32, true);
+        assert!(k.on());
+    }
+    m.key(KEY_KIND, true);
+    assert!(panel::Kind::Mine.on(), "your quests stay");
+    // everything hidden (X), one brought back: alone
+    m.key(KEY_MARKERS, true);
+    m.key(KEY_KIND + 3, true);
+    assert!(panel::Kind::Travel.on() && !panel::Kind::Camps.on() && !panel::Kind::Tips.on());
+    crate::settings::testing::reset(false);
+}
+
+/// Camps whose badges would cover one another are one badge, every camp of the
+/// level in one of them; closer in they come apart; a click on such a badge
+/// goes closer and puts no waypoint (the control: on a lone one it does,
+/// `the_markers_answer_the_pointer`).
+#[test]
+fn crowded_camps_are_one_badge_until_closer() {
+    let mut m = listed(panel::Way::Mouse);
+    m.key(KEY_LEVEL_ALL, true);
+    let size = (1280, 720);
+    let (w, h) = view::badge_room(size);
+    let groups = |v: View| markers::camp_groups(0, v, size, m.shown_now());
+    let v = View { center: [24000.0, 15000.0], scale: 12.0 };
+    let (far, close) = (groups(v), groups(View { scale: 2.0, ..v }));
+    let total = markers::of_world(0).filter(|m| matches!(m, markers::Marker::Camp(_))).count();
+    for g in [&far, &close] {
+        assert_eq!(g.iter().map(Vec::len).sum::<usize>(), total, "none left out");
+    }
+    assert!(far.len() < close.len());
+    let at = |g: &Vec<usize>| v.to_window(size, markers::Marker::Camp(g[0]).at());
+    for (i, a) in far.iter().enumerate() {
+        assert!(far[..i].iter().all(|b| (at(a)[0] - at(b)[0]).abs() >= w || (at(a)[1] - at(b)[1]).abs() >= h), "no two badges cover");
+    }
+    let many = far.iter().find(|g| g.len() > 1).unwrap().clone();
+    let p = markers::Marker::Camp(many[0]).at();
+    m.view = Some(View { center: p, ..v });
+    (m.quests.marks, m.community.marks) = (Vec::new(), Vec::new());
+    m.key(KEY_KIND + 3, true);
+    assert!(m.click([640.0, 360.0], false));
+    assert_eq!((m.waypoint(0), m.view.unwrap().scale), (None, 6.0));
+    crate::settings::testing::reset(false);
+}
+
+/// A pad: L1 and R1 go through the kinds, the d-pad through the list with the
+/// map brought along (held, on and on), ✕ marks the row, ○ hides the kind, left
+/// and right change the camps' levels and the quests' kinds.
+#[test]
+fn a_pad_works_the_list() {
+    let mut m = listed(panel::Way::Pad);
+    m.key(key::R1, true);
+    m.key(key::R1, true);
+    assert_eq!(m.kind(), panel::Kind::Camps);
+    let s = m.sheet(None).unwrap();
+    assert!(s.rows.iter().all(|e| e.kind == panel::Kind::Camps) && s.mine == 0);
+    m.key(key::DOWN, true);
+    assert_eq!(m.panel.selected(), Some(0));
+    for _ in 0..40 {
+        m.hold_step(1.0 / 60.0);
+    }
+    let held = m.panel.selected().unwrap();
+    assert!((2..8).contains(&held), "held: {held}");
+    m.key(key::DOWN, false);
+    m.hold_step(1.0);
+    assert_eq!(m.panel.selected(), Some(held), "let go");
+    assert_eq!(m.view.unwrap().center, s.rows[held].at);
+    m.key(key::CROSS, true);
+    assert_eq!(m.waypoint(0), Some(s.rows[held].at));
+    m.key(key::RIGHT, true);
+    assert!(crate::settings::client().map_all_levels);
+    m.key(key::CIRCLE, true);
+    assert!(!panel::Kind::Camps.on());
+    m.key(key::L1, true);
+    m.quest_filters = true;
+    m.key(key::RIGHT, true);
+    assert_eq!(crate::settings::quest_filter(), quests::Filter::Hunt, "Hunt & Gather is the first after every quest");
+    crate::settings::testing::reset(false);
+}
+
+/// The quests' kinds: a button each beside the map, Hunt & Gather's first after
+/// All, pressed again every quest; the class masteries' and the gear's only
+/// from a server that sorts them (the control: kept from one that does, every
+/// quest is shown); a search for what players call them finds them.
+#[test]
+fn hunt_and_gather_is_a_button_and_a_search_away() {
+    use quests::Filter;
+    let mut m = listed(panel::Way::Mouse);
+    assert!(m.sheet(None).unwrap().quest_kinds.is_empty(), "a server that sorts none");
+    m.quest_filters = true;
+    let kinds = |m: &mut Map| m.sheet(None).unwrap().quest_kinds;
+    assert_eq!(kinds(&mut m).len(), 7);
+    m.quest_filters_more = true;
+    let all = kinds(&mut m);
+    assert_eq!(all.iter().map(|k| k.0.label()).collect::<Vec<_>>(), ["All", "Hunt & Gather", "Spells", "Armor", "Gear", "CM Unlocks", "Wereforms", "Epic & Path", "New Places"]);
+    m.key(KEY_QUEST_ROW + all[1].1 as i32, true);
+    assert_eq!(m.quest_kind(), Filter::Hunt);
+    m.key(KEY_QUEST_ROW + all[1].1 as i32, true);
+    assert_eq!(m.quest_kind(), Filter::All, "again: every quest");
+    for (words, f) in [("hunt", Filter::Hunt), ("hunt and gather", Filter::Hunt), ("gather", Filter::Hunt), ("spell quests", Filter::Spells), ("armor", Filter::Armor), ("cm", Filter::Mastery), ("were", Filter::Weres), ("gear", Filter::Gear)] {
+        m.search(String::new());
+        m.key(KEY_SEARCH, true);
+        for c in words.chars() {
+            m.keyboard_key(if c == ' ' { "space".into() } else { c.to_string() }.as_str(), true, false);
+        }
+        assert_eq!(m.sheet(None).unwrap().rows[0].id, panel::Id::Filter(f), "{words}");
+        m.keyboard_key("enter", true, false);
+        assert_eq!((m.quest_kind(), m.panel.search.as_str(), m.panel.typing), (f, "", false), "{words}");
+    }
+    m.quest_filters_more = false;
+    assert_eq!(m.quest_kind(), Filter::All, "the control");
+    crate::settings::testing::reset(false);
+}
+
+/// The search takes the map's keys while it is typed (M is a letter, the map
+/// stays up) and finds a camp of any level and a hidden kind; Escape lets it
+/// go, and then closes the map.
+#[test]
+fn the_search_types_and_finds() {
+    let mut m = listed(panel::Way::Mouse);
+    m.key(KEY_KIND + 3, true);
+    m.keyboard_key("f", true, false);
+    for c in ["r", "o", "n", "m", "backspace", "k", "s"] {
+        m.keyboard_key(c, true, false);
+    }
+    assert!(m.open && m.panel.search == "ronks", "{}", m.panel.search);
+    assert!(m.sheet(None).unwrap().rows.is_empty(), "a coachman is on his card; his town finds him");
+    m.search("freeport".into());
+    assert!(m.sheet(None).unwrap().rows.iter().any(|e| e.kind == panel::Kind::Travel), "hidden, still found");
+    m.keyboard_key("escape", true, false);
+    assert!(m.open && m.panel.search.is_empty() && !m.panel.typing);
+    m.keyboard_key("escape", true, false);
+    assert!(!m.open);
+    crate::settings::testing::reset(false);
+}
+
+/// The wheel and a drag over the list are the list's, not the map's (the
+/// control: off it they zoom and pan).
+#[test]
+fn the_list_scrolls_under_the_wheel() {
+    let mut m = listed(panel::Way::Mouse);
+    m.buttons = vec![([0, 20, 200, 440], KEY_PANEL)];
+    m.panel.shown = 5;
+    let v = m.view.unwrap();
+    let on = render::ui::window_from_frame((1280, 720), [100.0, 200.0]);
+    m.wheel(-1.0, Some(on));
+    assert_eq!((m.panel.top, m.view.unwrap()), (2, v));
+    m.mouse_button(false, true, on);
+    m.mouse_moved([on[0] + 50.0, on[1]]);
+    assert_eq!(m.view.unwrap(), v);
+    m.press = None;
+    m.wheel(-1.0, Some([1100.0, 300.0]));
+    assert!(m.view.unwrap().scale > v.scale, "the control");
+    crate::settings::testing::reset(false);
 }

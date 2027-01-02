@@ -1,10 +1,11 @@
 //! Where the wizards' and druids' port spells land, marked on the map (a
 //! player's request, Heirloom ticket 4782, approved by the owner 2026-12-16):
-//! a badge with "W", "D" or "WD", its card the spells and their levels, at
+//! a teal ring (it was "W", "D" and "WD", which nobody could read: Jibrish,
+//! 2027-01-01), its card the spells and their levels, at
 //! the places go-eqoa-server lands them. They go with the other markers
 //! (`markers`: Map Markers hides them all). A port that lands beside a coach
 //! (Freeport's, Highpass Hold's) has no badge of its own over the coach's
-//! horseshoe: the coach's card says it.
+//! horse: the coach's card says it.
 
 use super::markers_data::COACHES;
 
@@ -22,29 +23,16 @@ pub struct Port {
     pub druid: &'static [(&'static str, u8)],
 }
 
-/// The badge's fill: a wizard's, a druid's, both's; and its letters.
-pub const WIZARD: [f32; 4] = [0.12, 0.2, 0.62, 1.0];
-pub const DRUID: [f32; 4] = [0.08, 0.4, 0.14, 1.0];
-pub const BOTH: [f32; 4] = [0.05, 0.36, 0.42, 1.0];
-pub const LETTERS: [f32; 4] = [0.92, 0.95, 1.0, 1.0];
-
 /// How near a coach a port is said on the coach's card instead.
 const BESIDE: f32 = 60.0;
 
 impl Port {
+    /// Whose spells land there: "W", "D" or "WD".
     pub fn letters(&self) -> &'static str {
         match (self.wizard.is_empty(), self.druid.is_empty()) {
             (false, false) => "WD",
             (true, _) => "D",
             _ => "W",
-        }
-    }
-
-    pub fn fill(&self) -> [f32; 4] {
-        match self.letters() {
-            "WD" => BOTH,
-            "D" => DRUID,
-            _ => WIZARD,
         }
     }
 
@@ -105,7 +93,7 @@ mod tests {
     use crate::map::markers::{Marker, of_world};
 
     /// Every port is on the map once: by its own badge, or, beside a coach, on
-    /// the coach's card, where no badge covers the horseshoe.
+    /// the coach's card, where no badge covers the horse.
     #[test]
     fn every_port_is_on_the_map_once() {
         let mut by_coach = Vec::new();
@@ -130,6 +118,6 @@ mod tests {
         let i = PORTS.iter().position(|p| p.place == "Cyclops Fortress").unwrap();
         let card: Vec<String> = Marker::Port(i).card().into_iter().map(|(t, _)| t).collect();
         assert_eq!(card, ["Port: Cyclops Fortress", "Wizard: Rathe Mountains Portal (50)", "Druid: Circle of Rathe (50)"]);
-        assert_eq!((PORTS[i].letters(), PORTS[i].fill()), ("WD", BOTH));
+        assert_eq!(PORTS[i].letters(), "WD");
     }
 }
