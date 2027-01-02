@@ -81,6 +81,13 @@ pub(crate) fn traced_source(source: &str) -> Option<String> {
     })
 }
 
+/// A light `c` as the water shows it: the game's violet night as moonlight, as
+/// bright (water.wgsl's `water_moonlit`, for what is thrown up out of it).
+pub fn moonlit(c: glam::Vec3) -> glam::Vec3 {
+    let violet = ((c.x.min(c.z) - c.y) / c.z.max(0.0001) * 3.0).clamp(0.0, 1.0) * ((c.z - c.x) / c.z.max(0.0001) * 4.0).clamp(0.0, 1.0);
+    c.lerp(glam::Vec3::new(0.765, 1.043, 1.391) * c.dot(glam::Vec3::new(0.299, 0.587, 0.114)), violet)
+}
+
 /// water.wgsl's `Water`.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
