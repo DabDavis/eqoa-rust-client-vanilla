@@ -5329,6 +5329,10 @@ impl Play {
         if let Some(d) = self.session.pet_dyes.take() {
             crate::petdye::set(d);
         }
+        // the server asks which device this is (`device`)
+        if std::mem::take(&mut self.session.device_asked) {
+            crate::device::answer(&mut self.session);
+        }
         // the server takes crash reports: this client's kept ones go, each let
         // go at its answer (`crashfile`)
         if let Some(most) = self.session.crash_offer.take() {
