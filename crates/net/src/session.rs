@@ -726,6 +726,10 @@ pub const OP_QUEST_MARKERS: u16 = 0x7E03;
 /// [`OP_QUEST_MARKERS`]' offer bit: the server takes a quest filter in the
 /// answer (go-eqoa-server's `questMarksOfferFilters`).
 pub const QUEST_MARKS_FILTERS: u32 = 2;
+/// [`OP_QUEST_MARKERS`]' offer bit: that filter can be the class mastery
+/// unlocks or the gear too (`map::quests::Filter::Mastery`, `Gear`: bits 64
+/// and 128), which a server without it would answer with every quest.
+pub const QUEST_MARKS_FILTERS_MORE: u32 = 4;
 /// go-eqoa-server's own, no retail message: others' power, for the Power Bars
 /// the client draws under its group members' and its pet's health (the game
 /// shows no one's but the player's own). A u32 after the opcode, both ways:
@@ -769,6 +773,36 @@ pub const QUEST_FLAG_ABILITY: u8 = 1;
 /// the player's level alone keeps from it, to be taken at its lowest level
 /// (go-eqoa-server's `questFlagLater`; the map says "for level N").
 pub const QUEST_FLAG_LATER: u8 = 2;
+/// A quest's flag after [`OP_QUEST_MARKERS_DATA`]'s set: a quest to take that
+/// may be done again (go-eqoa-server's `questFlagRepeat`).
+pub const QUEST_FLAG_REPEAT: u8 = 4;
+/// A quest's flags after [`OP_QUEST_MARKERS_DATA`]'s set: whose quest it is,
+/// by its giver's people (go-eqoa-server's `questSide`); none of the three
+/// where it is not known, or from a server that does not say.
+pub const QUEST_FLAG_GOOD: u8 = 8;
+pub const QUEST_FLAG_EVIL: u8 = 16;
+pub const QUEST_FLAG_NEUTRAL: u8 = 32;
+
+/// Whose a quest is ([`QUEST_FLAG_GOOD`] and the rest).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum QuestSide {
+    #[default]
+    Unknown,
+    Good,
+    Evil,
+    Neutral,
+}
+
+impl QuestSide {
+    pub fn of(flags: u8) -> QuestSide {
+        match flags {
+            f if f & QUEST_FLAG_GOOD != 0 => QuestSide::Good,
+            f if f & QUEST_FLAG_EVIL != 0 => QuestSide::Evil,
+            f if f & QUEST_FLAG_NEUTRAL != 0 => QuestSide::Neutral,
+            _ => QuestSide::Unknown,
+        }
+    }
+}
 /// go-eqoa-server's own too: the quest tracker the HUD draws (each quest
 /// under way and what its step asks, counted: "Bat Eye 0/3"), offered and
 /// answered as [`OP_QUEST_MARKERS`] is (`agree_quest_progress`).
@@ -1597,7 +1631,9 @@ fn read_quest_progress(r: &mut Reader) -> Option<Vec<TrackedQuest>> {
 #[derive(Clone, Debug, PartialEq)]
 pub struct QuestMark {
     /// 1 a quest the player may take from this NPC ("!"), 2 a step of its
-    /// quests to do at it ("?"), 3 a kill or loot step's creature ("?")
+    /// quests it can do at it now ("?"), 3 a kill or loot step's creature, 4
+    /// a step it cannot do yet (a hand-in not all held: a grey "?"), 5 a
+    /// travel NPC on the way to one, 6 a seller of what one asks
     pub kind: u8,
     /// `gWorldInfo`'s index
     pub world: u8,
@@ -1622,9 +1658,19 @@ pub struct MarkQuest {
     /// a filter's quest for later: taken at its lowest level
     /// ([`QUEST_FLAG_LATER`])
     pub later: bool,
+    /// a quest that may be done again ([`QUEST_FLAG_REPEAT`])
+    pub repeat: bool,
+    /// whose it is ([`QUEST_FLAG_GOOD`])
+    pub side: QuestSide,
 }
 
 impl QuestMark {
+    /// Whether every quest on it may be done again ([`QUEST_FLAG_REPEAT`]): its
+    /// "!" or "?" is drawn in their colour (`map::quests::REPEAT`).
+    pub fn repeat(&self) -> bool {
+        !self.quests.is_empty() && self.quests.iter().all(|q| q.repeat)
+    }
+
     /// Whether a quest on it gives the player's class an ability: the mark
     /// is drawn in the ability quests' colour (`map::quests::ABILITY`).
     pub fn ability(&self) -> bool {
@@ -1654,7 +1700,7 @@ fn read_quest_marks(r: &mut Reader) -> Option<Vec<QuestMark>> {
             .map(|_| {
                 let name = text(r);
                 let levels = (r.u8(), r.u8());
-                MarkQuest { name, levels, line: text(r), detail: text(r), ability: false, later: false }
+                MarkQuest { name, levels, line: text(r), detail: text(r), ability: false, later: false, repeat: false, side: Default::default() }
             })
             .collect();
         out.push(QuestMark { kind, world, x, z, npc, quests });
@@ -1669,6 +1715,8 @@ fn read_quest_marks(r: &mut Reader) -> Option<Vec<QuestMark>> {
             let f = r.u8();
             q.ability = f & QUEST_FLAG_ABILITY != 0;
             q.later = f & QUEST_FLAG_LATER != 0;
+            q.repeat = f & QUEST_FLAG_REPEAT != 0;
+            q.side = QuestSide::of(f);
         }
     }
     Some(out)
@@ -2180,6 +2228,8 @@ pub struct Session {
     /// ([`OP_QUEST_MARKERS_DATA`]).
     pub quest_marks_offer: bool,
     pub quest_marks_filters: bool,
+    /// ... the class masteries' and the gear's among them ([`QUEST_MARKS_FILTERS_MORE`])
+    pub quest_marks_filters_more: bool,
     quest_marks_asked: Option<u32>,
     pub quest_marks: Vec<QuestMark>,
     /// The same for the quest tracker ([`OP_QUEST_PROGRESS`],
@@ -2496,6 +2546,7 @@ impl Session {
             map_travel: false,
             quest_marks_offer: false,
             quest_marks_filters: false,
+            quest_marks_filters_more: false,
             quest_marks_asked: None,
             quest_marks: Vec::new(),
             quest_progress_offer: false,
@@ -3185,7 +3236,7 @@ impl Session {
 
     /// The mark over the entity `id`'s head, from a server that sends them
     /// (offered and asked): [`crate::headmarks::TAKE`], [`crate::headmarks::STEP`],
-    /// or None.
+    /// [`crate::headmarks::REPEAT`], [`crate::headmarks::STEP_REPEAT`] or None.
     pub fn head_mark(&self, id: u32) -> Option<u8> {
         if !self.head_marks_offer || self.head_marks_asked != Some(true) {
             return None;
@@ -3681,6 +3732,7 @@ impl Session {
                 self.early_states.clear();
                 self.quest_marks_offer = false;
                 self.quest_marks_filters = false;
+                self.quest_marks_filters_more = false;
                 self.quest_marks_asked = None;
                 // others' power: offered again at the next world entry
                 self.power_bars_offer = false;
@@ -4467,6 +4519,7 @@ impl Session {
                 if !r.error {
                     self.quest_marks_offer = true;
                     self.quest_marks_filters = offer & QUEST_MARKS_FILTERS != 0;
+                    self.quest_marks_filters_more = self.quest_marks_filters && offer & QUEST_MARKS_FILTERS_MORE != 0;
                     self.quest_marks_asked = None;
                 }
             }
@@ -6783,7 +6836,7 @@ mod tests {
                 x: 25403.5,
                 z: 15725.5,
                 npc: "Malsis".into(),
-                quests: vec![MarkQuest { name: "The pincers".into(), levels: (1, 10), line: "You there.".into(), detail: "430 XP, Smoldering Aura".into(), ability: false, later: false }],
+                quests: vec![MarkQuest { name: "The pincers".into(), levels: (1, 10), line: "You there.".into(), detail: "430 XP, Smoldering Aura".into(), ability: false, later: false, repeat: false, side: Default::default() }],
             }]
         );
         assert!(!s.quest_marks[0].ability(), "a set without flags: none an ability quest");
@@ -6856,6 +6909,13 @@ mod tests {
         assert!(q[0].later && !q[0].ability && q[1].later && q[1].ability, "{q:?}");
         assert!(s.quest_marks[0].later(), "every quest for later: the mark's");
         let n = m.len();
+        for (flags, all) in [([QUEST_FLAG_REPEAT, QUEST_FLAG_REPEAT | QUEST_FLAG_ABILITY], true), ([QUEST_FLAG_REPEAT, 0], false)] {
+            let mut f = m[..n - 2].to_vec();
+            f.extend_from_slice(&flags);
+            deliver(&mut s, drdp::TYPE_GUARANTEED, f);
+            assert!(s.quest_marks[0].quests[0].repeat);
+            assert_eq!(s.quest_marks[0].repeat(), all, "{flags:?}: every quest on it, or not");
+        }
         m[n - 2] = 0;
         deliver(&mut s, drdp::TYPE_GUARANTEED, m);
         assert!(!s.quest_marks[0].later(), "the control: one to take now");
@@ -7269,7 +7329,7 @@ mod tests {
         assert_eq!(s.head_mark(100_001), None, "the control: marks not asked for are not kept");
         s.agree_head_marks(true);
         s.agree_head_marks(true);
-        assert_eq!(answers(&mut s), [vec![0x62, 0x7E, 1]], "told once");
+        assert_eq!(answers(&mut s), [vec![0x62, 0x7E, 2]], "told once");
         let ev = deliver(&mut s, drdp::TYPE_GUARANTEED, marks.clone());
         assert!(ev.is_empty(), "the marks are the session's: {ev:?}");
         assert_eq!((s.head_mark(100_001), s.head_mark(100_002)), (Some(crate::headmarks::TAKE), None));

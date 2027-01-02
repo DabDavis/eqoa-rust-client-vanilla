@@ -354,6 +354,9 @@ pub struct Plate {
 /// A quest mark's colour (a GM's petition 1813: "yellow ! and ?").
 const MARK_COLOR: [f32; 4] = [1.0, 0.86, 0.1, 1.0];
 
+/// The "!" and "?" of quests that may be done again (`net::headmarks::REPEAT`, `STEP_REPEAT`), as on the map.
+const MARK_REPEAT: [f32; 4] = crate::map::quests::REPEAT;
+
 /// A quest mark's size against its name's at `MARK_NEAR` from the camera.
 const MARK_SIZE: f32 = 1.75;
 
@@ -2909,7 +2912,7 @@ fn plate_labels((w, ndc, p, fade): (f32, glam::Vec3, &Plate, f32), line: f32, he
     if let Some(sign) = p.mark.and_then(net::headmarks::sign) {
         let size = mark_size(w);
         let at = ndc.y + up + line * (0.5 + 0.5 * size + 0.15);
-        let mut color = MARK_COLOR;
+        let mut color = if matches!(p.mark, Some(net::headmarks::REPEAT | net::headmarks::STEP_REPEAT)) { MARK_REPEAT } else { MARK_COLOR };
         color[3] *= fade;
         out.push(render::text::Label { at: [ndc.x, at, ndc.z], color, text: sign.into(), size });
     }
@@ -4181,6 +4184,14 @@ mod name_plates {
         let texts: Vec<_> = ls.iter().map(|l| l.text.as_str()).collect();
         assert_eq!(texts, ["Commander Nothard", "!"]);
         assert_eq!(ls[1].color, MARK_COLOR);
+        let mut again = plate([0.0, 0.0, 0.5], "Commander Nothard");
+        again.mark = Some(net::headmarks::REPEAT);
+        let blue = labels_by(&[again], &PlateView::game(eye), DMat4::IDENTITY, width, 12);
+        assert_eq!((blue[1].text.as_str(), blue[1].color), ("!", MARK_REPEAT));
+        let mut again = plate([0.0, 0.0, 0.5], "Commander Nothard");
+        again.mark = Some(net::headmarks::STEP_REPEAT);
+        let blue = labels_by(&[again], &PlateView::game(eye), DMat4::IDENTITY, width, 12);
+        assert_eq!((blue[1].text.as_str(), blue[1].color), ("?", MARK_REPEAT));
         assert!(ls[1].size > 1.0, "larger than the name: {}", ls[1].size);
         assert!(ls[1].at[1] > ls[0].at[1] + 12.0 / 448.0 && ls[1].at[0] == ls[0].at[0], "over the name: {:?} {:?}", ls[1].at, ls[0].at);
         let mut galosh = plate([0.0, 0.0, 0.5], "Merchant Galosh");
@@ -13939,6 +13950,9 @@ impl Play {
             vui: self.hud.as_ref().map(|h| &h.0),
             quest_marks: quest_marks_of(&self.session, &self.guide, guide_on),
             quest_filters: self.session.quest_marks_offer && self.session.quest_marks_filters && !self.guide_forced,
+            quest_filters_more: self.session.quest_marks_filters_more,
+            level: Some(self.dump.player.level as u8),
+            touch: self.touched,
         };
         self.map.frame(&cx);
         // the minimap where the quick menus are, not under Hide UI
