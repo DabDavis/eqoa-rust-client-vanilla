@@ -2233,11 +2233,12 @@ fn ime_text(e: &winit::event::Ime, up: bool) -> Option<KeyIn> {
     }
 }
 
-/// A key's name in the held set (`App::held`): the cursor block's and
-/// Shift by name, a character as itself in lower case.
+/// A key's name in the held set (`App::held`): the cursor block's, Space
+/// and Shift by name, a character as itself in lower case.
 fn held_name(k: &Key) -> Option<String> {
     Some(match k {
         Key::Named(NamedKey::Shift) => "shift".to_string(),
+        Key::Named(NamedKey::Space) => "space".to_string(),
         Key::Named(NamedKey::ArrowLeft) => "left".to_string(),
         Key::Named(NamedKey::ArrowRight) => "right".to_string(),
         Key::Named(NamedKey::ArrowUp) => "up".to_string(),
@@ -2610,6 +2611,8 @@ struct VrExtras {
     /// The voice key is down, and the motion controllers' button.
     key: bool,
     hand: bool,
+    /// The motion controllers' stick is up, as it jumps (`App::jump_held`).
+    jump: bool,
     /// A command's pad button, and until when it is tapped.
     tap: Option<(u16, i64)>,
     /// `EQOA_VOICE=<phrase>@<ms>[;...]`: commands as if they were heard then,
@@ -4296,6 +4299,15 @@ impl App {
         [0.0, 0.0, 0.0, 0.0, h("pageup"), h("pagedown"), h("end"), h("home")]
     }
 
+    /// Whether the jump's key is down (Space or V as the dispatch has them, so
+    /// a moved key or a button on its row too, or a motion controller's stick
+    /// up), in play alone: in a liquid it swims up (`controls`).
+    fn jump_held(&self) -> bool {
+        !crate::freecam::on()
+            && self.play.as_ref().is_some_and(|p| p.mode == 0 && !p.is_dead())
+            && (self.held.contains("space") || self.held.contains("v") || self.extras.jump)
+    }
+
     /// The walker's controls from the held keys (a pad's sticks): W/S
     /// forward, A/D strafe (or turn, A/D Keys), the client's own; I/J/K/L a right stick (orbit
     /// and zoom), which the game's keyboard leaves free (its own camera keys
@@ -4867,6 +4879,7 @@ impl App {
         self.hands.controls.pages = pages.len();
         let out = self.hands.take(now, &hands, main, place);
         self.extras.hand = out.talk;
+        self.extras.jump = out.jump && !self.play.as_ref().is_some_and(|p| p.aiming());
         if self.hands.live {
             self.touch.hide();
         }
@@ -7479,12 +7492,15 @@ impl App {
                     if !event.repeat
                         && let Some(w) = self.walker.as_mut()
                     {
+                        // (down till let go: in a liquid it swims up, `jump_held`)
+                        self.held.insert("space".to_string());
                         p.jump_key(w);
                     }
                     return;
                 }
                 (None, Key::Character(c)) if p.mode == 0 && c.eq_ignore_ascii_case("v") && !event.repeat => {
                     if let Some(w) = self.walker.as_mut() {
+                        self.held.insert("v".to_string());
                         p.jump_key(w);
                     }
                     return;
@@ -9276,6 +9292,7 @@ impl App {
                 // on the move (`Mouse::walk_view`)
                 let walk_view = self.mouse.walk_view().filter(|_| look_free);
                 let lean = self.mouse.lean();
+                let jump_held = self.jump_held();
                 let mut game_keys = self.game_keys();
                 if self.snapping {
                     game_keys[6..].fill(0.0);
@@ -9335,6 +9352,7 @@ impl App {
                     // as the client stands
                     let mut client = play.as_ref().filter(|p| !p.is_dead()).map(|p| p.control_client()).unwrap_or_default();
                     client.keys = game_keys;
+                    client.jump_held = jump_held;
                     client.steer = steer;
                     client.walk_view = walk_view;
                     client.lean = lean;

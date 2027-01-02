@@ -10376,6 +10376,10 @@ impl Play {
             // since its last move (none while one is not done)
             jumps: self.session.jumps,
             stood_sent: self.stood_sent && self.arrival.is_empty(),
+            // the jump key down, in play alone: the viewer's (`jump_held`), and
+            // the walker's word of it in a liquid
+            jump_held: false,
+            swim_up: false,
             // a frame of the game's: the walker's (`frame_with`)
             frames: 1.0,
         }

@@ -5,6 +5,10 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2027-01-02 · Jump swims up
+
+- **In water, your jump button now swims you up.** Hold it to keep rising, or tap it to rise a little. It works in every camera view, with Space, V, or whatever key or controller button you put on Jump. The old ways to swim up still work.
+
 ## 2027-01-01 · Under the water
 
 - **Dive, and it looks like a sea.** With Improved Water on, you now see the surface from below, with the sky in a round window overhead. Shafts of sun come down, light dances on the

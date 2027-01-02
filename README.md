@@ -200,6 +200,8 @@ or a browser (each described where it lives below):
   until then: the attack is on G, and Space, while the jump's row has it, is still the attack's wherever it makes no
   jump (a server without jumps, a window up: `binds::KeyEdge::space_attacks`).
   Nothing on a server that does not offer it.
+  In a liquid the same key swims up (Jibrish, 2027-01-01; `controls::Client::swim_up`), held or tapped, in every
+  camera: `SwimUp`'s push, which the game gives only the follow orbit's right stick and Page Up.
 - **1,000 lines of chat history** (the game's ring holds 31).
 - **The start menu's windows over the world**, with no green backdrop behind
   them.
