@@ -356,7 +356,7 @@ impl Indoor {
         // the frame's writes held so far first (the zones' animated props
         // among them: `Renderer::hold_writes`), in place as they would be for
         // the frame's own draw
-        renderer.send_writes_in(device, &mut enc);
+        renderer.send_writes_in(device, queue, &mut enc);
         renderer.draw(queue, &mut enc, &target, depth, &slice_view(rect, cut, p[1]), items);
         queue.submit([enc.finish()]);
         self.drawn = Some(Slice { rect, cut, y: p[1], at: self.clock });

@@ -19,6 +19,7 @@ extern crate locals;
 pub mod ahead;
 pub mod ao;
 pub mod billboard;
+mod bundles;
 pub mod curve;
 pub mod dropped;
 pub mod fans;
@@ -576,6 +577,12 @@ pub fn device_info(device: &wgpu::Device) -> wgpu::AdapterInfo {
     kept_or(ADAPTER_INFO.lock().unwrap_or_else(|e| e.into_inner()).clone(), || device.adapter_info())
 }
 
+/// Whether `info` names a PC's built-in card, not a tile-based one: its time
+/// is the frame's, where a card of its own waits for the processor.
+pub(crate) fn built_in(info: &wgpu::AdapterInfo) -> bool {
+    !cfg!(any(target_arch = "wasm32", target_os = "android")) && info.device_type == wgpu::DeviceType::IntegratedGpu && matches!(info.backend, wgpu::Backend::Vulkan | wgpu::Backend::Dx12)
+}
+
 /// `kept`, else what `ask` says (`ask` not called when one is kept).
 fn kept_or(kept: Option<wgpu::AdapterInfo>, ask: impl FnOnce() -> wgpu::AdapterInfo) -> wgpu::AdapterInfo {
     kept.unwrap_or_else(ask)
@@ -584,6 +591,8 @@ fn kept_or(kept: Option<wgpu::AdapterInfo>, ask: impl FnOnce() -> wgpu::AdapterI
 static PACK_LIMITS: std::sync::Mutex<PackLimits> = std::sync::Mutex::new(PackLimits { budget: 256 << 20, max_side: 1024 });
 /// How many times the device has run out of memory this run.
 static OUT_OF_MEMORY: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// How long a refusal stands for those that come after it (`Renderer::ran_out`).
+const SHORT: std::time::Duration = std::time::Duration::from_secs(3);
 /// The options' Texture Pack Memory in MB (`set_pack_memory`): 0 for Auto,
 /// the device's (`PackLimits::for_adapter`).
 static PACK_MEMORY_MB: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -839,6 +848,11 @@ pub struct GpuModel {
     /// Each batch's indices and their count, its layer passes and its LOD
     /// level (`esf::Batch::lod`).
     batches: Vec<(wgpu::Buffer, u32, Vec<Pass>, Option<u8>)>,
+    /// Every batch's indices in one buffer, those of a level together, and
+    /// where each batch's are in it: one index buffer to set for a body, and
+    /// its solid batches drawn into a shadow map at once (`cast_draws`). None
+    /// for one batch, or for ground and flora layers.
+    joined: Option<(wgpu::Buffer, Vec<std::ops::Range<u32>>)>,
     /// Bounds of the model itself, before any instance transform.
     pub bounds: (Vec3, Vec3),
     /// Part of the sky: drawn first, through `View::sky_view_proj`, with no
@@ -902,6 +916,8 @@ pub struct GpuModel {
     /// for the box its vertices can reach in it (`posed_box`); none for every
     /// other model.
     pose: Option<std::cell::RefCell<Pose>>,
+    /// Its draws kept as bundles while they stay the same (`bundles`).
+    kept: std::cell::RefCell<Vec<bundles::Kept>>,
 }
 
 /// Where a skinned model's vertices can be as its palette places them: each
@@ -1083,6 +1099,43 @@ impl GpuModel {
         [&self.vertices, &self.palette, &self.instances, &self.statics]
             .into_iter()
             .chain(self.batches.iter().flat_map(|(indices, _, passes, _)| std::iter::once(indices).chain(passes.iter().map(|p| &p.uniform))))
+            .chain(self.joined.as_ref().map(|(b, _)| b))
+    }
+
+    /// The draws that put the model into a shadow map: its indices, which of
+    /// them, the layer whose alpha is tested and whether it is solid (then
+    /// drawn as depth alone, no layer read: any bound will do). The batches
+    /// of its level whose first layer is opaque, each by its opaque layers;
+    /// but a batch's solid ones once (each writes the same depth), and
+    /// neighbours in `joined` such in one draw. `tested`:
+    /// every layer apart, none taken as solid (its fragments are cut).
+    fn cast_draws(&self, tested: bool) -> Vec<(&wgpu::Buffer, std::ops::Range<u32>, &Pass, bool)> {
+        let mut out: Vec<(&wgpu::Buffer, std::ops::Range<u32>, &Pass, bool)> = Vec::new();
+        let mut runs: Vec<(std::ops::Range<u32>, &Pass)> = Vec::new();
+        for (i, (indices, count, passes, lod)) in self.batches.iter().enumerate() {
+            if !passes.first().is_some_and(|p| p.blend == 0) || !level_drawn(*lod, self.level) {
+                continue;
+            }
+            let opaque = || passes.iter().take(self.passes_used).filter(|p| p.blend == 0);
+            match (self.joined.as_ref().filter(|_| !tested), opaque().find(|p| p.solid())) {
+                (Some((_, at)), Some(p)) => {
+                    runs.push((at[i].clone(), p));
+                    out.extend(opaque().filter(|p| !p.solid()).map(|p| (indices, 0..*count, p, false)));
+                }
+                _ => out.extend(opaque().map(|p| (indices, 0..*count, p, p.solid() && !tested))),
+            }
+        }
+        if let Some((all, _)) = &self.joined {
+            runs.sort_unstable_by_key(|r| r.0.start);
+            let first = out.len();
+            for (r, p) in runs {
+                match out[first..].last_mut() {
+                    Some(last) if last.1.end == r.start => last.1.end = r.end,
+                    _ => out.push((all, r, p, true)),
+                }
+            }
+        }
+        out
     }
 }
 
@@ -1108,7 +1161,9 @@ impl Drop for GpuModel {
 ///
 /// The members are recorded in runs of `RUN` (in their order, so the order
 /// they are drawn in is the order given) and a run wholly outside the view is
-/// skipped (`Run::bounds`).
+/// skipped (`Run::bounds`). In a page a zone's terrain, one member the zone's
+/// size, is recorded in pieces of its own (`Part`), so that it too is drawn
+/// only where it is in view.
 pub struct GpuGroup {
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
@@ -1144,11 +1199,92 @@ impl Drop for GpuGroup {
 /// The next group's id (`GpuGroup::id`).
 static GROUP_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
-/// Members a run of a group.
+/// Members a run of a group. Fewer in a page and on a built-in card
+/// (`Renderer::pieces`): a page's players' cards are often a laptop's own, whose time goes into the vertices of what is out of view, and
+/// a smaller run leaves more of those out.
 const RUN: usize = 32;
+const RUN_SMALL: usize = 8;
 
-/// Consecutive members of a group, recorded and drawn as one.
+/// Triangles a piece of a terrain (`parts_of`): whole chunks.
+const PIECE_TRIS: usize = CHUNK_TRIS * 16;
+
+/// What a run draws: consecutive members of the group, or a piece of one.
+#[derive(Clone, Debug, PartialEq)]
+struct Part {
+    span: std::ops::Range<usize>,
+    /// Of the one member `span` is, these batches alone.
+    batches: Option<std::ops::Range<usize>>,
+    /// Of the one batch those are, this layer alone, and these indices.
+    slice: Option<(usize, std::ops::Range<u32>)>,
+    bounds: Option<(Vec3, Vec3)>,
+}
+
+/// The runs `members` are recorded in: `run` at a time, and with `pieces` on
+/// a terrain (a member cut into chunks) by itself in pieces, each with the box
+/// its own triangles cover: a batch of up to `PIECE_TRIS` with its neighbours
+/// up to as many, a larger one layer by layer, each layer in its triangles'
+/// order. The draws are the same triangles in the same order either way, so a
+/// piece out of view left out changes nothing. A water batch is whole and
+/// keeps the member's box: its shader may move it.
+fn parts_of(members: &[Member], pieces: bool, run: usize) -> Vec<Part> {
+    let join = |a: Option<(Vec3, Vec3)>, b: Option<(Vec3, Vec3)>| match (a, b) {
+        (Some((a, b)), Some((c, d))) => Some((a.min(c), b.max(d))),
+        (a, b) => a.or(b),
+    };
+    let whole = |span: std::ops::Range<usize>| Part { bounds: members[span.clone()].iter().fold(None, |b, m| join(b, m.bounds)), span, batches: None, slice: None };
+    if !pieces {
+        return (0..members.len()).step_by(run).map(|at| whole(at..(at + run).min(members.len()))).collect();
+    }
+    let mut out = Vec::new();
+    let mut from = 0;
+    for (k, m) in members.iter().enumerate() {
+        if m.chunks.is_empty() {
+            if k + 1 - from == run {
+                out.push(whole(from..k + 1));
+                from = k + 1;
+            }
+            continue;
+        }
+        if from < k {
+            out.push(whole(from..k));
+        }
+        from = k + 1;
+        let cover = |chunks: &[Chunk]| chunks.iter().fold(None, |b, c| join(b, Some((c.lo, c.hi))));
+        // the small batches gathered so far, and their triangles
+        let (mut small, mut tris) = (0..0, 0);
+        for (b, (range, passes)) in m.batches.iter().enumerate() {
+            let n = range.len() / 3;
+            let water = m.water.get(b).copied().unwrap_or(false);
+            if !small.is_empty() && (water || tris + n > PIECE_TRIS) {
+                out.push(Part { span: k..k + 1, bounds: small.clone().fold(None, |x, b| join(x, cover(&m.chunks[b]))), batches: Some(small.clone()), slice: None });
+                small = 0..0;
+            }
+            if water {
+                out.push(Part { span: k..k + 1, batches: Some(b..b + 1), slice: None, bounds: m.bounds });
+            } else if n > PIECE_TRIS {
+                for layer in 0..passes.len() {
+                    for c in m.chunks[b].chunks(PIECE_TRIS / CHUNK_TRIS) {
+                        out.push(Part { span: k..k + 1, batches: Some(b..b + 1), slice: Some((layer, c[0].range.start..c[c.len() - 1].range.end)), bounds: cover(c) });
+                    }
+                }
+            } else {
+                (small, tris) = if small.is_empty() { (b..b + 1, n) } else { (small.start..b + 1, tris + n) };
+            }
+        }
+        if !small.is_empty() {
+            out.push(Part { span: k..k + 1, bounds: small.clone().fold(None, |x, b| join(x, cover(&m.chunks[b]))), batches: Some(small), slice: None });
+        }
+    }
+    if from < members.len() {
+        out.push(whole(from..members.len()));
+    }
+    out
+}
+
+/// Consecutive members of a group, or a piece of one, recorded and drawn as
+/// one.
 struct Run {
+    part: Part,
     /// What they can cover in the world: the static ones' transformed bounds,
     /// and round each moving one's instances a sphere of its size and
     /// `MOVING_SLACK` more.
@@ -1215,6 +1351,35 @@ struct Member {
     /// draws only the runs that can land in it (`Chunk::visible`). Empty
     /// for any other member; else one list a batch, as `batches`.
     chunks: Vec<Vec<Chunk>>,
+}
+
+impl Member {
+    /// What puts the member into a shadow map: the index ranges of its solid
+    /// layers, drawn as depth alone (a batch's once, however many of its
+    /// layers are solid, as each writes the same depth; and neighbours in the
+    /// index buffer in one range), then those whose alpha is tested, a layer
+    /// each. The batches whose first layer is opaque, of a terrain the chunks
+    /// that `keep` keeps.
+    fn cast_runs(&self, keep: impl Fn(&Chunk) -> bool) -> (Vec<std::ops::Range<u32>>, Vec<(std::ops::Range<u32>, &Material)>) {
+        let (mut solid, mut tested): (Vec<std::ops::Range<u32>>, Vec<_>) = Default::default();
+        for (b, (indices, passes)) in self.batches.iter().enumerate().filter(|(_, (_, p))| p.first().is_some_and(|p| p.blend == 0)) {
+            let ranges = match self.chunks.get(b) {
+                Some(c) => Chunk::visible(c, &keep),
+                None => vec![indices.clone()],
+            };
+            let opaque = || passes.iter().filter(|p| p.blend == 0);
+            if opaque().any(|p| p.solid) {
+                for r in &ranges {
+                    match solid.last_mut() {
+                        Some(last) if last.end == r.start => last.end = r.end,
+                        _ => solid.push(r.clone()),
+                    }
+                }
+            }
+            tested.extend(opaque().filter(|p| !p.solid).flat_map(|p| ranges.iter().map(move |r| (r.clone(), p))));
+        }
+        (solid, tested)
+    }
 }
 
 /// Triangles a terrain's chunk (`Member::chunks`).
@@ -1574,11 +1739,22 @@ pub struct Renderer {
     collecting: Option<std::collections::HashMap<u64, packmem::Hold>>,
     /// Whether `ran_out` has said so.
     said_out_of_memory: bool,
+    /// When `ran_out` last halved the pack's budget.
+    ran_out_at: Option<web_time::Instant>,
     /// Whether the device makes BCn textures (`packed::bc_supported`): a
     /// pack's compressed stand-ins made as they are.
     bc: bool,
     /// One frame's allowance shared by ready and deferred replacement copies.
     upload_budget: standin::UploadBudget,
+    /// Whether the models' draws are kept as bundles (`bundles`), and the device
+    /// they are recorded on.
+    pub(crate) keeps: bool,
+    /// Whether a group's terrain is recorded in pieces (`parts_of`).
+    pieces: bool,
+    /// Members a run of a group uploaded from now on (`RUN`).
+    run: usize,
+    kept_drawn: std::cell::Cell<u64>,
+    device: wgpu::Device,
     /// The models' writes held to be sent together (`hold_writes`).
     held: std::cell::RefCell<held::Held>,
     model_textures: modeltex::Stream,
@@ -2116,11 +2292,17 @@ impl Renderer {
             pack: Default::default(),
             collecting: None,
             said_out_of_memory: false,
+            ran_out_at: None,
             bc,
             upload_budget: Default::default(),
             sweep: Default::default(),
             plain_bg,
-            held: Default::default(),
+            pieces: cfg!(target_arch = "wasm32") || built_in(&device_info(device)),
+            run: if cfg!(target_arch = "wasm32") || built_in(&device_info(device)) { RUN_SMALL } else { RUN },
+            keeps: cfg!(target_arch = "wasm32") && device_info(device).backend == wgpu::Backend::BrowserWebGpu,
+            kept_drawn: Default::default(),
+            device: device.clone(),
+            held: std::cell::RefCell::new(held::Held::of(device)),
             model_textures: Default::default(),
             model_pack_refresh: true,
             derived: Default::default(),
@@ -2298,7 +2480,9 @@ impl Renderer {
         let key = src.key(id);
         // a stand-in made smaller, or as the game's own, for want of room,
         // that nothing holds now: made again, at its size if there is room
-        if self.pack.retry(key, pack_limits().budget) {
+        // (not while the device has just refused one: by the budget's count
+        // there is room, and every frame would ask for it again)
+        if !self.short_lately() && self.pack.retry(key, pack_limits().budget) {
             self.let_go(key);
         }
         if let Some(t) = self.textures.get(&key) {
@@ -2519,14 +2703,25 @@ impl Renderer {
     }
 
     /// The device refused `what` for want of memory: the pack's budget
-    /// halved (`out_of_memory`), said once a renderer.
+    /// halved (`out_of_memory`), said once a renderer. Once in `SHORT`: a
+    /// shortage refuses whatever is asked for next too, and a halving each
+    /// would leave the pack nothing for the rest of the run.
     fn ran_out(&mut self, what: &str) {
+        if self.short_lately() {
+            return;
+        }
+        self.ran_out_at = Some(web_time::Instant::now());
         let n = out_of_memory();
         // what this renderer has made counts against the smaller budget
         if !self.said_out_of_memory {
             self.said_out_of_memory = true;
             eprintln!("graphics: out of memory making {what} ({n} times this run): a texture pack's budget now {} MB, its textures past it drawn as the game's own", pack_limits().budget >> 20);
         }
+    }
+
+    /// Whether the device refused a texture in the last `SHORT`.
+    fn short_lately(&self) -> bool {
+        self.ran_out_at.is_some_and(|t| t.elapsed() < SHORT)
     }
 
     /// The stand-ins a pack has read since (`Pack::take_ready`) written over
@@ -2548,6 +2743,12 @@ impl Renderer {
                 for key in self.pack.unused(detail::IDLE).into_iter().filter(|&k| detail::is_part(k)) {
                     self.let_go(key);
                 }
+            }
+        } else {
+            // the pack turned off: its memory the card's again (only a
+            // pack's textures are counted in `pack`)
+            for key in self.pack.stale(0) {
+                self.let_go(key);
             }
         }
         let mut model_textures = std::mem::take(&mut self.model_textures);
@@ -2705,6 +2906,20 @@ impl Renderer {
             });
             batches.push((indices, b.indices.len() as u32, passes, b.lod));
         }
+        let joined = (batches.len() > 1 && layer_kind == 0.0).then(|| {
+            let drawn: Vec<&esf::Batch> = m.batches.iter().filter(|b| !b.indices.is_empty()).collect();
+            let mut order: Vec<usize> = (0..drawn.len()).collect();
+            order.sort_by_key(|&i| drawn[i].lod);
+            let mut all: Vec<u32> = Vec::with_capacity(drawn.iter().map(|b| b.indices.len()).sum());
+            let mut at = vec![0..0; drawn.len()];
+            for i in order {
+                let start = all.len() as u32;
+                all.extend_from_slice(&drawn[i].indices);
+                at[i] = start..all.len() as u32;
+            }
+            let buf = device.buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("joined indices"), contents: bytemuck::cast_slice(&all), usage: wgpu::BufferUsages::INDEX });
+            (buf, at)
+        });
         let lo = m.pos.iter().fold(Vec3::splat(f32::MAX), |a, p| a.min(Vec3::from(*p)));
         let hi = m.pos.iter().fold(Vec3::splat(f32::MIN), |a, p| a.max(Vec3::from(*p)));
         let instance_buf = device.buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -2727,6 +2942,7 @@ impl Renderer {
             statics,
             instance_count: instances.len() as u32,
             batches,
+            joined,
             bounds: (lo, hi),
             sky: false,
             visible: true,
@@ -2747,6 +2963,7 @@ impl Renderer {
             look,
             gone: Default::default(),
             pose: m.skinned.then(|| std::cell::RefCell::new(Pose::of(&verts, instances))),
+            kept: Default::default(),
         }
     }
 
@@ -3104,8 +3321,8 @@ impl Renderer {
     /// `set_instances`, `set_static_lights`), and the groups' members'
     /// instances (`set_group_instances`), are held, then sent together:
     /// one staging buffer and a copy each, where `Queue::write_buffer` makes
-    /// and frees a staging buffer for every write (`held`). Natively only: in
-    /// a browser they are written at once, as ever. Until then work that
+    /// and frees a staging buffer for every write (`held`). Not on a page's
+    /// WebGL2: there they are written at once, as ever. Until then work that
     /// draws them is submitted only after them (`send_writes_in`).
     pub fn hold_writes(&self) {
         self.held.borrow_mut().hold();
@@ -3117,8 +3334,8 @@ impl Renderer {
     /// order, as its work begins. Nothing may write the models' buffers
     /// another way until `encoder` is submitted. From then on writes are made
     /// at once again. Returns how many were sent.
-    pub fn send_writes_in(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder) -> usize {
-        self.held.borrow_mut().send_in(device, encoder)
+    pub fn send_writes_in(&self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder) -> usize {
+        self.held.borrow_mut().send_in(device, queue, encoder)
     }
 
     /// Sends the writes held since `hold_writes` in a submission of their own,
@@ -3274,6 +3491,14 @@ impl Renderer {
             let parts: &[packmem::Hold] = if let Draw::Group(g) = item { &g.part_holds } else { &[] };
             for h in holds.iter().chain(parts) {
                 h.store(frame, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+        // (and what the models keep for passes that no longer draw them)
+        if self.keeps {
+            for item in items {
+                if let Draw::Model(m) = item {
+                    bundles::let_go(m, frame);
+                }
             }
         }
         // where the world is seen from, for the zones' textures (`detail`),
@@ -3579,10 +3804,28 @@ impl Renderer {
         };
         // the draws before this pass began
         let mut from = 0;
+        let mut cmds = Vec::new();
         for deferred in [false, true] {
             if deferred && (ao || copy || gi.is_some() || storm) {
+                let mut marked = 0;
+                if let Some(pipeline) = staged.and_then(|_| self.tempest.mask()) {
+                    // the bodies marked, so the storm's ground is not taken for
+                    // on a leg that turns up as it runs: by the alpha alone,
+                    // which nothing before the ground's pass reads, so at the
+                    // end of the pass that drew them
+                    pass.set_pipeline(pipeline);
+                    pass.set_bind_group(0, &self.frame_bg, &[]);
+                    let reach = tempest::movers_reach(view);
+                    for item in items {
+                        let Draw::Model(m) = item else { continue };
+                        let near = m.world.get().is_none_or(|(lo, hi)| view.eye.distance(view.eye.clamp(lo.min(hi), hi.max(lo))) < reach);
+                        if near && seen(m) {
+                            marked += self.encode_mask(&mut pass, m);
+                        }
+                    }
+                }
                 drop(pass);
-                pieces::cut(encoder, draws - from);
+                pieces::cut(encoder, draws - from + marked);
                 // Traced Light's passes over the opaque half's depth (`rtgi`)
                 if let Some((r, x, l, g)) = gi {
                     x.run(r, encoder, queue, depth, &l.buf, rel, view, &g, time, self.camera_focus.get());
@@ -3591,19 +3834,6 @@ impl Renderer {
                     self.ao.run(queue, encoder, solid, rel, view.fog);
                 }
                 if storm {
-                    // the bodies marked, so the storm's ground is not taken for
-                    // on a leg that turns up as it runs
-                    if staged.is_some() && let Some((mut mask, pipeline)) = self.tempest.mask(encoder, depth) {
-                        mask.set_pipeline(pipeline);
-                        mask.set_bind_group(0, &self.frame_bg, &[]);
-                        for item in items {
-                            let Draw::Model(m) = item else { continue };
-                            let near = m.world.get().is_none_or(|(lo, hi)| view.eye.distance(view.eye.clamp(lo.min(hi), hi.max(lo))) < tempest::MOVERS_REACH);
-                            if near && seen(m) {
-                                self.encode_mask(&mut mask, m);
-                            }
-                        }
-                    }
                     self.tempest.ground(queue, encoder, target, rel, view, sun, clock);
                 }
                 // the water's copy of what the opaque layers drew (and the
@@ -3621,6 +3851,8 @@ impl Renderer {
             // the pass's state, unset again by each bundle it executes
             let mut bound = false;
             let mut current = usize::MAX;
+            // the bundles to execute next, given to the pass in one call
+            let mut next: Vec<wgpu::RenderBundle> = Vec::new();
             for item in items {
                 // (a long pass goes on in another, over what this one drew,
                 // so that no piece of the frame is long: `pieces`)
@@ -3634,6 +3866,26 @@ impl Renderer {
                     Draw::Model(m) => {
                         if !seen(m) {
                             continue;
+                        }
+                        // its bundle, where its draws are the last frame's
+                        // (one with a shell or trims is drawn as ever)
+                        if self.keeps && m.shell.is_none() && m.trim.is_none() {
+                            self.model_cmds(m, deferred, shade, &mut cmds);
+                            if cmds.is_empty() {
+                                continue;
+                            }
+                            let groups = [Some(shade.group0().unwrap_or(&self.frame_bg)), shade.group3()];
+                            if let Some(b) = bundles::bundle(frame, &self.device, m, bundles::WORLD + deferred as u32, groups, &cmds, Some(self.format), DEPTH_FORMAT) {
+                                next.push(b);
+                                self.kept_drawn.set(self.kept_drawn.get() + 1);
+                                draws += cmds.len() as u32;
+                                continue;
+                            }
+                        }
+                        if !next.is_empty() {
+                            pass.execute_bundles(&next);
+                            next.clear();
+                            bound = false;
                         }
                         if !bound {
                             pass.set_bind_group(0, shade.group0().unwrap_or(&self.frame_bg), &[]);
@@ -3675,6 +3927,11 @@ impl Renderer {
                         if !Self::draws_anything(m) || r.is_empty() {
                             continue;
                         }
+                        if !next.is_empty() {
+                            pass.execute_bundles(&next);
+                            next.clear();
+                            bound = false;
+                        }
                         if !bound {
                             pass.set_bind_group(0, shade.group0().unwrap_or(&self.frame_bg), &[]);
                             if let Some(bg) = shade.group3() {
@@ -3708,13 +3965,20 @@ impl Renderer {
                                 _ => earlier,
                             };
                             if let Some(b) = &bundles[deferred as usize] {
-                                pass.execute_bundles([b]);
-                                bound = false;
+                                if self.keeps {
+                                    next.push(b.clone());
+                                } else {
+                                    pass.execute_bundles([b]);
+                                    bound = false;
+                                }
                             }
                             draws += r.drawn.1[deferred as usize];
                         }
                     }
                 }
+            }
+            if !next.is_empty() {
+                pass.execute_bundles(&next);
             }
         }
         self.drawn.set((drawn_models, draws));
@@ -3899,6 +4163,44 @@ impl Renderer {
         }
     }
 
+    /// Whether the models' draws are kept as bundles from now on (`bundles`): so
+    /// in a browser on WebGPU, unless set.
+    pub fn set_keeps(&mut self, on: bool) {
+        self.keeps = on;
+    }
+
+    /// Whether a group uploaded from now on has its terrain recorded in pieces
+    /// (`parts_of`): so in a browser and on a built-in card, unless set; and
+    /// so many members a run.
+    pub fn set_pieces(&mut self, on: bool) {
+        self.pieces = on;
+        self.run = if on { RUN_SMALL } else { RUN };
+    }
+
+    /// How many kept bundles have been drawn so far.
+    pub fn kept_drawn(&self) -> u64 {
+        self.kept_drawn.get()
+    }
+
+    /// The draws `encode_model` gives a model in one of the two passes, all
+    /// its instances', in their order (`bundles`).
+    fn model_cmds<'a>(&'a self, m: &'a GpuModel, deferred: bool, shade: Shade<'a>, out: &mut Vec<bundles::Cmd<'a>>) {
+        out.clear();
+        for (i, (own, count, passes, lod)) in m.batches.iter().enumerate() {
+            if !passes.first().is_some_and(|p| (p.blend != 0) == deferred) || !level_drawn(*lod, m.level) {
+                continue;
+            }
+            let (indices, range) = match &m.joined {
+                Some((all, at)) => (all, at[i].clone()),
+                None => (own, 0..*count),
+            };
+            for p in passes.iter().take(m.passes_used) {
+                p.stamp_replacement(self.pack.frame());
+                out.push(bundles::Cmd { pipeline: self.pipeline_of(p.blend, m.baked, shade).1, layer: Some(p.bind_group()), indices, range: range.clone() });
+            }
+        }
+    }
+
     /// One model's commands for one of the two passes, into a pass or a
     /// bundle; `current` is the pipeline set (`pipeline_of`'s key), through
     /// `shade`'s pipelines. Returns the draw calls.
@@ -3911,12 +4213,23 @@ impl Renderer {
         e.set_vertex_buffer(1, Some(m.instances.slice(..)));
         e.set_vertex_buffer(2, Some(m.statics.slice(..)));
         e.set_bind_group(2, Some(&m.palette_bg), &[]);
+        // every batch's indices in one buffer (`GpuModel::joined`), set once
+        let joined = m.joined.as_ref();
+        if let Some((all, _)) = joined {
+            e.set_index_buffer(all.slice(..), wgpu::IndexFormat::Uint32);
+        }
         let mut draws = 0;
-        for (indices, count, passes, lod) in &m.batches {
+        for (i, (indices, count, passes, lod)) in m.batches.iter().enumerate() {
             if !in_pass(passes, *lod) {
                 continue;
             }
-            e.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+            let at = match joined {
+                Some((_, at)) => at[i].clone(),
+                None => {
+                    e.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+                    0..*count
+                }
+            };
             for p in passes.iter().take(m.passes_used) {
                 let (key, pipeline) = self.pipeline_of(p.blend, m.baked, shade);
                 if key != *current {
@@ -3925,7 +4238,7 @@ impl Renderer {
                 }
                 p.stamp_replacement(self.pack.frame());
                 e.bind_layer(&p.bind_group());
-                e.draw_indexed(0..*count, 0, range.clone());
+                e.draw_indexed(at.clone(), 0, range.clone());
                 draws += 1;
             }
         }
@@ -3935,11 +4248,12 @@ impl Renderer {
     /// A model's opaque batches into Advanced Weather's mask (`tempest`), by
     /// every layer that covers what is behind it: a plate's skirt is on its
     /// second, where the skin under it has nothing (a first layer alone left
-    /// it unmarked, and snow lay on it).
-    fn encode_mask<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, m: &'a GpuModel) {
+    /// it unmarked, and snow lay on it). Returns its draw calls.
+    fn encode_mask<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, m: &'a GpuModel) -> u32 {
+        let mut draws = 0;
         let opaque = |p: &[Pass], lod: Option<u8>| p.first().is_some_and(|p| p.blend == 0) && level_drawn(lod, m.level);
         if m.sky || !m.batches.iter().any(|(_, _, p, lod)| opaque(p, *lod)) {
-            return;
+            return draws;
         }
         pass.set_vertex_buffer(0, m.vertices.slice(..));
         pass.set_vertex_buffer(1, m.instances.slice(..));
@@ -3951,9 +4265,11 @@ impl Renderer {
                 for p in passes.iter().take(m.passes_used).filter(|p| p.blend == 0) {
                     pass.set_bind_group(1, &p.bind_group(), &[]);
                     pass.draw_indexed(0..*count, 0, 0..m.instance_count);
+                    draws += 1;
                 }
             }
         }
+        draws
     }
 
     /// The shared bind group of a layer (cached by texture, sampler and
@@ -4102,12 +4418,11 @@ impl Renderer {
         let bounds = members.iter().filter_map(|m| m.bounds).reduce(|(a, b), (c, d)| (a.min(c), b.max(d)));
         let id = GROUP_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let holds = self.end_holds(outer);
-        let uses = Self::uses_of(&members);
+        let runs = parts_of(&members, self.pieces, self.run);
+        let uses = Self::uses_of(&members, runs.iter().map(|p| p.span.clone()));
         let mut g = GpuGroup { vertices, indices, instances, statics, members, runs: Vec::new(), sun: None, id, bounds, holds, part_holds: Vec::new(), uses, sun_gen: self.sun_gen };
-        for at in (0..parts.len()).step_by(RUN) {
-            let span = at..(at + RUN).min(parts.len());
-            let bounds = parts[span.clone()].iter().filter_map(part_bounds).reduce(|(a, b), (c, d)| (a.min(c), b.max(d)));
-            g.runs.push(self.record_group_run(device, &g, span, bounds));
+        for part in runs {
+            g.runs.push(self.record_group_run(device, &g, part));
         }
         // and its casters
         g.sun = self.sun_drawn().map(|(_, s)| s.casters(self, device, &g));
@@ -4128,10 +4443,9 @@ impl Renderer {
         }
         group.holds = self.end_holds(outer);
         group.part_holds.clear();
-        group.uses = Self::uses_of(&group.members);
+        group.uses = Self::uses_of(&group.members, group.runs.iter().map(|r| r.part.span.clone()));
         for k in 0..group.runs.len() {
-            let span = k * RUN..((k + 1) * RUN).min(group.members.len());
-            group.runs[k] = self.record_group_run(device, group, span, group.runs[k].bounds);
+            group.runs[k] = self.record_group_run(device, group, group.runs[k].part.clone());
         }
         // Cached light shadow maps depend on the group's alpha masks.
         group.id = GROUP_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -4139,20 +4453,27 @@ impl Renderer {
         group.sun_gen = self.sun_gen;
     }
 
-    fn record_group_run(&self, device: &wgpu::Device, group: &GpuGroup, span: std::ops::Range<usize>, bounds: Option<(Vec3, Vec3)>) -> Run {
-        let drawn = group.members[span.clone()].iter().filter(|m| m.instances > 0 && !m.batches.is_empty()).count() as u32;
-        let (bundles, n) = self.record(device, group, span.clone(), Shade::Ps2);
-        let lit = self.lit.as_ref().filter(|_| self.lit_on).map(|l| self.record(device, group, span.clone(), Shade::Lit(l)).0);
-        let sun = self.sun_drawn().map(|(_, s)| self.record(device, group, span.clone(), Shade::Sun(s)).0);
-        let [points, both] = self.points_shades().map(|sh| sh.map(|sh| self.record(device, group, span.clone(), sh).0));
-        let wet = group.members[span].iter().any(|m| m.instances > 0 && !m.water.is_empty());
-        Run { bounds, bundles, drawn: (drawn, n), lit, sun, points, both, wet, water_gen: self.water_gen }
+    fn record_group_run(&self, device: &wgpu::Device, group: &GpuGroup, part: Part) -> Run {
+        let members = &group.members[part.span.clone()];
+        // a member in pieces is counted with its first
+        let first = part.batches.as_ref().is_none_or(|b| b.start == 0) && part.slice.as_ref().is_none_or(|(l, r)| *l == 0 && r.start == members[0].batches[0].0.start);
+        let drawn = members.iter().filter(|m| first && m.instances > 0 && !m.batches.is_empty()).count() as u32;
+        let (bundles, n) = self.record(device, group, &part, Shade::Ps2);
+        let lit = self.lit.as_ref().filter(|_| self.lit_on).map(|l| self.record(device, group, &part, Shade::Lit(l)).0);
+        let sun = self.sun_drawn().map(|(_, s)| self.record(device, group, &part, Shade::Sun(s)).0);
+        let [points, both] = self.points_shades().map(|sh| sh.map(|sh| self.record(device, group, &part, sh).0));
+        let water = |m: &Member| match &part.batches {
+            Some(b) => m.water.get(b.clone()).is_some_and(|w| w.contains(&true)),
+            None => !m.water.is_empty(),
+        };
+        let wet = members.iter().any(|m| m.instances > 0 && water(m));
+        Run { bounds: part.bounds, part, bundles, drawn: (drawn, n), lit, sun, points, both, wet, water_gen: self.water_gen }
     }
 
     /// The bundles of a group's members `span` for the two passes (none for
     /// a pass they draw nothing in), and each pass's draw calls, through
     /// `shade`'s pipelines.
-    fn record(&self, device: &wgpu::Device, g: &GpuGroup, span: std::ops::Range<usize>, shade: Shade) -> ([Option<wgpu::RenderBundle>; 2], [u32; 2]) {
+    fn record(&self, device: &wgpu::Device, g: &GpuGroup, part: &Part, shade: Shade) -> ([Option<wgpu::RenderBundle>; 2], [u32; 2]) {
         let (mut bundles, mut drawn) = ([None, None], [0, 0]);
         for deferred in [false, true] {
             let mut e = device.create_render_bundle_encoder(&wgpu::RenderBundleEncoderDescriptor {
@@ -4162,7 +4483,7 @@ impl Renderer {
                 sample_count: 1,
                 multiview: None,
             });
-            let n = self.encode_run(&mut e, g, &g.members[span.clone()], deferred, shade);
+            let n = self.encode_run(&mut e, g, part, deferred, shade);
             if n > 0 {
                 bundles[deferred as usize] = finish_bundle(device, e, "group");
             }
@@ -4520,6 +4841,12 @@ impl Renderer {
         self.curve.finish.white = self.tempest.white();
     }
 
+    /// Whether all a storm is drawn with is made, as the renderer is set now:
+    /// one goes on while the programs of other options compile (`ahead`).
+    pub fn tempest_made(&self) -> bool {
+        !self.tempest.unmade(self.sun.as_ref().filter(|_| self.lit_on && self.sun_on))
+    }
+
     /// Advanced Weather's pipelines, those not made yet, unless refused
     /// (`guarded`): then there is no storm.
     fn make_tempest(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
@@ -4581,21 +4908,21 @@ impl Renderer {
         let sun = self.sun.as_ref().filter(|_| self.sun_on);
         let [points, both] = self.points_shades();
         for k in 0..g.runs.len() {
-            let span = k * RUN..((k + 1) * RUN).min(g.members.len());
+            let part = g.runs[k].part.clone();
             if g.runs[k].lit.is_none() {
-                let (bundles, _) = self.record(device, g, span.clone(), Shade::Lit(l));
+                let (bundles, _) = self.record(device, g, &part, Shade::Lit(l));
                 g.runs[k].lit = Some(bundles);
             }
             // and Sun Shadows' while they are on
             if let Some(s) = sun.filter(|_| g.runs[k].sun.is_none()) {
-                g.runs[k].sun = Some(self.record(device, g, span.clone(), Shade::Sun(s)).0);
+                g.runs[k].sun = Some(self.record(device, g, &part, Shade::Sun(s)).0);
             }
             // and Light Shadows' while they are on
             if let Some(sh) = points.filter(|_| g.runs[k].points.is_none()) {
-                g.runs[k].points = Some(self.record(device, g, span.clone(), sh).0);
+                g.runs[k].points = Some(self.record(device, g, &part, sh).0);
             }
             if let Some(sh) = both.filter(|_| g.runs[k].both.is_none()) {
-                g.runs[k].both = Some(self.record(device, g, span, sh).0);
+                g.runs[k].both = Some(self.record(device, g, &part, sh).0);
             }
         }
         if let Some(s) = sun.filter(|_| g.sun.is_none()) {
@@ -4705,8 +5032,7 @@ impl Renderer {
         let mut n = 0;
         for k in 0..g.runs.len() {
             if g.runs[k].wet && g.runs[k].water_gen != self.water_gen {
-                let span = k * RUN..((k + 1) * RUN).min(g.members.len());
-                g.runs[k] = self.record_group_run(device, g, span, g.runs[k].bounds);
+                g.runs[k] = self.record_group_run(device, g, g.runs[k].part.clone());
                 n += 1;
             }
         }
@@ -4745,7 +5071,7 @@ impl Renderer {
     /// The commands of some of a group's members for one of the two passes,
     /// as `encode_model` issues a model's, through `shade`'s pipelines.
     /// Returns the draw calls.
-    fn encode_run<'a>(&'a self, e: &mut wgpu::RenderBundleEncoder<'a>, g: &'a GpuGroup, members: &'a [Member], deferred: bool, shade: Shade<'a>) -> u32 {
+    fn encode_run<'a>(&'a self, e: &mut wgpu::RenderBundleEncoder<'a>, g: &'a GpuGroup, part: &Part, deferred: bool, shade: Shade<'a>) -> u32 {
         let in_pass = |passes: &[Material]| passes.first().is_some_and(|p| (p.blend != 0) == deferred);
         e.set_bind_group(0, shade.group0().unwrap_or(&self.frame_bg), &[]);
         e.set_bind_group(2, &self.identity_palette, &[]);
@@ -4753,24 +5079,31 @@ impl Renderer {
             e.set_bind_group(3, bg, &[]);
         }
         e.set_vertex_buffer(0, g.vertices.slice(..));
+        // (every member's instances in the one buffer, each drawn from its
+        // first: a buffer set again a member cost as much as its draws)
+        e.set_vertex_buffer(1, g.instances.slice(..));
+        e.set_vertex_buffer(2, g.statics.slice(..));
         e.set_index_buffer(g.indices.slice(..), wgpu::IndexFormat::Uint32);
+        let batches = |m: &Member| part.batches.clone().unwrap_or(0..m.batches.len());
         let mut current = usize::MAX;
         let mut draws = 0;
         // group 0 is the water's own while a water layer is drawn (`water`)
         let mut wet = false;
-        for m in members.iter().filter(|m| m.instances > 0) {
-            if !m.batches.iter().any(|(_, passes)| in_pass(passes)) {
+        for m in g.members[part.span.clone()].iter().filter(|m| m.instances > 0) {
+            if !m.batches[batches(m)].iter().any(|(_, passes)| in_pass(passes)) {
                 continue;
             }
-            let (i0, n) = (m.instance0 as u64, m.instances as u64);
-            e.set_vertex_buffer(1, g.instances.slice(i0 * 64..(i0 + n) * 64));
-            e.set_vertex_buffer(2, g.statics.slice(i0 * 16..(i0 + n) * 16));
-            for (bi, (range, passes)) in m.batches.iter().enumerate() {
+            for (bi, (range, passes)) in m.batches.iter().enumerate().take(batches(m).end).skip(batches(m).start) {
                 if !in_pass(passes) {
                     continue;
                 }
                 let water = m.water.get(bi).copied().unwrap_or(false);
                 for (li, p) in passes.iter().enumerate() {
+                    let range = match &part.slice {
+                        Some((layer, _)) if *layer != li => continue,
+                        Some((_, some)) => some,
+                        None => range,
+                    };
                     let through = if water && li == 0 { self.water_of(m.baked, shade) } else { None };
                     if through.is_some() != wet {
                         wet = through.is_some();
@@ -4790,7 +5123,7 @@ impl Renderer {
                         current = key;
                     }
                     e.set_bind_group(1, &p.bg, &[]);
-                    e.draw_indexed(range.clone(), 0, 0..m.instances);
+                    e.draw_indexed(range.clone(), 0, m.instance0..m.instance0 + m.instances);
                     draws += 1;
                 }
             }
@@ -5184,6 +5517,8 @@ pub fn capture_around(
     renderer.draw_tempest(&mut enc, st, &f.depth);
     if late {
         renderer.curve.finish_scene(queue, &mut enc);
+        let over = renderer.curve.scene_now();
+        let st = over.as_ref().unwrap_or(st);
         renderer.draw_tempest_drops(&mut enc, st, &f.depth);
         renderer.draw_plates(device, &mut enc, st, &f.depth, f.size);
     }
@@ -5676,6 +6011,65 @@ mod tests {
         let small = [image(4)];
         assert!(super::made_safely(&device, || super::upload_levels(&device, &queue, &small)).is_some());
         assert_eq!(raised.load(Ordering::SeqCst), 0, "caught, not raised");
+    }
+
+    fn a_renderer() -> Option<(wgpu::Device, wgpu::Queue, super::Renderer)> {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
+            eprintln!("SKIP: no graphics adapter");
+            return None;
+        };
+        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+        let r = super::Renderer::new(&device, &queue, super::TARGET_FORMAT);
+        Some((device, queue, r))
+    }
+
+    /// Texture Packs turned off: the pack's textures go once nothing holds
+    /// them, and the game's own stay.
+    #[test]
+    fn a_pack_turned_off_gives_its_memory_back() {
+        let _globals = super::PACK_GLOBALS.lock().unwrap_or_else(|e| e.into_inner());
+        let Some((device, queue, mut r)) = a_renderer() else { return };
+        assert!(super::pack().is_none());
+        let (held, free, own) = ((3u64 << 40) | 1, (3u64 << 40) | 2, 7u64);
+        let hold = r.pack.insert(held, 1000, 1000);
+        drop(r.pack.insert(free, 500, 500));
+        for key in [held, free, own] {
+            r.textures.insert(key, None);
+        }
+        r.pack.next_frame();
+        r.take_stand_ins(&device, &queue);
+        assert_eq!(r.pack.used(), 1000, "the one a model still holds");
+        assert!(r.textures.contains_key(&held) && !r.textures.contains_key(&free) && r.textures.contains_key(&own));
+        drop(hold);
+        r.pack.next_frame();
+        r.take_stand_ins(&device, &queue);
+        assert_eq!(r.pack.used(), 0);
+        assert!(!r.textures.contains_key(&held) && r.textures.contains_key(&own));
+    }
+
+    /// A shortage halves the pack's budget once, however many textures it
+    /// refuses, and nothing is made again meanwhile; a later one halves it
+    /// again.
+    #[test]
+    fn one_shortage_halves_the_budget_once() {
+        use std::sync::atomic::Ordering::Relaxed;
+        let _globals = super::PACK_GLOBALS.lock().unwrap_or_else(|e| e.into_inner());
+        let Some((_device, _queue, mut r)) = a_renderer() else { return };
+        r.said_out_of_memory = true;
+        let before = super::OUT_OF_MEMORY.load(Relaxed);
+        assert!(!r.short_lately());
+        for _ in 0..8 {
+            r.ran_out("a test");
+        }
+        let (once, short) = (super::OUT_OF_MEMORY.load(Relaxed), r.short_lately());
+        r.ran_out_at = r.ran_out_at.and_then(|t| t.checked_sub(super::SHORT));
+        let over = !r.short_lately();
+        r.ran_out("a test");
+        let twice = super::OUT_OF_MEMORY.load(Relaxed);
+        super::OUT_OF_MEMORY.store(before, Relaxed);
+        assert!(short && over);
+        assert_eq!((once, twice), (before + 1, before + 2));
     }
 
     /// A pack's stand-ins (larger than their surfaces) within the pack's

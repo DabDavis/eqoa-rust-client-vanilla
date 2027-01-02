@@ -33,7 +33,7 @@
 //! has no depth, so it takes its base), and an opaque one within Material
 //! Detail's reach (which fades by the size of the texture bound).
 
-use crate::{GpuGroup, Material, Member, RUN, Renderer, TextureSource, Textures, level_shift, packmem, solid, texel_mode};
+use crate::{GpuGroup, Material, Member, Renderer, TextureSource, Textures, level_shift, packmem, solid, texel_mode};
 use glam::Vec3;
 use std::collections::BTreeSet;
 
@@ -204,8 +204,15 @@ impl Renderer {
         if texel_mode() < 0.5 || casts || relief { 0 } else { skip_at(depth, reach, most) }
     }
 
-    /// The uses of a group's textures that are bound by parts.
-    pub(crate) fn uses_of(members: &[Member]) -> Uses {
+    /// The uses of a group's textures that are bound by parts, each by the
+    /// run that draws its member, `runs` the members each run draws: of a
+    /// terrain recorded in pieces (`parts_of`) the first of them, which
+    /// stands for them all (`rebind`).
+    pub(crate) fn uses_of(members: &[Member], runs: impl DoubleEndedIterator<Item = std::ops::Range<usize>> + ExactSizeIterator) -> Uses {
+        let mut run_of = vec![0; members.len()];
+        for (k, span) in runs.enumerate().rev() {
+            run_of[span].fill(k);
+        }
         let mut at = std::collections::HashMap::new();
         let mut uses: Vec<Use> = Vec::new();
         for (mi, m) in members.iter().enumerate().filter(|(_, m)| m.instances > 0) {
@@ -214,8 +221,8 @@ impl Renderer {
                 for (pi, p) in passes.iter().enumerate() {
                     let Some(part) = &p.part else { continue };
                     let opaque = p.blend == 0;
-                    let k = *at.entry((mi / RUN, part.key, part.reach.to_bits(), water, opaque)).or_insert_with(|| {
-                        uses.push(Use { run: mi / RUN, id: p.layer.texture, part: part.clone(), water, opaque, tint: 1.0, boxes: Vec::new(), at: Vec::new(), next: None, waits: false, dead: false });
+                    let k = *at.entry((run_of[mi], part.key, part.reach.to_bits(), water, opaque)).or_insert_with(|| {
+                        uses.push(Use { run: run_of[mi], id: p.layer.texture, part: part.clone(), water, opaque, tint: 1.0, boxes: Vec::new(), at: Vec::new(), next: None, waits: false, dead: false });
                         uses.len() - 1
                     });
                     let u = &mut uses[k];
@@ -349,8 +356,11 @@ impl Renderer {
         }
         if changed {
             self.sweep.counts.0 += 1;
-            let span = run * RUN..((run + 1) * RUN).min(g.members.len());
-            g.runs[run] = self.record_group_run(device, g, span, g.runs[run].bounds);
+            // (a terrain in pieces: every one of them)
+            let span = g.runs[run].part.span.clone();
+            for k in (run..g.runs.len()).take_while(|&k| k == run || g.runs[k].part.span == span).collect::<Vec<_>>() {
+                g.runs[k] = self.record_group_run(device, g, g.runs[k].part.clone());
+            }
             // what every run is bound to now, held while it is
             let mut holds: Vec<packmem::Hold> = Vec::new();
             for (_, h) in uses.uses.iter().filter_map(|u| u.part.have.as_ref()) {

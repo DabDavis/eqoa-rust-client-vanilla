@@ -64,7 +64,7 @@
 //! nothing here is made or run, and every frame is the build's before it,
 //! byte for byte.
 
-use crate::{Chunk, Draw, GpuGroup, GpuModel, Material, Member, Renderer, View, lit, sunshadow};
+use crate::{Draw, GpuGroup, GpuModel, Material, Member, Renderer, View, lit, sunshadow};
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3, Vec4};
 
@@ -389,6 +389,26 @@ pub fn in_face_from(k: usize, (lo, hi): (Vec3, Vec3), near: f32, far: f32, g: f3
     })
 }
 
+/// The view's planes, relative to its eye (inside: over 0; unit normals), for
+/// [`face_seen`]: its four sides, its far end and the plane of the eye.
+pub fn view_planes(m: Mat4) -> [Vec4; 6] {
+    let (x, y, z, w) = (m.row(0), m.row(1), m.row(2), m.row(3));
+    [w + x, w - x, w + y, w - y, w - z, w].map(|p| p / p.truncate().length().max(1e-12))
+}
+
+/// Whether a fragment in the view (`view_planes`) may read face `k` of the
+/// map of a light at `at` (less the eye) reaching `range`: any of the face's
+/// pyramid, a tenth wider than the 90 degrees it is looked up in (a point is
+/// looked up a few texels off its surface) and a little more, in the view.
+/// Never false for a face that is read; it may be true for one that is not.
+pub fn face_seen(planes: &[Vec4; 6], k: usize, at: Vec3, range: f32) -> bool {
+    let (f, u) = FACES[k];
+    let (r, u) = (f.cross(u) * 1.1, u * 1.1);
+    let margin = 0.1 + 0.02 * range;
+    let far = [r + u, r - u, u - r, -r - u].map(|c| at + (f + c) * range);
+    planes.iter().all(|p| p.truncate().dot(at) + p.w >= -margin || far.iter().any(|c| p.truncate().dot(*c) + p.w >= -margin))
+}
+
 /// Whether the box `b` meets the sphere at `c` of radius `r`.
 pub fn meets(b: (Vec3, Vec3), c: Vec3, r: f32) -> bool {
     let q = c.clamp(b.0, b.1);
@@ -446,6 +466,9 @@ pub struct Drawn {
     pub whole: u32,
     pub cached: u32,
     pub copied: u32,
+    /// And how many were left as they were, nothing in the view reading them
+    /// (`face_seen`).
+    pub unseen: u32,
     /// Draw calls in all.
     pub draws: u32,
 }
@@ -659,6 +682,11 @@ pub(crate) struct Points {
     /// and their caches whole, a cache's face copied into its live one by
     /// the GPU's copy rather than by a pass writing each texel's depth.
     blit: Option<(wgpu::Texture, wgpu::Texture)>,
+    /// Drawn by that pass all the same: a built-in card turns a depth texture
+    /// into plain texels and back for each copy, which cost it a tenth of a
+    /// town's frame; drawn, a face's 16 bits are the same
+    /// (`a_face_drawn_over_is_the_face_copied`).
+    by_pass: std::cell::Cell<bool>,
     /// The casters: alpha tested, and a solid layer's, depth alone.
     caster: wgpu::RenderPipeline,
     solid: wgpu::RenderPipeline,
@@ -683,6 +711,9 @@ pub(crate) struct Points {
     filter: Filter,
     state: std::cell::RefCell<State>,
     pub(crate) drawn: std::cell::Cell<Drawn>,
+    /// Every face drawn, those no fragment of the view reads too (`face_seen`),
+    /// for a test's comparison: the frame is the same.
+    pub(crate) all_faces: std::cell::Cell<bool>,
 }
 
 impl Points {
@@ -839,6 +870,7 @@ impl Points {
             live,
             cache,
             blit: blit.then_some((live_map, cache_map)),
+            by_pass: std::cell::Cell::new(crate::built_in(&crate::device_info(device))),
             caster,
             solid,
             mover,
@@ -854,6 +886,7 @@ impl Points {
             filter,
             state: Default::default(),
             drawn: Default::default(),
+            all_faces: Default::default(),
         };
         if let Some(s) = sun {
             p.attach_sun(device, layouts, lit, s, format);
@@ -948,6 +981,14 @@ impl Points {
                 _ => {}
             }
         }
+        // what the frame sees: two eyes', together (`Renderer::set_eye`; all
+        // of it where that is not given)
+        let planes = match (r.eyes_see, r.eye_pass.1 > 1) {
+            _ if self.all_faces.get() => None,
+            (Some(m), true) => Some(view_planes((m.as_dmat4() * glam::DMat4::from_translation(view.eye.as_dvec3())).as_mat4())),
+            (None, true) => None,
+            _ => Some(view_planes(view.from_eye())),
+        };
         let mut before = 0;
         for (k, slot) in st.slots.iter_mut().enumerate() {
             crate::pieces::cut(encoder, drawn.draws - before);
@@ -976,6 +1017,11 @@ impl Points {
                 faces[at..at + size_of::<FaceUniform>()].copy_from_slice(bytemuck::bytes_of(&f));
             }
             let (at, range) = (s.at, s.range);
+            // (what the light reaches from where it is, its map from where it
+            // was drawn)
+            let lit_to = range.max(l.range + (l.at - at).length());
+            let seen: [bool; 6] = std::array::from_fn(|face| planes.as_ref().is_none_or(|p| face_seen(p, face, at - view.eye, lit_to)));
+            drawn.unseen += seen.iter().filter(|s| !**s).count() as u32;
             let reached: Vec<&GpuGroup> = groups.iter().copied().filter(|g| g.bounds.is_some_and(|b| meets(b, at, range))).collect();
             let ids: Vec<u64> = reached.iter().map(|g| g.id).collect();
             let personal = s.key == lit::PERSONAL_KEY;
@@ -1014,7 +1060,7 @@ impl Points {
             if s.still < SETTLE {
                 // still moving: drawn whole, every face
                 let near = near(&reached, at, range);
-                for face in 0..6 {
+                for face in (0..6).filter(|&f| seen[f]) {
                     let here: Vec<&&Mover> = casting.iter().filter(|m| in_face(face, m)).collect();
                     let mut pass = self.pass(encoder, &self.live[k * 6 + face]);
                     let mut current = None;
@@ -1037,13 +1083,17 @@ impl Points {
                 s.dirty = [true; 6];
             }
             for face in 0..6 {
+                // not read: left as it is, and as `dirty` as it was
+                if !seen[face] {
+                    continue;
+                }
                 let here: Vec<&&Mover> = casting.iter().filter(|m| in_face(face, m)).collect();
                 if here.is_empty() && !s.dirty[face] {
                     continue;
                 }
                 let layer = (k * 6 + face) as u32;
                 drawn.copied += 1;
-                if let Some((live, cache)) = &self.blit {
+                if let Some((live, cache)) = self.blit.as_ref().filter(|_| !self.by_pass.get()) {
                     // the cache's face as it is, then the movers over it
                     let layer_of = |texture| wgpu::TexelCopyTextureInfo { texture, mip_level: 0, origin: wgpu::Origin3d { x: 0, y: 0, z: layer }, aspect: wgpu::TextureAspect::All };
                     encoder.copy_texture_to_texture(layer_of(cache), layer_of(live), wgpu::Extent3d { width: self.size, height: self.size, depth_or_array_layers: 1 });
@@ -1191,44 +1241,47 @@ impl Points {
             }
             if bound != Some(gr as *const GpuGroup) {
                 pass.set_vertex_buffer(0, gr.vertices.slice(..));
+                pass.set_vertex_buffer(1, gr.instances.slice(..));
+                pass.set_vertex_buffer(2, gr.statics.slice(..));
                 pass.set_index_buffer(gr.indices.slice(..), wgpu::IndexFormat::Uint32);
                 bound = Some(gr as *const GpuGroup);
             }
-            let (i0, n) = ((m.instance0 as usize + first) as u64, n as u64);
-            pass.set_vertex_buffer(1, gr.instances.slice(i0 * 64..(i0 + n) * 64));
-            pass.set_vertex_buffer(2, gr.statics.slice(i0 * 16..(i0 + n) * 16));
-            for (b, (indices, passes)) in m.batches.iter().enumerate().filter(|(_, (_, p))| opaque(p)) {
-                // a terrain's chunks (`Member::chunks`): those in the face
-                // alone, from the light (0) rather than NEAR along its axis,
-                // as a vertex turned from the light is put back up to
-                // BACK_PUSH along its ray (`light_cast_clip`) and its
-                // triangle may then reach past NEAR; nothing past the far
-                // plane or a side is ever drawn, so the face is the same
-                let ranges = match m.chunks.get(b) {
-                    Some(c) => Chunk::visible(c, |c| in_face_from(face, (c.lo - at, c.hi - at), 0.0, range, g)),
-                    _ => vec![indices.clone()],
-                };
-                if ranges.is_empty() {
-                    continue;
+            // a terrain's chunks (`Member::chunks`): those in the face
+            // alone, from the light (0) rather than NEAR along its axis,
+            // as a vertex turned from the light is put back up to
+            // BACK_PUSH along its ray (`light_cast_clip`) and its
+            // triangle may then reach past NEAR; nothing past the far
+            // plane or a side is ever drawn, so the face is the same
+            let (solid, tested) = m.cast_runs(|c| in_face_from(face, (c.lo - at, c.hi - at), 0.0, range, g));
+            // a solid layer's vertex reads no layer: any bound will do
+            let any = m.batches.iter().flat_map(|(_, p)| p).next();
+            let i0 = m.instance0 + first as u32;
+            for (r, p) in solid.into_iter().map(|r| (r, None)).chain(tested.into_iter().map(|(r, p)| (r, Some(p)))) {
+                if *current != Some(p.is_none()) {
+                    pass.set_pipeline(if p.is_none() { &self.solid } else { &self.caster });
+                    *current = Some(p.is_none());
                 }
-                for p in passes.iter().filter(|p| p.blend == 0) {
-                    if *current != Some(p.solid) {
-                        pass.set_pipeline(if p.solid { &self.solid } else { &self.caster });
-                        *current = Some(p.solid);
-                    }
-                    // a solid layer's vertex reads no layer: any bound will do
-                    if !p.solid || !layer_bound {
-                        pass.set_bind_group(1, &p.bg, &[]);
-                        layer_bound = true;
-                    }
-                    for r in &ranges {
-                        pass.draw_indexed(r.clone(), 0, 0..n as u32);
-                        draws += 1;
-                    }
+                if let Some(p) = p.or(any.filter(|_| !layer_bound)) {
+                    pass.set_bind_group(1, &p.bg, &[]);
+                    layer_bound = true;
                 }
+                pass.draw_indexed(r, 0, i0..i0 + n as u32);
+                draws += 1;
             }
         }
         draws
+    }
+
+    /// The draws `movers` gives a body but the light's own, in their order
+    /// (`bundles`).
+    fn model_cmds<'a>(&'a self, r: &Renderer, m: &'a GpuModel, out: &mut Vec<crate::bundles::Cmd<'a>>) {
+        out.clear();
+        for (indices, range, p, solid) in m.cast_draws(false) {
+            // (a solid one's reads no layer: not one of the model's, whose
+            // texture it would keep)
+            let layer = if !solid { Some(p.bind_group()) } else { out.is_empty().then(|| r.plain_bg.clone()) };
+            out.push(crate::bundles::Cmd { pipeline: if solid { &self.mover_solid } else { &self.mover }, layer, indices, range });
+        }
     }
 
     /// The movers `here` into a face (its uniform `layer`): a model's opaque
@@ -1240,8 +1293,6 @@ impl Points {
         if here.is_empty() {
             return 0;
         }
-        pass.set_bind_group(0, &r.frame_bg, &[]);
-        pass.set_bind_group(3, &self.face_bgs[layer], &[]);
         // the movers' own pipelines (held on the near plane): what the
         // statics set is not theirs, and theirs is not the statics'; and the
         // player's own body under the personal light (`own`) its own
@@ -1259,7 +1310,34 @@ impl Points {
         *current = None;
         let mut draws = 0;
         let mut layer_bound = false;
-        for m in here {
+        // the bodies whose draws are the last frame's first, each its bundle
+        // (`bundles`), all in one call; then the rest. (Depth alone, the nearest
+        // kept: their order does not show)
+        let mut kept = vec![false; if r.keeps { here.len() } else { 0 }];
+        if r.keeps {
+            let (mut next, mut cmds) = (Vec::new(), Vec::new());
+            for (m, kept) in here.iter().zip(&mut kept) {
+                let Mover::Model(m) = **m else { continue };
+                if own.is_some_and(|at| under_personal(m, at)) {
+                    continue;
+                }
+                self.model_cmds(r, m, &mut cmds);
+                if let Some(b) = crate::bundles::bundle(r.pack.frame(), &r.device, m, crate::bundles::LAMPS + layer as u32, [Some(&r.frame_bg), Some(&self.face_bgs[layer])], &cmds, None, FORMAT) {
+                    next.push(b);
+                    draws += cmds.len() as u32;
+                    *kept = true;
+                }
+            }
+            if !next.is_empty() {
+                pass.execute_bundles(&next);
+            }
+        }
+        pass.set_bind_group(0, &r.frame_bg, &[]);
+        pass.set_bind_group(3, &self.face_bgs[layer], &[]);
+        for (k, m) in here.iter().enumerate() {
+            if kept.get(k) == Some(&true) {
+                continue;
+            }
             match **m {
                 Mover::Model(m) => {
                     let mine = own.is_some_and(|at| under_personal(m, at));
@@ -1267,22 +1345,16 @@ impl Points {
                     pass.set_vertex_buffer(1, m.instances.slice(..));
                     pass.set_vertex_buffer(2, m.statics.slice(..));
                     pass.set_bind_group(2, &m.palette_bg, &[]);
-                    for (indices, count, passes, lod) in &m.batches {
-                        if !passes.first().is_some_and(|p| p.blend == 0) || !crate::level_drawn(*lod, m.level) {
-                            continue;
-                        }
+                    // the own body's fragments are cut: every layer bound
+                    for (indices, range, p, solid) in m.cast_draws(mine) {
                         pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
-                        for p in passes.iter().take(m.passes_used).filter(|p| p.blend == 0) {
-                            // the own body's fragments are cut: its layer bound
-                            let solid = p.solid() && !mine;
-                            set_pipeline(pass, solid, mine);
-                            if !solid || !layer_bound {
-                                pass.set_bind_group(1, &p.bind_group(), &[]);
-                                layer_bound = true;
-                            }
-                            pass.draw_indexed(0..*count, 0, 0..m.instance_count);
-                            draws += 1;
+                        set_pipeline(pass, solid, mine);
+                        if !solid || !layer_bound {
+                            pass.set_bind_group(1, &p.bind_group(), &[]);
+                            layer_bound = true;
                         }
+                        pass.draw_indexed(range, 0, 0..m.instance_count);
+                        draws += 1;
                     }
                 }
                 Mover::Prop(gr, p) => {
@@ -1355,6 +1427,332 @@ fn opaque(passes: &[Material]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The pass that draws a kept face into its live one (`Points::by_pass`)
+    /// writes every one of the format's 65,536 depths as it is.
+    #[test]
+    fn a_face_drawn_over_is_the_face_copied() {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::from_env().unwrap_or_default(), ..Default::default() })) else {
+            eprintln!("SKIP: no graphics adapter");
+            return;
+        };
+        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+        let mut r = Renderer::new(&device, &queue, crate::TARGET_FORMAT);
+        r.set_dynamic_lighting(&device, true);
+        r.set_light_shadows(&device, true);
+        let p = r.points.as_ref().unwrap();
+        let Some((live, cache)) = &p.blit else {
+            eprintln!("SKIP: no copies of depth here");
+            return;
+        };
+        let n = p.size;
+        let extent = wgpu::Extent3d { width: n, height: n, depth_or_array_layers: 1 };
+        let layout = wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(n * 2), rows_per_image: None };
+        let depths: Vec<u16> = (0..n * n).map(|k| (k % 65_536) as u16).collect();
+        queue.write_texture(cache.as_image_copy(), bytemuck::cast_slice(&depths), layout, extent);
+        let back = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (n * n * 2) as u64, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
+        let mut enc = device.create_command_encoder(&Default::default());
+        {
+            // (the faces' uniform as made, all nothing: the first layer)
+            let mut pass = p.pass(&mut enc, &p.live[0]);
+            pass.set_pipeline(&p.copy);
+            pass.set_bind_group(0, &p.face_bgs[0], &[]);
+            pass.set_bind_group(1, &p.copy_bg, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        enc.copy_texture_to_buffer(live.as_image_copy(), wgpu::TexelCopyBufferInfo { buffer: &back, layout }, extent);
+        queue.submit([enc.finish()]);
+        back.slice(..).map_async(wgpu::MapMode::Read, |r| r.unwrap());
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        let out: Vec<u16> = bytemuck::cast_slice(&back.slice(..).get_mapped_range().unwrap()).to_vec();
+        assert!(n * n >= 65_536, "every depth is in the face");
+        assert_eq!(out.iter().zip(&depths).filter(|(a, b)| a != b).count(), 0);
+    }
+
+    /// A solid box from `lo` to `hi`.
+    fn block(lo: Vec3, hi: Vec3) -> esf::Model {
+        let mut m = esf::Model::default();
+        let (c, h) = ((lo + hi) * 0.5, (hi - lo) * 0.5);
+        let mut indices = Vec::new();
+        for (f, u) in FACES {
+            let r = f.cross(u);
+            let base = m.pos.len() as u32;
+            for (a, b) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+                m.pos.push((c + (f + r * a + u * b) * h).to_array());
+                m.uv.push([0.0; 2]);
+                m.normal.push(f.to_array());
+                m.color.push([0.0, 0.0, 0.0, 1.0]);
+            }
+            indices.extend([0, 2, 1, 0, 3, 2, 0, 1, 2, 0, 2, 3].map(|i| base + i));
+        }
+        let layer = esf::Layer { flags: 0, texture: 0, wrap: 1, blend: 0, color: [255; 4], uv_transform: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], lod_bias: 0.8, uv_rate: [0.0; 2], emissive: [0; 4] };
+        m.batches = vec![esf::Batch { material: 0, layers: vec![layer], indices, lod: None }];
+        m
+    }
+
+    /// Faces left out (`face_seen`) with a light that moves on its leash (`leash`) and off it while
+    /// its faces are out of view and come into it, and with another view drawn
+    /// into part of the screen after each frame (`draw_viewport`), which looks
+    /// the other way and reads faces the frame left out: every picture is the
+    /// one with every face drawn. The controls: faces are left out by both
+    /// views, the light's map moves in some frames and stays in more, and the
+    /// shadows are seen.
+    #[test]
+    fn a_face_left_out_is_right_when_next_seen() {
+        // (a row of it copied is a multiple of 256 bytes)
+        const SIZE: u32 = 192;
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
+            eprintln!("SKIP: no graphics adapter");
+            return;
+        };
+        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+        let none = |_: i32| None;
+        let origin = Vec3::new(25_300.0, 60.0, 15_700.0);
+        let at = |v: Vec3| Mat4::from_translation(origin + v).to_cols_array_2d();
+        let run = |all: bool, maps: bool, parts: bool| {
+            let mut r = Renderer::new(&device, &queue, crate::TARGET_FORMAT);
+            r.set_dynamic_lighting(&device, true);
+            r.set_light_shadows(&device, maps);
+            if let Some(p) = r.points.as_ref() {
+                p.all_faces.set(all);
+            }
+            let (floor, post) = (block(Vec3::new(-30.0, -1.0, -30.0), Vec3::new(30.0, 0.0, 30.0)), block(Vec3::new(-0.4, 0.0, -0.4), Vec3::new(0.4, 3.0, 0.4)));
+            let posts: Vec<_> = [(-6.0, -4.0), (5.0, -6.0), (7.0, 5.0), (-4.0, 7.0), (0.0, -9.0), (-10.0, 1.0)].iter().map(|&(x, z)| at(Vec3::new(x, 0.0, z))).collect();
+            let part = |model, instances| crate::GroupPart { model, instances, statics: &[], moves: false, baked: false };
+            let here = [at(Vec3::ZERO)];
+            let group = r.upload_group(&device, &queue, &[part(&floor, &here[..]), part(&post, &posts[..])], &none);
+            let walker = r.upload(&device, &queue, &post, &here, &none);
+            let t = device.create_texture(&wgpu::TextureDescriptor {
+                label: None,
+                size: wgpu::Extent3d { width: SIZE, height: SIZE, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: crate::TARGET_FORMAT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            });
+            let (tv, depth) = (t.create_view(&Default::default()), crate::depth_view(&device, SIZE, SIZE));
+            let (mut frames, mut unseen, mut whole) = (Vec::new(), Vec::new(), Vec::new());
+            for k in 0..96 {
+                let t_s = k as f32 / 15.0;
+                r.scroll_time = Some(t_s);
+                r.set_instances(&queue, &walker, &[at(Vec3::new(3.0 * (t_s * 2.0).cos(), 0.0, 5.0 * (t_s * 1.3).sin()))]);
+                // a light of the moment swaying within its leash, and a step
+                // off it every 24 frames (its map then follows, at the end of
+                // the leash, through most of a sway); and a fire
+                let step = (k / 24) as f32;
+                let sway = Vec3::new((t_s * 9.0).sin(), 0.0, (t_s * 7.0).cos()) * (MOMENT_HOLD * 0.3);
+                let moment = lit::PointLight { at: origin + Vec3::new(-3.0 + step * 0.9, 2.0, 3.0 - step * 0.7) + sway, range: 14.0, color: Vec3::new(0.3, 0.5, 0.9), fixed: false, over_bake: false, key: (1 << 40) | 3 };
+                let fire = lit::PointLight { at: origin + Vec3::new(6.0, 2.5, -2.0), range: 14.0, color: Vec3::new(0.9, 0.5, 0.3), fixed: true, over_bake: false, key: 2 };
+                let lights = lit::Lights::new(&[moment, fire]);
+                let view = |turn: f32, eye: Vec3| {
+                    let eye = origin + eye;
+                    let camera = (glam::camera::rh::proj::directx::perspective(50f32.to_radians(), 1.0, 0.1, 800.0), glam::camera::rh::view::look_at_mat4(eye, eye + Vec3::new(turn.sin(), -0.25, turn.cos()), Vec3::Y));
+                    View { eye, camera: Some(camera), sun: Vec3::ZERO, ambient: Vec3::splat(0.05), clear: Vec3::ZERO, lights: Some(lights), ..View::daylight(camera.0 * camera.1) }
+                };
+                let turn = k as f32 * std::f32::consts::TAU / 40.0;
+                let items = [Draw::Group(&group), Draw::Model(&walker)];
+                for p in 0..1 + parts as usize {
+                    let mut enc = device.create_command_encoder(&Default::default());
+                    if p == 0 {
+                        r.draw(&queue, &mut enc, &tv, &depth, &view(turn, Vec3::new(1.0, 2.0, 0.5)), &items);
+                    } else {
+                        r.draw_viewport(&queue, &mut enc, &tv, &depth, &view(turn + std::f32::consts::PI, Vec3::new(-2.0, 2.0, 1.0)), &items, [50, 30, 90, 90]);
+                    }
+                    let back = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (SIZE * SIZE * 4) as u64, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
+                    enc.copy_texture_to_buffer(t.as_image_copy(), wgpu::TexelCopyBufferInfo { buffer: &back, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(SIZE * 4), rows_per_image: None } }, t.size());
+                    queue.submit([enc.finish()]);
+                    back.slice(..).map_async(wgpu::MapMode::Read, |r| r.unwrap());
+                    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+                    frames.push(back.slice(..).get_mapped_range().unwrap().to_vec());
+                    if let Some(d) = r.light_shadow_drawn() {
+                        unseen.push(d.unseen);
+                        whole.push(d.whole);
+                    }
+                }
+            }
+            (frames, unseen, whole)
+        };
+        for parts in [false, true] {
+            let (every, ..) = run(true, true, parts);
+            let (seen, unseen, whole) = run(false, true, parts);
+            for (k, (a, b)) in every.iter().zip(&seen).enumerate() {
+                let off = a.iter().zip(b).filter(|(a, b)| a != b).count();
+                assert_eq!(off, 0, "picture {k} (into part of the screen too: {parts}): bytes that differ");
+            }
+            let step = 1 + parts as usize;
+            for p in 0..step {
+                let out = unseen.iter().skip(p).step_by(step).filter(|n| **n > 0).count();
+                assert!(out > 48, "the control: faces left out in {out} of 96 by view {p}");
+            }
+            let moved = whole.iter().filter(|n| **n > 0).count();
+            assert!(moved >= 6 && moved < whole.len() / 2, "the control: a map drawn whole in {moved} of {}", whole.len());
+            let (bare, ..) = run(true, false, parts);
+            let differ = every.iter().zip(&bare).filter(|(a, b)| a != b).count();
+            assert!(differ > every.len() / 2, "the control: shadows seen in {differ} of {}", every.len());
+        }
+    }
+
+    /// A light's faces nothing in the view reads are not drawn (`face_seen`)
+    /// and no pixel shows it: a camera turning all the way round among three
+    /// lights (one that never stands still, so drawn whole; two from their
+    /// caches), a mover walking about them and a fourth light passing, every
+    /// frame the one with every face drawn, for one view and for two eyes.
+    /// The controls: faces are left out in most frames, none with every face
+    /// asked for; and the shadows are there to be wrong (the maps off, the
+    /// frames differ).
+    #[test]
+    fn faces_out_of_view_are_left_out_of_the_same_picture() {
+        const SIZE: u32 = 160;
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
+            eprintln!("SKIP: no graphics adapter");
+            return;
+        };
+        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+        let none = |_: i32| None;
+        let origin = Vec3::new(25_300.0, 60.0, 15_700.0);
+        let at = |v: Vec3| Mat4::from_translation(origin + v).to_cols_array_2d();
+        let run = |all: bool, maps: bool, eyes: bool| {
+            let mut r = Renderer::new(&device, &queue, crate::TARGET_FORMAT);
+            r.set_dynamic_lighting(&device, true);
+            r.set_light_shadows(&device, maps);
+            if let Some(p) = r.points.as_ref() {
+                p.all_faces.set(all);
+            }
+            let (floor, post) = (block(Vec3::new(-30.0, -1.0, -30.0), Vec3::new(30.0, 0.0, 30.0)), block(Vec3::new(-0.4, 0.0, -0.4), Vec3::new(0.4, 3.0, 0.4)));
+            let posts: Vec<_> = [(-6.0, -4.0), (5.0, -6.0), (7.0, 5.0), (-4.0, 7.0), (0.0, -9.0), (-10.0, 1.0)].iter().map(|&(x, z)| at(Vec3::new(x, 0.0, z))).collect();
+            let part = |model, instances| crate::GroupPart { model, instances, statics: &[], moves: false, baked: false };
+            let here = [at(Vec3::ZERO)];
+            let group = r.upload_group(&device, &queue, &[part(&floor, &here[..]), part(&post, &posts[..])], &none);
+            let walker = r.upload(&device, &queue, &post, &here, &none);
+            let (mut frames, mut unseen, mut whole, mut copied) = (Vec::new(), Vec::new(), 0, 0);
+            for k in 0..48 {
+                let t = k as f32 / 15.0;
+                r.scroll_time = Some(t);
+                let turn = k as f32 * std::f32::consts::TAU / 32.0;
+                r.set_instances(&queue, &walker, &[at(Vec3::new(3.0 * (t * 2.0).cos(), 0.0, 5.0 * (t * 1.3).sin()))]);
+                let fire = |v: Vec3, key| lit::PointLight { at: origin + v, range: 14.0, color: Vec3::new(0.9, 0.5, 0.3), fixed: true, over_bake: false, key };
+                let lights = lit::Lights::new(&[fire(Vec3::new(-8.0, 2.0, -6.0), 1), fire(Vec3::new(8.0, 2.5, 2.0), 2), fire(Vec3::new((t * 3.0).sin() * 4.0, 2.2, 8.0), 3), fire(Vec3::new(t * 6.0 - 9.0, 1.8, -2.0), 4)]);
+                let eye = origin + Vec3::new(1.0, 2.0, 0.5);
+                let look = Vec3::new(turn.sin(), -0.25, turn.cos());
+                let proj = |fov: f32| glam::camera::rh::proj::directx::perspective(fov.to_radians(), 1.0, 0.1, 800.0);
+                let side = look.cross(Vec3::Y).normalize() * 0.05;
+                let from = |a: Vec3| glam::camera::rh::view::look_at_mat4(a, a + look, Vec3::Y);
+                let view = |a: Vec3| View { eye, camera: Some((proj(60.0), from(a))), sun: Vec3::ZERO, ambient: Vec3::splat(0.05), clear: Vec3::ZERO, lights: Some(lights), ..View::daylight(proj(60.0) * from(a)) };
+                let items = [Draw::Group(&group), Draw::Model(&walker)];
+                let both = proj(64.0) * from(eye - look.normalize() * 0.2);
+                let n = if eyes { 2 } else { 1 };
+                for e in 0..n {
+                    r.set_eye(e, n, eyes.then_some(both));
+                    let a = if eyes { eye + side * (e as f32 * 2.0 - 1.0) } else { eye };
+                    frames.push(crate::capture(&device, &queue, &mut r, SIZE, SIZE, &view(a), &items, None));
+                }
+                r.set_eye(0, 1, None);
+                if let Some(d) = r.light_shadow_drawn() {
+                    unseen.push(d.unseen);
+                    (whole, copied) = (whole + d.whole, copied + d.copied);
+                }
+            }
+            (frames, unseen, whole, copied)
+        };
+        for eyes in [false, true] {
+            let (every, none_out, whole, copied) = run(true, true, eyes);
+            let (seen, out, whole_seen, copied_seen) = run(false, true, eyes);
+            for (k, (a, b)) in every.iter().zip(&seen).enumerate() {
+                let worst = a.iter().zip(b).map(|(a, b)| a.abs_diff(*b)).max();
+                assert_eq!(worst, Some(0), "picture {k} (two eyes: {eyes})");
+            }
+            assert!(none_out.iter().all(|n| *n == 0) && out.iter().filter(|n| **n >= 4).count() > out.len() / 2, "faces left out: {none_out:?}, {out:?}");
+            assert!(whole_seen < whole && copied_seen <= copied, "whole {whole_seen} of {whole}, copied {copied_seen} of {copied}");
+            let (bare, ..) = run(true, false, eyes);
+            let differ = every.iter().zip(&bare).filter(|(a, b)| a != b).count();
+            assert!(differ > every.len() / 2, "the control: shadows seen in {differ} of {}", every.len());
+        }
+    }
+
+    /// A body cast with its solid batches joined (`GpuModel::cast_draws`) is
+    /// the picture of it with every batch cast apart, by the sun and by a
+    /// fire, at each level of detail: batches in no level and in two, one of
+    /// two layers, one cut by its texture's alpha, one blended (casting
+    /// nothing), one of no layer drawn (`passes_used`). The controls: fewer
+    /// draws; the levels differ; with no shadows the picture does.
+    #[test]
+    fn a_body_cast_joined_is_the_same_as_apart() {
+        const SIZE: u32 = 192;
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
+            eprintln!("SKIP: no graphics adapter");
+            return;
+        };
+        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+        // the texture 7: clear on its left half
+        let leaf = |id: i32| (id == 7).then(|| esf::Image { width: 8, height: 8, rgba: (0..64).flat_map(|k| [255, 255, 255, if k % 8 < 4 { 0 } else { 255 }]).collect(), alpha: true });
+        let layer = |texture, blend| esf::Layer { flags: 0, texture, wrap: 1, blend, color: [255; 4], uv_transform: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], lod_bias: 0.8, uv_rate: [0.0; 2], emissive: [0; 4] };
+        // upright squares side by side, a part each, seen from both sides
+        let mut body = esf::Model::default();
+        for (k, (lod, layers)) in [
+            (Some(1), vec![layer(0, 0)]),
+            (None, vec![layer(0, 0)]),
+            (Some(0), vec![layer(0, 0), layer(0, 0)]),
+            (None, vec![layer(7, 0)]),
+            (Some(0), vec![layer(0, 0)]),
+            (None, vec![layer(0, 1)]),
+            (None, vec![layer(7, 0), layer(0, 0)]),
+            (Some(1), vec![layer(0, 0)]),
+            (None, vec![layer(0, 0)]),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let x = k as f32 - 4.5;
+            let base = body.pos.len() as u32;
+            for (a, b) in [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)] {
+                body.pos.push([x + a * 0.8, 0.3 + b * (1.0 + 0.2 * k as f32), 0.0]);
+                body.uv.push([a, b]);
+                body.normal.push([0.0, 0.0, 1.0]);
+                body.color.push([0.0, 0.0, 0.0, 1.0]);
+            }
+            body.batches.push(esf::Batch { material: k as _, layers, indices: [0, 1, 2, 0, 2, 3, 0, 2, 1, 0, 3, 2].map(|i| base + i).to_vec(), lod });
+        }
+        let none = |_: i32| None;
+        let mut flat = esf::Model { pos: vec![[-12.0, 0.0, -12.0], [-12.0, 0.0, 12.0], [12.0, 0.0, 12.0], [12.0, 0.0, -12.0]], uv: vec![[0.0; 2]; 4], normal: vec![[0.0, 1.0, 0.0]; 4], color: vec![[0.0, 0.0, 0.0, 1.0]; 4], ..Default::default() };
+        flat.batches = vec![esf::Batch { material: 0, layers: vec![layer(0, 0)], indices: vec![0, 1, 2, 0, 2, 3], lod: None }];
+        let eye = Vec3::new(0.0, 14.0, 6.0);
+        let vp = glam::camera::rh::proj::directx::perspective(80f32.to_radians(), 1.0, 0.3, 800.0) * glam::camera::rh::view::look_at_mat4(eye, Vec3::ZERO, Vec3::Y);
+        let fire = lit::PointLight { at: Vec3::new(0.5, 4.0, 5.0), range: 25.0, color: Vec3::new(0.7, 0.3, 0.2), fixed: true, over_bake: false, key: 5 };
+        let shot = |apart: bool, shadows: bool, level: u8, used: usize| {
+            let mut r = Renderer::new(&device, &queue, crate::TARGET_FORMAT);
+            r.set_dynamic_lighting(&device, true);
+            r.set_sun_shadows(&device, shadows);
+            r.set_light_shadows(&device, shadows);
+            let ground = r.upload(&device, &queue, &flat, &[crate::IDENTITY], &none);
+            let mut b = r.upload(&device, &queue, &body, &[crate::IDENTITY], &leaf);
+            (b.level, b.passes_used) = (Some(level), used);
+            if apart {
+                b.joined = None;
+            }
+            let view = View { eye, sun: Vec3::splat(0.35), sun_dir: Vec3::new(0.2, -1.0, -0.9).normalize(), ambient: Vec3::splat(0.05), clear: Vec3::ZERO, lights: Some(lit::Lights::new(&[fire])), ..View::daylight(vp) };
+            let px = crate::capture(&device, &queue, &mut r, SIZE, SIZE, &view, &[Draw::Model(&ground), Draw::Model(&b)], None);
+            (px, b.cast_draws(false).len(), b.cast_draws(true).len())
+        };
+        let mut levels = Vec::new();
+        for level in [0, 1] {
+            for used in [usize::MAX, 1] {
+                let (apart, each, tested) = shot(true, true, level, used);
+                let (joined, few, tested_too) = shot(false, true, level, used);
+                assert!(apart == joined, "level {level}, {used} layers");
+                assert!(few < each && few >= 2, "{few} draws for {each}");
+                assert_eq!(tested, tested_too, "cut fragments: every layer apart still");
+                assert!(shot(false, false, level, used).0 != joined, "the control: shadows seen");
+                levels.push(joined);
+            }
+        }
+        assert!(levels[0] != levels[2], "the control: the levels are two shapes");
+    }
 
     /// A terrain's chunk is left out of a face (`statics`, `Member::chunks`)
     /// only where none of it lands in the face's map: points all round a

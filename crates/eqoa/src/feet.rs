@@ -551,6 +551,50 @@ mod tests {
         }
     }
 
+    /// A body posed without its palette, which is made once after its feet are
+    /// planted (`play::posed_bare`, one posing thread), is the body posed with
+    /// it and given it again where a foot moved: nodes, palette and centre bit
+    /// for bit, planted, not planted, and not posed. The control: planting
+    /// moved the palette.
+    #[test]
+    fn a_palette_made_once_after_the_feet_is_the_one_made_twice() {
+        let Some(lib) = char_esf() else { return };
+        for id in [TROLL, HUMAN] {
+            let r = lib.lookup(id as i32).unwrap();
+            let mut anims = AnimScene::<Ee>::default();
+            let mut load = |rand: &mut Rand| load_csprite(&lib, r, &mut anims, &mut AnimCache::new(), rand).unwrap();
+            let (mut ra, mut rb) = (Rand(1), Rand(1));
+            let (mut a, mut b) = (load(&mut ra), load(&mut rb));
+            a.set_locomotion(3, &anims, &mut ra);
+            b.set_locomotion(3, &anims, &mut rb);
+            let (mut pa, mut pb) = (Plant::default(), Plant::default());
+            let actor = Matrix44::transform(&Vect3::of(0.4, 0.0, 0.0), F::new(1.1), &Vect3::of(3.0, 0.0, -2.0));
+            let palette = |cs: &CSprite<Ee>| cs.h.blend.iter().flat_map(|m| m.to_cols().into_iter().flatten().map(f32::to_bits).collect::<Vec<_>>()).collect::<Vec<u32>>();
+            let mut moved = 0;
+            for (k, t) in (0..2000i64).step_by(33).enumerate() {
+                anims.time = t;
+                // (every third frame not posed, as a far body's turn; a stretch not planted)
+                let level = (k % 3 != 2).then_some(0);
+                let can = !(20..30).contains(&k);
+                let ma = vi::posemany::pose_one(&mut a.h, &anims, level, &actor);
+                let mb = crate::play::posed_bare(&mut b.h, &anims, level, &actor);
+                assert_eq!(ma.to_cols(), mb.to_cols(), "{id:08X} at {t}: the centre");
+                if level.is_some() {
+                    let before = palette(&a);
+                    if pa.plant_on(&mut a, &ma, can, t, &mut slope(20.0)) {
+                        a.h.set_blend_matrices();
+                        moved += (palette(&a) != before) as u32;
+                    }
+                    pb.plant_on(&mut b, &mb, can, t, &mut slope(20.0));
+                    b.h.set_blend_matrices();
+                }
+                assert!(bits(&a) == bits(&b), "{id:08X} at {t}: the nodes");
+                assert!(palette(&a) == palette(&b), "{id:08X} at {t}: the palette");
+            }
+            assert!(moved > 10, "the control: the feet moved the palette ({moved})");
+        }
+    }
+
     const DELF_M: u32 = 0x7ED8_9DAA;
     const DELF_F: u32 = 0x8C9B_4B39;
 

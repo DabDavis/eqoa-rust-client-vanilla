@@ -394,3 +394,64 @@ fn the_fade_band_ramps() {
         assert_eq!(a.world.m[0].x.bits(), b.world.m[0].x.bits(), "the control: Retail scales none");
     }
 }
+
+/// `Render` looks at each plant in the host's floats before the game's own
+/// tests: the plants drawn are those of the tests alone, swatch by swatch and
+/// to the bit of their distances, over a camera turned all the way round and
+/// carried across a swatch, level and looking down, near and far. The control:
+/// each view leaves plants out, and most views differ from the one before.
+#[test]
+fn a_look_first_draws_the_same_plants() {
+    let cross = |a: [f32; 3], b: [f32; 3]| [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+    let (mut before, mut changed, mut views) = (Vec::new(), 0, 0);
+    for (distance, density) in [(100, 1), (200, 1), (300, 2)] {
+        let mut sc = scene();
+        let mut sys = System::<M> { distance, density, ..Default::default() };
+        for k in 0..64 {
+            let at = Vect3::of(AT[0] + k as f32 * 0.7, AT[1] + (k % 7) as f32, AT[2] - k as f32 * 0.3);
+            sys.update(&mut sc, &at);
+            let (h, down) = (k as f32 * 0.37, (k % 3) as f32 * 0.4);
+            let ahead = [h.sin() * down.cos(), -down.sin(), h.cos() * down.cos()];
+            let side = [h.cos(), 0.0, -h.sin()];
+            let up = cross(ahead, side);
+            // the four sides 35 degrees out, the near and the far end
+            let (s, c) = 35f32.to_radians().sin_cos();
+            let out = |v: [f32; 3], k: f32| [0, 1, 2].map(|i| v[i] * k * c - ahead[i] * s);
+            let eye = [at.x.0, at.y.0, at.z.0];
+            let mut f = Frustum::<M>::default();
+            for (p, (n, past)) in f.planes.iter_mut().zip([(out(side, 1.0), 0.0), (out(side, -1.0), 0.0), (out(up, 1.0), 0.0), (out(up, -1.0), 0.0), (ahead.map(|v| -v), -0.3), (ahead, 90.0)]) {
+                *p = Plane { n: Vect3::of(n[0], n[1], n[2]), d: F::new(-(n[0] * eye[0] + n[1] * eye[1] + n[2] * eye[2]) - past) };
+            }
+            let drawn = sys.render(&f, &at);
+            // the game's tests alone, in `Render`'s order
+            let side = sys.side();
+            let mut order: Vec<usize> = (0..sys.swatches.len()).collect();
+            if distance > 100 {
+                order.sort_by_key(|&i| (i as i32 / side - side / 2).abs().max((i as i32 % side - side / 2).abs()));
+            }
+            let (r, mut want, mut grown) = (sys.radius(), Vec::new(), 0);
+            for i in order {
+                let Some(w) = &sys.swatches[i] else { continue };
+                grown += w.insts.len();
+                if f.cull_bbox(&w.bbox, &vi::geom::Matrix44::identity()) {
+                    continue;
+                }
+                for (j, p) in w.insts.iter().enumerate() {
+                    let q = p.world.m[3];
+                    let d = (at.x - q.x) * (at.x - q.x) + (at.y - q.y) * (at.y - q.y) + (at.z - q.z) * (at.z - q.z);
+                    if want.len() < sys.drawn_most() && d < r * r && !f.cull_sphere(&p.sphere) {
+                        want.push((d.sqrt().bits(), i as i32, j as i32));
+                    }
+                }
+            }
+            want.sort_by_key(|w| w.0);
+            let got: Vec<_> = sys.sorted.iter().map(|s| (s.dist.bits(), s.swatch, s.inst)).collect();
+            assert_eq!(got, want, "{distance}%, view {k}");
+            assert!(drawn.len() == want.len() && want.len() < grown, "{distance}%, view {k}: {} of {grown}", want.len());
+            views += 1;
+            changed += (got != before) as usize;
+            before = got;
+        }
+    }
+    assert!(changed > views / 2, "{changed} of {views} views differ");
+}

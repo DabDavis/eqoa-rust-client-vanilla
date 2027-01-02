@@ -1249,8 +1249,18 @@ pub fn disc_2002() -> Option<String> {
     store::read(DISC_2002_FILE).map(|b| String::from_utf8_lossy(&b).trim_end_matches(['\r', '\n']).to_string()).filter(|s| !s.is_empty())
 }
 
+thread_local!(static DISC_2002_PICKS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
+
+/// How many times this window kept a 2002 disc image (`set_disc_2002`): a look
+/// for it made before the last is out of date.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+pub fn disc_2002_picks() -> u32 {
+    DISC_2002_PICKS.get()
+}
+
 /// Keeps `path` as the 2002 disc image.
 pub fn set_disc_2002(path: &str) -> Result<(), String> {
+    DISC_2002_PICKS.set(DISC_2002_PICKS.get().wrapping_add(1));
     store::write(DISC_2002_FILE, format!("{path}\n").as_bytes())
 }
 

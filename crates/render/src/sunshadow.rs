@@ -55,7 +55,7 @@
 //! of their own (lit.wgsl's text with its sun line changed, `receivers_wgsl`),
 //! so the lit pipelines Dynamic Lighting draws with alone are untouched.
 
-use crate::{Chunk, DEPTH_FORMAT, Draw, GpuGroup, GpuModel, Renderer, View, lit, rt};
+use crate::{DEPTH_FORMAT, Draw, GpuGroup, GpuModel, Renderer, View, lit, rt};
 use bytemuck::{Pod, Zeroable};
 use glam::{DMat4, DVec3, DVec4, Mat4, Vec3};
 
@@ -874,37 +874,36 @@ impl Sun {
                         e.set_bind_group(2, &r.identity_palette, &[]);
                         e.set_bind_group(3, &self.cascades[c], &[]);
                         e.set_vertex_buffer(0, g.vertices.slice(..));
+                        // (each member drawn from its first instance)
+                        e.set_vertex_buffer(1, g.instances.slice(..));
+                        e.set_vertex_buffer(2, g.statics.slice(..));
                         e.set_index_buffer(g.indices.slice(..), wgpu::IndexFormat::Uint32);
                         draws = 0;
-                        // the solid layers first, depth alone (any layer's
-                        // group bound once: the vertex alone reads none),
+                        // the solid layers first, depth alone (a layer of
+                        // nothing bound once: the vertex alone reads none),
                         // then the alpha tested ones, each with its texture
-                        for solid in [true, false] {
-                            let mut first = true;
-                            for &k in &members {
-                                let m = &g.members[k];
-                                let mut layers = m.batches.iter().filter(|(_, p)| opaque(p)).flat_map(|(range, p)| p.iter().filter(|p| p.blend == 0 && p.solid == solid).map(move |p| (range, p))).peekable();
-                                if layers.peek().is_none() {
-                                    continue;
+                        let runs: Vec<_> = members.iter().map(|&k| (&g.members[k], g.members[k].cast_runs(|_| true))).collect();
+                        for (m, (solid, _)) in &runs {
+                            for range in solid {
+                                if draws == 0 {
+                                    e.set_pipeline(&self.solid);
+                                    // (it reads no layer: not one of the
+                                    // group's, whose texture it would keep)
+                                    e.set_bind_group(1, &r.plain_bg, &[]);
                                 }
-                                if first {
-                                    e.set_pipeline(if solid { &self.solid } else { &self.caster });
-                                    first = false;
+                                e.draw_indexed(range.clone(), 0, m.instance0..m.instance0 + m.instances);
+                                draws += 1;
+                            }
+                        }
+                        let mut first = true;
+                        for (m, (_, tested)) in &runs {
+                            for (range, p) in tested {
+                                if std::mem::take(&mut first) {
+                                    e.set_pipeline(&self.caster);
                                 }
-                                let (i0, n) = (m.instance0 as u64, m.instances as u64);
-                                e.set_vertex_buffer(1, g.instances.slice(i0 * 64..(i0 + n) * 64));
-                                e.set_vertex_buffer(2, g.statics.slice(i0 * 16..(i0 + n) * 16));
-                                for (range, p) in layers {
-                                    // (a solid one's reads no layer: not one of
-                                    // the group's, whose texture it would keep)
-                                    if !solid {
-                                        e.set_bind_group(1, &p.bg, &[]);
-                                    } else if draws == 0 {
-                                        e.set_bind_group(1, &r.plain_bg, &[]);
-                                    }
-                                    e.draw_indexed(range.clone(), 0, 0..m.instances);
-                                    draws += 1;
-                                }
+                                e.set_bind_group(1, &p.bg, &[]);
+                                e.draw_indexed(range.clone(), 0, m.instance0..m.instance0 + m.instances);
+                                draws += 1;
                             }
                         }
                         crate::finish_bundle(device, e, "sun shadow casters")
@@ -921,47 +920,32 @@ impl Sun {
     /// over the chunks that reach the cascade (`Cascade::reaches_chunk`).
     /// Sets every state it draws with. Returns the draw calls.
     fn draw_chunks(&self, r: &Renderer, pass: &mut wgpu::RenderPass<'_>, g: &GpuGroup, members: &[usize], c: usize, cascade: &Cascade) -> u32 {
-        let opaque = |passes: &[crate::Material]| passes.first().is_some_and(|p| p.blend == 0);
         let mut draws = 0;
-        let mut bound = false;
         let mut current: Option<bool> = None;
-        let mut layer_bound = false;
         for &k in members {
             let m = &g.members[k];
-            for (b, (indices, passes)) in m.batches.iter().enumerate().filter(|(_, (_, p))| opaque(p)) {
-                let ranges = match m.chunks.get(b) {
-                    Some(ch) => Chunk::visible(ch, |ch| cascade.reaches_chunk((ch.lo, ch.hi)) && cascade.sampled((ch.lo, ch.hi))),
-                    _ => vec![indices.clone()],
-                };
-                if ranges.is_empty() {
-                    continue;
-                }
-                if !bound {
+            let (solid, tested) = m.cast_runs(|ch| cascade.reaches_chunk((ch.lo, ch.hi)) && cascade.sampled((ch.lo, ch.hi)));
+            // a solid layer's vertex reads no layer: any bound will do
+            let any = m.batches.iter().flat_map(|(_, p)| p).next();
+            for (range, p) in solid.into_iter().map(|r| (r, None)).chain(tested.into_iter().map(|(r, p)| (r, Some(p)))) {
+                if draws == 0 {
                     pass.set_bind_group(0, &r.frame_bg, &[]);
                     pass.set_bind_group(2, &r.identity_palette, &[]);
                     pass.set_bind_group(3, &self.cascades[c], &[]);
                     pass.set_vertex_buffer(0, g.vertices.slice(..));
+                    pass.set_vertex_buffer(1, g.instances.slice(..));
+                    pass.set_vertex_buffer(2, g.statics.slice(..));
                     pass.set_index_buffer(g.indices.slice(..), wgpu::IndexFormat::Uint32);
-                    bound = true;
                 }
-                let (i0, n) = (m.instance0 as u64, m.instances as u64);
-                pass.set_vertex_buffer(1, g.instances.slice(i0 * 64..(i0 + n) * 64));
-                pass.set_vertex_buffer(2, g.statics.slice(i0 * 16..(i0 + n) * 16));
-                for p in passes.iter().filter(|p| p.blend == 0) {
-                    if current != Some(p.solid) {
-                        pass.set_pipeline(if p.solid { &self.solid } else { &self.caster });
-                        current = Some(p.solid);
-                    }
-                    // a solid layer's vertex reads no layer: any bound will do
-                    if !p.solid || !layer_bound {
-                        pass.set_bind_group(1, &p.bg, &[]);
-                        layer_bound = true;
-                    }
-                    for range in &ranges {
-                        pass.draw_indexed(range.clone(), 0, 0..m.instances);
-                        draws += 1;
-                    }
+                if current != Some(p.is_none()) {
+                    pass.set_pipeline(if p.is_none() { &self.solid } else { &self.caster });
+                    current = Some(p.is_none());
                 }
+                if let Some(p) = p.or(any.filter(|_| draws == 0)) {
+                    pass.set_bind_group(1, &p.bg, &[]);
+                }
+                pass.draw_indexed(range, 0, m.instance0..m.instance0 + m.instances);
+                draws += 1;
             }
         }
         draws
@@ -1058,6 +1042,9 @@ impl Sun {
             let mut current: Option<bool> = None;
             // some layer bound in group 1 (`encode_model`)
             let mut layer = false;
+            // the bundles to execute next, given to the pass in one call
+            let mut next: Vec<wgpu::RenderBundle> = Vec::new();
+            let mut cmds = Vec::new();
             for item in items {
                 match item {
                     Draw::Group(g) => {
@@ -1068,13 +1055,19 @@ impl Sun {
                         }).collect();
                         if !bundles.is_empty() {
                             runs += bundles.len() as u32;
-                            pass.execute_bundles(bundles);
+                            next.extend(bundles.into_iter().cloned());
+                            pass.execute_bundles(&next);
+                            next.clear();
                             bound = false;
                             current = None;
                             layer = false;
                         }
                         // and its terrains, as far as they reach the cascade
                         if let Some(s) = g.sun.as_ref().filter(|s| !s.chunked.is_empty()) {
+                            if !next.is_empty() {
+                                pass.execute_bundles(&next);
+                                next.clear();
+                            }
                             draws += self.draw_chunks(r, &mut pass, g, &s.chunked, c, cascade);
                             bound = false;
                             current = None;
@@ -1093,6 +1086,23 @@ impl Sun {
                         if m.posed_box().is_some_and(|b| !cascade.reaches_chunk(b) || !cascade.sampled(b)) {
                             continue;
                         }
+                        // its bundle, where its draws are the last frame's
+                        if r.keeps {
+                            self.model_cmds(r, m, &mut cmds);
+                            if cmds.is_empty() {
+                                continue;
+                            }
+                            if let Some(b) = crate::bundles::bundle(r.pack.frame(), &r.device, m, crate::bundles::SUN + c as u32, [Some(&r.frame_bg), Some(&self.cascades[c])], &cmds, None, crate::DEPTH_FORMAT) {
+                                next.push(b);
+                                draws += cmds.len() as u32;
+                                continue;
+                            }
+                            if !next.is_empty() {
+                                pass.execute_bundles(&next);
+                                next.clear();
+                                (bound, layer) = (false, false);
+                            }
+                        }
                         if !bound {
                             pass.set_bind_group(0, &r.frame_bg, &[]);
                             pass.set_bind_group(3, &self.cascades[c], &[]);
@@ -1104,6 +1114,9 @@ impl Sun {
                     // the radial flora casts nothing
                     Draw::Instances(..) => {}
                 }
+            }
+            if !next.is_empty() {
+                pass.execute_bundles(&next);
             }
             drop(pass);
             crate::pieces::cut(encoder, draws - before);
@@ -1126,6 +1139,21 @@ impl Sun {
         crate::pieces::write(queue, &self.buf, 0, bytemuck::bytes_of(&u));
     }
 
+    /// The draws `encode_model` gives a model drawn into a cascade alone, in
+    /// their order (`bundles`).
+    fn model_cmds<'a>(&'a self, r: &Renderer, m: &'a GpuModel, out: &mut Vec<crate::bundles::Cmd<'a>>) {
+        out.clear();
+        if !Renderer::draws_anything(m) {
+            return;
+        }
+        for (indices, range, p, solid) in m.cast_draws(false) {
+            // (a solid one's reads no layer: not one of the model's, whose
+            // texture it would keep)
+            let layer = if !solid { Some(p.bind_group()) } else { out.is_empty().then(|| r.plain_bg.clone()) };
+            out.push(crate::bundles::Cmd { pipeline: if solid { &self.solid } else { &self.caster }, layer, indices, range });
+        }
+    }
+
     /// One model's opaque layers into a cascade (groups 0 and 3 set; the
     /// pipeline set, solid or alpha tested, `current`): the batches of its
     /// level drawn whose first layer is opaque, as `encode_model` draws them
@@ -1136,8 +1164,8 @@ impl Sun {
         if !Renderer::draws_anything(m) {
             return 0;
         }
-        let cast = |passes: &[crate::Pass], lod: Option<u8>| passes.first().is_some_and(|p| p.blend == 0) && crate::level_drawn(lod, m.level);
-        if !m.batches.iter().any(|(_, _, passes, lod)| cast(passes, *lod)) {
+        let casts = m.cast_draws(false);
+        if casts.is_empty() {
             return 0;
         }
         pass.set_vertex_buffer(0, m.vertices.slice(..));
@@ -1145,24 +1173,18 @@ impl Sun {
         pass.set_vertex_buffer(2, m.statics.slice(..));
         pass.set_bind_group(2, &m.palette_bg, &[]);
         let mut draws = 0;
-        for (indices, count, passes, lod) in &m.batches {
-            if !cast(passes, *lod) {
-                continue;
-            }
+        for (indices, range, p, solid) in casts {
             pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
-            for p in passes.iter().take(m.passes_used).filter(|p| p.blend == 0) {
-                let solid = p.solid();
-                if *current != Some(solid) {
-                    pass.set_pipeline(if solid { &self.solid } else { &self.caster });
-                    *current = Some(solid);
-                }
-                if !solid || !*layer {
-                    pass.set_bind_group(1, &p.bind_group(), &[]);
-                    *layer = true;
-                }
-                pass.draw_indexed(0..*count, 0, 0..m.instance_count);
-                draws += 1;
+            if *current != Some(solid) {
+                pass.set_pipeline(if solid { &self.solid } else { &self.caster });
+                *current = Some(solid);
             }
+            if !solid || !*layer {
+                pass.set_bind_group(1, &p.bind_group(), &[]);
+                *layer = true;
+            }
+            pass.draw_indexed(range, 0, 0..m.instance_count);
+            draws += 1;
         }
         draws
     }

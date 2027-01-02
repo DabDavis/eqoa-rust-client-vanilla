@@ -134,6 +134,52 @@ impl<M: Model> Frustum<M> {
     }
 }
 
+/// A native look at a plant before `DrawSwatch`'s own tests, as the collision
+/// walk has them (`collide::surely_culled`): most of a wide field is behind
+/// the camera or past the radius, and saying so costs the guest's arithmetic
+/// far more than the host's. Each answer keeps clear of the exact test's by
+/// more than either's rounding, and what is between is left to that test, so
+/// the plants drawn are the same.
+struct Look {
+    planes: [[f64; 4]; 6],
+    eye: [f64; 3],
+    r: f64,
+}
+
+impl Look {
+    fn new<M: Model>(f: &Frustum<M>, eye: &Vect3<M>, r2: F<M>) -> Self {
+        Look { planes: f.planes.map(|p| [p.n.x, p.n.y, p.n.z, p.d].map(|v| v.0 as f64)), eye: [eye.x, eye.y, eye.z].map(|v| v.0 as f64), r: (r2.0 as f64).sqrt() }
+    }
+
+    /// Farther from the eye than the radius, for certain.
+    fn past(&self, p: &Vect3<impl Model>) -> bool {
+        let p = [p.x.0 as f64, p.y.0 as f64, p.z.0 as f64];
+        let (mut d, mut far) = (0.0, 0.0f64);
+        for k in 0..3 {
+            d += (p[k] - self.eye[k]) * (p[k] - self.eye[k]);
+            far = far.max(p[k].abs()).max(self.eye[k].abs());
+        }
+        let r = self.r + 0.01 + far * 2e-5;
+        d > r * r
+    }
+
+    /// Whether `Frustum::cull_sphere` culls the sphere, where it is certain.
+    fn culls(&self, s: &Sphere<impl Model>) -> Option<bool> {
+        let (c, r) = ([s.c.x.0 as f64, s.c.y.0 as f64, s.c.z.0 as f64], s.r.0 as f64);
+        let mut within = true;
+        for [x, y, z, d] in self.planes {
+            let t = [c[0] * x, c[1] * y, c[2] * z, d];
+            let over = t[0] + t[1] + t[2] + t[3] - r;
+            let slack = (t[0].abs() + t[1].abs() + t[2].abs() + t[3].abs() + r.abs()) * 4e-6 + 1e-3;
+            if over > slack {
+                return Some(true);
+            }
+            within &= over < -slack;
+        }
+        within.then_some(false)
+    }
+}
+
 /// `VIQueryTri`: a triangle the query kept, and the index it came with (the
 /// flora set, for the terrain).
 #[derive(Clone, Copy, Debug, Default)]
@@ -516,24 +562,18 @@ impl<M: Model> System<M> {
             order.sort_by_key(|&i| ring(i));
         }
         let r2 = if retail { F::new(1600.0) } else { r * r };
+        let look = Look::new(frustum, eye, r2);
         for i in order {
             if let Some(s) = &self.swatches[i]
                 && !frustum.cull_bbox(&s.bbox, &id)
             {
-                Self::draw_swatch(&mut self.sorted, i as i32, s, frustum, eye, most, r2);
+                Self::draw_swatch(&mut self.sorted, i as i32, s, frustum, &look, eye, most, r2);
             }
         }
         // qsort with QSortCompare: below, equal, above (not stable; distances
-        // that tie are as rare as two equal floats)
-        self.sorted.sort_by(|a, b| {
-            if a.dist < b.dist {
-                std::cmp::Ordering::Less
-            } else if a.dist == b.dist {
-                std::cmp::Ordering::Equal
-            } else {
-                std::cmp::Ordering::Greater
-            }
-        });
+        // that tie are as rare as two equal floats); a distance is a root of
+        // no less than 0, and such floats are in the order of their bits
+        self.sorted.sort_by_key(|s| s.dist.bits());
         let mut out = Vec::with_capacity(self.sorted.len());
         for s in self.sorted.iter().rev() {
             let Some(inst) = self.swatches[s.swatch as usize].as_ref().and_then(|w| w.insts.get(s.inst as usize)) else { continue };
@@ -566,16 +606,21 @@ impl<M: Model> System<M> {
         out
     }
 
-    /// `DrawSwatch(i, cam)`.
-    fn draw_swatch(sorted: &mut Vec<Sort<M>>, i: i32, s: &Swatch<M>, frustum: &Frustum<M>, eye: &Vect3<M>, most: usize, r2: F<M>) {
+    /// `DrawSwatch(i, cam)`; `look` is the native look at the same view.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_swatch(sorted: &mut Vec<Sort<M>>, i: i32, s: &Swatch<M>, frustum: &Frustum<M>, look: &Look, eye: &Vect3<M>, most: usize, r2: F<M>) {
         for (j, inst) in s.insts.iter().enumerate() {
             if sorted.len() >= most {
                 break;
             }
             let p = inst.world.m[3].xyz();
+            let culled = look.culls(&inst.sphere);
+            if culled == Some(true) || look.past(&p) {
+                continue;
+            }
             let (cx, cy, cz) = (eye.x, eye.y, eye.z);
             let d = (cx - p.x) * (cx - p.x) + (cy - p.y) * (cy - p.y) + (cz - p.z) * (cz - p.z);
-            if d < r2 && !frustum.cull_sphere(&inst.sphere) {
+            if d < r2 && !culled.unwrap_or_else(|| frustum.cull_sphere(&inst.sphere)) {
                 sorted.push(Sort { dist: d.sqrt(), swatch: i, inst: j as i32 });
             }
         }
@@ -776,5 +821,72 @@ impl<M: Model> System<M> {
     fn calc_zone_index(&self, sc: &impl FloraScene<M>, loc: &mut Loc) {
         let v = sc.grid_center(loc.cell[1], loc.cell[0]);
         loc.zone = sc.find_zone(&v);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fpu::Ee;
+
+    /// What the native look is certain of is the model's own answer, at
+    /// Freeport's distances from the origin: spheres that touch a plane to
+    /// within a few of a float's last places, about the look's own margin,
+    /// and anywhere; and plants about the radius. The controls: it is certain
+    /// of many, both ways, leaves some to the model, and doubles with no
+    /// margin answer some otherwise.
+    #[test]
+    fn a_look_is_certain_only_where_the_model_agrees() {
+        let mut x = 0x0F1E_2D3C_4B5A_6978u64;
+        let mut random = move || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let (mut culled, mut kept, mut left, mut otherwise) = (0, 0, 0, 0);
+        let n = 200_000;
+        for k in 0..n {
+            let (a, b) = (random() * std::f64::consts::TAU, random() * 3.0 - 1.5);
+            let p = Plane { n: Vect3::<Ee>::of((a.cos() * b.cos()) as f32, b.sin() as f32, (a.sin() * b.cos()) as f32), d: F::new(((random() - 0.5) * 60000.0) as f32) };
+            let c = Vect3::<Ee>::of((random() * 30000.0) as f32, (random() * 400.0) as f32, (random() * 30000.0) as f32);
+            let d = c.x * p.n.x + c.y * p.n.y + c.z * p.n.z + p.d;
+            let r = match k % 4 {
+                0 => F::new(f32::from_bits(d.0.to_bits().wrapping_add((random() * 9.0) as u32).wrapping_sub(4))),
+                1 => F::new(d.0 + ((random() - 0.5) * 0.4) as f32),
+                2 => F::new(d.0 + ((random() - 0.5) * 4.0) as f32),
+                _ => F::new((random() * 40.0) as f32),
+            };
+            let f = Frustum::<Ee> { planes: [p; 6] };
+            let s = Sphere { c, r };
+            let want = f.cull_sphere(&s);
+            match Look::new(&f, &c, F::ONE).culls(&s) {
+                Some(got) => {
+                    assert_eq!(got, want, "{s:?} {p:?}");
+                    culled += got as u32;
+                    kept += !got as u32;
+                }
+                None => left += 1,
+            }
+            let plain = c.x.0 as f64 * p.n.x.0 as f64 + c.y.0 as f64 * p.n.y.0 as f64 + c.z.0 as f64 * p.n.z.0 as f64 + p.d.0 as f64;
+            otherwise += ((plain > r.0 as f64) != want) as u32;
+        }
+        assert!(culled > n / 10 && kept > n / 10 && left > n / 10, "culled {culled}, kept {kept}, left {left} of {n}");
+        assert!(otherwise > 100, "the control: {otherwise} of {n} otherwise by doubles alone");
+        let (mut past, mut asked) = (0, 0);
+        for _ in 0..n {
+            let eye = Vect3::<Ee>::of((random() * 30000.0) as f32, (random() * 400.0) as f32, (random() * 30000.0) as f32);
+            let (a, r) = (random() * std::f64::consts::TAU, F::<Ee>::new(120.0));
+            let out = r.0 as f64 + (random() - 0.5) * 4.0;
+            let p = Vect3::<Ee>::of((eye.x.0 as f64 + a.cos() * out) as f32, eye.y.0, (eye.z.0 as f64 + a.sin() * out) as f32);
+            let d = (eye.x - p.x) * (eye.x - p.x) + (eye.y - p.y) * (eye.y - p.y) + (eye.z - p.z) * (eye.z - p.z);
+            if Look::new(&Frustum::<Ee>::default(), &eye, r * r).past(&p) {
+                assert!(!(d < r * r), "{p:?} from {eye:?}");
+                past += 1;
+            } else {
+                asked += 1;
+            }
+        }
+        assert!(past > n / 10 && asked > n / 10, "past {past}, asked {asked}");
     }
 }

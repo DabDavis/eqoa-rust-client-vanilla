@@ -308,6 +308,65 @@ async def oldgpu(a, page, check, base):
     await page.call("Page.removeScriptToEvaluateOnNewDocument", identifier=hook["identifier"])
 
 
+async def gpuguard_first(page, check, url):
+    """The passes' checks go in at a page's first loss (`armPasses`): a page
+    that has had none calls the browser's own, and the first stand-in ever
+    made, handed to the real pass and the real bundle being recorded when the
+    device died, does nothing already."""
+    await page.open(url)
+    r = await page.js("""(async () => {
+      const g = window.eqoaGpuGuard;
+      if (!g || !g.installed || !navigator.gpu) return { skip: 'no WebGPU here' };
+      const before = window.eqoaGpuThrew;
+      let told = 0;
+      window.eqoaGpuThrew = () => told++;
+      try {
+        const adapter = await navigator.gpu.requestAdapter();
+        if (!adapter) return { skip: 'no adapter' };
+        const own = () => /native code/.test(Function.prototype.toString.call(GPURenderPassEncoder.prototype.setVertexBuffer));
+        const dev = await adapter.requestDevice();
+        const out = { losses: g.lossesTold, stubs: g.stubsMade, own: own() };
+        const live = dev.createBuffer({ size: 64, usage: GPUBufferUsage.VERTEX });
+        const tex = dev.createTexture({ size: [4, 4], format: 'rgba8unorm', usage: GPUTextureUsage.RENDER_ATTACHMENT });
+        const enc = dev.createCommandEncoder();
+        const rp = enc.beginRenderPass({ colorAttachments: [{ view: tex.createView(), loadOp: 'clear', storeOp: 'store' }] });
+        const be = dev.createRenderBundleEncoder({ colorFormats: ['rgba8unorm'] });
+        rp.setVertexBuffer(0, live);
+        be.setVertexBuffer(0, live);
+        g.simulate();
+        try {
+          // the pass's own calls first: they throw nothing on a dead device
+          rp.setVertexBuffer(0, live);
+          out.toldByPass = g.lossesTold - out.losses;
+          // the first call that throws, its stand-in at once in the same pass
+          const late = dev.createBuffer({ size: 64, usage: GPUBufferUsage.VERTEX });
+          out.lateStub = g.isStub(late);
+          rp.setVertexBuffer(0, late);
+          rp.setIndexBuffer(late, 'uint32');
+          rp.setBindGroup(0, dev.createBindGroup({}));
+          rp.setPipeline(dev.createRenderPipeline({}));
+          be.setVertexBuffer(0, late);
+          rp.executeBundles([be.finish()]);
+          rp.draw(3);
+          rp.end();
+          dev.queue.submit([enc.finish()]);
+          out.threw = null;
+        } catch (e) { out.threw = `${e.name}: ${e.message}`; }
+        out.armed = !own();
+        await new Promise((r) => setTimeout(r, 50));
+        out.told = told;
+        try { dev.destroy(); } catch (e) { /* a dead one's */ }
+        return out;
+      } finally { window.eqoaGpuThrew = before; }
+    })()""") or {}
+    if r.get("skip"):
+        check(f"gpuguard: first loss skipped ({r['skip']})", True)
+        return
+    check("gpuguard: before any loss a pass's calls are the browser's own", r.get("own") is True and r.get("losses") == 0 and r.get("stubs") == 0, str(r))
+    check("gpuguard: the page's first loss, in the middle of a pass and a bundle: its first stand-in does nothing there", r.get("lateStub") is True and "threw" in r and r["threw"] is None, str(r))
+    check("gpuguard: and the client is told once, the checks in place from then", r.get("toldByPass") == 0 and r.get("told") == 1 and r.get("armed") is True, str(r))
+
+
 async def gpuguard(page, check, url):
     """gpuguard.js on a real device: Safari's InvalidStateError from a lost
     device's calls (petitions 5074, 5076, 5105, 5106) made by its simulate."""
@@ -509,6 +568,7 @@ async def tests(a, site, base, page):
             failed.append(name)
 
     if a.only == "gpuguard":
+        await gpuguard_first(page, check, base + "?later=3000")
         await gpuguard(page, check, base + "?later=3000")
         return failed
     if a.only == "oldgpu":

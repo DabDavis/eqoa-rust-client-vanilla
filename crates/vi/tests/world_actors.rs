@@ -229,3 +229,165 @@ fn creatures_are_in_the_rooms_they_reach_as_they_move() {
     assert!(changes > 5, "the walk crossed rooms: {changes}");
     assert!(on_actors > swept / 10, "the sweeps met the creatures: {on_actors}");
 }
+
+/// The walk filters' sweeps kept from frame to frame (`World::collide_sphere`)
+/// answer as sweeps made again do, bit for bit, whatever the actors made in
+/// play do meanwhile: two worlds given the same actors and sweeps, one letting
+/// every sweep go before each (`forget_sweeps`). A body's top is stood on (a
+/// thing of the disc that is no character: a signpost's art would not do), and
+/// each change to it (made, moved, turned to another sprite, passed by, a deck
+/// only, let go) is seen by a sweep that was kept over it. The controls: most
+/// sweeps are answered from those kept; the thing changes what they answer; and
+/// a character moving about lets none of them go.
+#[test]
+fn a_sweep_kept_answers_as_one_made_again() {
+    let Some((mut w, lib)) = freeport() else { return };
+    let Some((mut fresh, _)) = freeport() else { return };
+    let (x0, z0) = AT;
+    let human = w.find_sprite(&lib, lib.lookup(HUMAN).unwrap()).unwrap();
+    assert_eq!(fresh.find_sprite(&lib, lib.lookup(HUMAN).unwrap()), Some(human));
+    // two solid things of the zone's own, 1 to 8 round, whose tops a floor
+    // probe stands on
+    let mut solid = Vec::new();
+    for k in 0..w.actors.len() {
+        let Some(s) = w.actors[k].sprite else { continue };
+        let r = w.actors[k].bound.r.0;
+        if w.sprites[s].sprite_type == 5 || solid.contains(&s) || !(1.0..8.0).contains(&r) {
+            continue;
+        }
+        let y = ground(&mut w, x0, z0);
+        let a = w.create_actor(v(x0, y, z0), v(0.0, 0.0, 0.0), F::new(1.0), s);
+        if ground(&mut w, x0, z0) > y + 0.2 {
+            solid.push(s);
+        }
+        w.release_actor(a);
+        if solid.len() == 2 {
+            break;
+        }
+    }
+    let [one, two] = solid[..] else { panic!("two solid things in Freeport") };
+    // (the world the things were looked for in has had actors come and go)
+    let mut r = Rng(0x5EED_F00D);
+    let spots: Vec<(f32, f32)> = (0..60).map(|k| if k < 10 { (x0 + 0.1 * k as f32, z0) } else { (x0 + r.range(-60.0, 60.0), z0 + r.range(-60.0, 60.0)) }).collect();
+    let mut look = |w: &mut World<Ieee>, fresh: &mut World<Ieee>, what: &str| -> Vec<Option<u32>> {
+        let mut out = Vec::new();
+        for (k, &(x, z)) in spots.iter().enumerate() {
+            for kind in [FilterKind::WalkFloor, FilterKind::WalkCamera] {
+                let ask = |w: &mut World<Ieee>| {
+                    let mut s = CollSphere::<Ieee>::default();
+                    s.init(v(x, 90.0, z), v(x, 20.0, z), F::new(0.1));
+                    let mut f = Filter::new(kind, if k % 3 == 0 { 7 } else { -1 });
+                    let hit = w.collide_sphere(&mut s, &mut f);
+                    let n = s.ray.hit_normal;
+                    (hit, s.ray.hit_time.bits(), s.ray.hit_idx, [n.x.bits(), n.y.bits(), n.z.bits()], f.hit_actor, f.hit_sprite, w.collide.world.to_cols().map(|c| c.map(f32::to_bits)), w.collide.pretrans.map(|p| p.to_array().map(f32::to_bits)))
+                };
+                fresh.forget_sweeps();
+                let (a, b) = (ask(w), ask(fresh));
+                assert_eq!(a, b, "{what}: spot {k} ({x}, {z}), {kind:?}");
+                out.push(a.0.then_some(a.1));
+            }
+        }
+        out
+    };
+    let bare = look(&mut w, &mut fresh, "nothing there");
+    let y = ground(&mut w, x0, z0);
+    ground(&mut fresh, x0, z0);
+    macro_rules! both {
+        ($m:ident($($a:expr),*)) => {{ let k = w.$m($($a),*); assert_eq!(k, fresh.$m($($a),*)); k }};
+    }
+    let upright = v(0.0, 0.0, 0.0);
+    // (both worlds' free places the same)
+    while w.actors.len() > fresh.actors.len() {
+        let a = fresh.create_actor(v(x0, y, z0), upright, F::new(1.0), human);
+        fresh.release_actor(a);
+        if w.actors.len() > fresh.actors.len() {
+            panic!("more than one place let go");
+        }
+    }
+    let thing = both!(create_actor(v(x0, y, z0), upright, F::new(1.0), one));
+    let made = look(&mut w, &mut fresh, "made");
+    assert_ne!(made, bare, "the control: it is stood on");
+    both!(set_actor_transform(thing, v(0.7, 0.0, 0.0), F::new(1.5), v(x0 + 0.5, y + 0.4, z0)));
+    let moved = look(&mut w, &mut fresh, "moved");
+    assert_ne!(moved, made);
+    both!(set_actor_sprite(thing, two));
+    both!(set_actor_transform(thing, upright, F::new(1.0), v(x0, y, z0)));
+    let other = look(&mut w, &mut fresh, "another sprite");
+    assert!(other != made && other != bare);
+    both!(set_actor_collideable(thing, false));
+    assert_eq!(look(&mut w, &mut fresh, "passed by"), bare);
+    both!(set_actor_collideable(thing, true));
+    assert_eq!(look(&mut w, &mut fresh, "in the way again"), other);
+    both!(set_actor_floor_only(thing, true));
+    assert_ne!(look(&mut w, &mut fresh, "a deck"), other, "the camera's pass it");
+    both!(set_actor_floor_only(thing, false));
+    assert_eq!(look(&mut w, &mut fresh, "no deck"), other);
+    // made a character, then a thing again
+    both!(set_actor_sprite(thing, human));
+    assert_eq!(look(&mut w, &mut fresh, "a character"), bare);
+    both!(set_actor_sprite(thing, two));
+    assert_eq!(look(&mut w, &mut fresh, "a thing again"), other);
+    // a character about, sixty frames: every sweep answered from those kept
+    let who = both!(create_actor(v(x0, y, z0), upright, F::new(1.0), human));
+    let before = w.forget_sweeps();
+    for k in 0..60 {
+        both!(set_actor_transform(who, v(k as f32 * 0.1, 0.0, 0.0), F::new(1.0), v(x0 + 0.05 * k as f32, y, z0)));
+        assert_eq!(look(&mut w, &mut fresh, "a character walking"), other);
+    }
+    let kept = w.forget_sweeps() - before;
+    assert!(kept > 59 * 120 * 9 / 10, "{kept} answered of {}", 59 * 120);
+    both!(release_actor(thing));
+    assert_eq!(look(&mut w, &mut fresh, "let go"), bare);
+}
+
+/// A sweep that meets a thing animated by the clock is never kept: the zone's
+/// own animated sprites stood where a floor probe comes down on them, and the
+/// clock run on with nothing else changed, every answer that of a sweep made
+/// again (`forget_sweeps`). The controls: the clock alone changes some answers,
+/// and the ground beside, which no such thing is over, is answered from those
+/// kept.
+#[test]
+fn a_sweep_over_a_thing_the_clock_moves_is_made_again() {
+    let Some((mut w, _)) = freeport() else { return };
+    let Some((mut fresh, _)) = freeport() else { return };
+    let (x0, z0) = AT;
+    let y = ground(&mut w, x0, z0);
+    let animated: Vec<usize> = (0..w.sprites.len()).filter(|&s| matches!(w.sprites[s].kind, vi::world::SpriteKind::H(_))).collect();
+    assert!(!animated.is_empty(), "animated sprites in TUNARIA");
+    let ask = |w: &mut World<Ieee>, x: f32, z: f32| {
+        let mut s = CollSphere::<Ieee>::default();
+        s.init(v(x, y + 60.0, z), v(x, y - 30.0, z), F::new(0.1));
+        let mut f = Filter::new(FilterKind::WalkFloor, -1);
+        let hit = w.collide_sphere(&mut s, &mut f);
+        let n = s.ray.hit_normal;
+        (hit, s.ray.hit_time.bits(), s.ray.hit_idx, [n.x.bits(), n.y.bits(), n.z.bits()], f.hit_actor, f.hit_sprite)
+    };
+    let (mut moved, mut met) = (0, 0);
+    for &s in &animated {
+        let a = w.create_actor(v(x0, y, z0), v(0.0, 0.0, 0.0), F::new(1.0), s);
+        assert_eq!(fresh.create_actor(v(x0, y, z0), v(0.0, 0.0, 0.0), F::new(1.0), s), a);
+        let mut last: Vec<Option<_>> = vec![None; 49];
+        for k in 0..30 {
+            (w.time, fresh.time) = (k * 170, k * 170);
+            for (i, was) in last.iter_mut().enumerate() {
+                let (x, z) = (x0 + (i % 7) as f32 * 1.5 - 4.5, z0 + (i / 7) as f32 * 1.5 - 4.5);
+                fresh.forget_sweeps();
+                let (got, want) = (ask(&mut w, x, z), ask(&mut fresh, x, z));
+                assert_eq!(got, want, "sprite {s} at {} ms, spot {i}", k * 170);
+                met += (want.4 == a as i32) as u32;
+                moved += was.replace(want).is_some_and(|l| l != want) as u32;
+            }
+        }
+        w.release_actor(a);
+        fresh.release_actor(a);
+    }
+    eprintln!("{} animated sprites: met {met} times, {moved} answers changed by the clock alone", animated.len());
+    assert!(met > 0 && moved > 0, "the control: met {met}, changed {moved}");
+    ask(&mut w, x0 + 40.0, z0);
+    let before = w.forget_sweeps();
+    for k in 0..10 {
+        w.time += k;
+        ask(&mut w, x0 + 40.0, z0);
+    }
+    assert_eq!(w.forget_sweeps() - before, 9, "the control: bare ground is answered from those kept");
+}

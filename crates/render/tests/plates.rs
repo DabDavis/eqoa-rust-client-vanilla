@@ -207,3 +207,45 @@ fn letters_the_plates_font_lacks() {
     close(at(&mut r, vec![plate("A", blue), plate("\u{4e00}", red)]), [128.0, 0.0, 0.0], "the last over the first");
     close(at(&mut r, vec![plate("\u{4e00}", red), plate("A", blue)]), [0.0, 0.0, 255.0], "and the other way");
 }
+
+/// Edge Smoothing leaves the scene in a texture of its own, and the plates go
+/// on there (`Curve::scene_now`): with it on, over a flat scene (nothing to
+/// smooth), the frame is the one without it to the byte, with Glow and
+/// without, at one size, at another and back again. And the scene's depth
+/// still hides a plate behind something solid. The control: without the plate
+/// the frame is another.
+#[test]
+fn the_plates_are_drawn_where_edge_smoothing_left_the_scene() {
+    use render::finish::GlowLook;
+    let Some(g) = gpu() else { return };
+    let mut r = Renderer::new(&g.device, &g.queue, render::TARGET_FORMAT);
+    let font = esf::font::Font { id: 1, height: 8, glyphs: vec![esf::font::Glyph { code: b'A' as u16, width: 8, rgba: vec![255; 8 * 8 * 4] }] };
+    r.set_font(&g.device, &g.queue, &font);
+    let blue = [0.0, 0.0, 1.0, 1.0];
+    let plate = |x: f32| Label { at: [x, 0.0, 0.5], color: blue, text: "A".into(), size: 1.0 };
+    let view = View { clear: CLEAR, ..View::daylight(Mat4::IDENTITY) };
+    let frame = |r: &mut Renderer, (w, h): (u32, u32), fxaa: bool, glow: GlowLook| {
+        r.curve.finish.set(fxaa, glow);
+        // (the scene through the curve's texture either way)
+        r.curve.set_through(true);
+        render::capture(&g.device, &g.queue, r, w, h, &view, &[], None)
+    };
+    for size in [(448, 448), (640, 448), (320, 224), (448, 448)] {
+        for glow in [GlowLook::Off, GlowLook::Halo, GlowLook::Full] {
+            r.text.as_mut().unwrap().plates = vec![plate(0.0), plate(-0.5)];
+            let (off, on) = (frame(&mut r, size, false, glow), frame(&mut r, size, true, glow));
+            let blues = on.chunks_exact(4).filter(|p| p[..3] == [0, 0, 255]).count();
+            assert!(blues > 20, "{size:?} {glow:?}: the plates are there ({blues})");
+            assert!(off == on, "{size:?} {glow:?}: the frame as without it");
+            r.text.as_mut().unwrap().plates.clear();
+            assert!(frame(&mut r, size, true, glow) != on, "{size:?} {glow:?}: the control");
+        }
+    }
+    // a solid patch nearer than the plates, over the middle one alone
+    r.text.as_mut().unwrap().plates = vec![plate(0.0), plate(-0.5)];
+    r.curve.finish.set(true, GlowLook::Off);
+    let patch = Batch { texture: 8, blend: 1, ztest: false, zwrite: true, quads: vec![Quad { center: [0.0, 0.0, 0.3], half: [0.25, 0.25], frame: 0, color: [0.25, 0.0, 0.0, 1.0] }] };
+    let c = CLEAR * 255.0;
+    close(pixel(&g, &mut r, 448, (224, 224), std::slice::from_ref(&patch)), [c.x + 0.25 * 255.0, c.y, c.z], "behind the patch");
+    close(pixel(&g, &mut r, 448, (112, 224), std::slice::from_ref(&patch)), [0.0, 0.0, 255.0], "beside it");
+}

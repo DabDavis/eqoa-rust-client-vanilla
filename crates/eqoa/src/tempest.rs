@@ -88,6 +88,22 @@ pub struct Shelter {
     /// rays owed to the going over again
     owed: f32,
     new: bool,
+    /// what the last going through `order` found
+    swept: Option<Swept>,
+    /// `sea`, as the cells are
+    lowest: Option<f32>,
+}
+
+/// What a going through `order` leaves known for the next frame's, the player
+/// in the same cell: they need not all be looked through again.
+#[derive(Clone, Copy, Debug)]
+struct Swept {
+    mid: [i32; 2],
+    /// so many of `order`, from the first, were looked at for where they are
+    to: usize,
+    /// and from no lower and no higher than this
+    low: f32,
+    high: f32,
 }
 
 impl Default for Shelter {
@@ -95,7 +111,7 @@ impl Default for Shelter {
         let n = SHELTER_CELLS as i32;
         let mut order: Vec<[i32; 2]> = (-n / 2..n / 2).flat_map(|z| (-n / 2..n / 2).map(move |x| [x, z])).collect();
         order.sort_by_key(|[x, z]| x * x + z * z);
-        Shelter { cells: vec![SHELTER_UNKNOWN; SHELTER_CELLS * SHELTER_CELLS], of: vec![None; SHELTER_CELLS * SHELTER_CELLS], order, round: 0, whole: None, complete: false, owed: 0.0, new: true }
+        Shelter { cells: vec![SHELTER_UNKNOWN; SHELTER_CELLS * SHELTER_CELLS], of: vec![None; SHELTER_CELLS * SHELTER_CELLS], order, round: 0, whole: None, complete: false, owed: 0.0, new: true, swept: None, lowest: None }
     }
 }
 
@@ -111,11 +127,16 @@ impl Shelter {
         self.cells.fill(SHELTER_UNKNOWN);
         self.of.fill(None);
         (self.whole, self.complete, self.owed) = (None, false, 0.0);
+        (self.swept, self.lowest) = (None, None);
         self.new = true;
     }
 
     /// The lowest liquid's surface in the map, for what lies past it.
     fn sea(&self) -> Option<f32> {
+        self.lowest
+    }
+
+    fn find_sea(&self) -> Option<f32> {
         self.cells.iter().copied().filter(|&h| h > LIQUID * 0.5).reduce(f32::min).map(|h| h - LIQUID)
     }
 
@@ -145,32 +166,48 @@ impl Shelter {
             BEHIND
         };
         let mut left = most;
+        let mut moved = false;
         let mut look = |s: &mut Self, c: [i32; 2]| {
             let k = place(c);
             let h = height((c[0] as f32 + 0.5) * SHELTER_CELL, (c[1] as f32 + 0.5) * SHELTER_CELL);
-            s.new |= s.cells[k] != h;
+            moved |= s.cells[k] != h;
             (s.cells[k], s.of[k]) = (h, Some((c, at.y)));
         };
         let whole = self.complete && self.whole.is_some_and(|(c, y)| c == mid && (y - at.y).abs() < 1.0);
-        for i in 0..if whole { 0 } else { self.order.len() } {
+        // from where the last frame's left off, the player in the same cell
+        // and no cell before that stale for the height now
+        let last = self.swept.filter(|s| s.mid == mid);
+        let on = last.filter(|s| (at.y - s.low).abs() < STALE && (at.y - s.high).abs() < STALE);
+        let mut s = on.unwrap_or(Swept { mid, to: 0, low: at.y, high: at.y });
+        (s.low, s.high) = (s.low.min(at.y), s.high.max(at.y));
+        let mut lost = false;
+        for i in if whole { 0..0 } else { s.to..self.order.len() } {
             let o = self.order[i];
             let c = [mid[0] + o[0], mid[1] + o[1]];
             let k = place(c);
-            if self.of[k].is_some_and(|(of, y)| of == c && (y - at.y).abs() < STALE) {
+            if let Some((_, y)) = self.of[k].filter(|(of, y)| *of == c && (y - at.y).abs() < STALE) {
+                (s.low, s.high) = (s.low.min(y), s.high.max(y));
+                s.to += (s.to == i) as usize;
                 continue;
             }
             self.complete = false;
             if left == 0 {
+                // (the last frame's going through found those after already)
+                if last.is_some() {
+                    break;
+                }
                 // another cell's height is not this one's
                 if self.of[k].is_some_and(|(of, _)| of != c) {
                     (self.cells[k], self.of[k]) = (SHELTER_UNKNOWN, None);
-                    self.new = true;
+                    lost = true;
                 }
                 continue;
             }
             left -= 1;
             look(self, c);
+            s.to += (s.to == i) as usize;
         }
+        self.swept = Some(s);
         if left == most {
             if !whole {
                 (self.whole, self.complete) = (Some((mid, at.y)), true);
@@ -182,6 +219,10 @@ impl Shelter {
                 self.round = (self.round + 1) % self.order.len();
                 look(self, [mid[0] + o[0], mid[1] + o[1]]);
             }
+        }
+        if moved || lost {
+            self.new = true;
+            self.lowest = self.find_sea();
         }
     }
 
@@ -701,6 +742,87 @@ pub(crate) mod tests {
             s.step(at, 0.0, roof);
         }
         assert!(all(&s, at), "back where it was whole");
+    }
+
+    /// `Shelter::step` with all of `order` looked through every frame: what it
+    /// must do, the same rays in the same order.
+    fn step_through_all(s: &mut Shelter, at: Vec3, dt: f32, mut height: impl FnMut(f32, f32) -> f32) {
+        let mid = [(at.x / SHELTER_CELL).floor() as i32, (at.z / SHELTER_CELL).floor() as i32];
+        let here = s.of[place(mid)].is_some_and(|(c, _)| c == mid);
+        let near = s.whole.is_some_and(|(c, _)| (c[0] - mid[0]).abs().max((c[1] - mid[1]).abs()) < 8);
+        let most = if !here { FIRST } else if near { FOLLOW } else { BEHIND };
+        let mut left = most;
+        let mut look = |s: &mut Shelter, c: [i32; 2]| {
+            let k = place(c);
+            let h = height((c[0] as f32 + 0.5) * SHELTER_CELL, (c[1] as f32 + 0.5) * SHELTER_CELL);
+            s.new |= s.cells[k] != h;
+            (s.cells[k], s.of[k]) = (h, Some((c, at.y)));
+        };
+        let whole = s.complete && s.whole.is_some_and(|(c, y)| c == mid && (y - at.y).abs() < 1.0);
+        for i in 0..if whole { 0 } else { s.order.len() } {
+            let c = [mid[0] + s.order[i][0], mid[1] + s.order[i][1]];
+            let k = place(c);
+            if s.of[k].is_some_and(|(of, y)| of == c && (y - at.y).abs() < STALE) {
+                continue;
+            }
+            s.complete = false;
+            if left == 0 {
+                if s.of[k].is_some_and(|(of, _)| of != c) {
+                    (s.cells[k], s.of[k]) = (SHELTER_UNKNOWN, None);
+                    s.new = true;
+                }
+                continue;
+            }
+            left -= 1;
+            look(s, c);
+        }
+        if left == most {
+            if !whole {
+                (s.whole, s.complete) = (Some((mid, at.y)), true);
+            }
+            s.owed = (s.owed + AGAIN * dt.max(0.0)).min(FOLLOW as f32);
+            for _ in 0..s.owed as usize {
+                s.owed -= 1.0;
+                let o = s.order[s.round % s.order.len()];
+                s.round = (s.round + 1) % s.order.len();
+                look(s, [mid[0] + o[0], mid[1] + o[1]]);
+            }
+        }
+    }
+
+    /// The map gone on with from where the last frame left it is the map looked
+    /// through whole every frame, ray for ray: standing, walking, running
+    /// back, up and down further than a cell keeps (`STALE`), moved far off,
+    /// the sea's height and what is new with it.
+    #[test]
+    fn the_shelter_goes_on_where_it_left_off() {
+        let (mut a, mut b) = (Shelter::default(), Shelter::default());
+        let mut seed = 77u32;
+        let mut at = Vec3::new(25_300.0, 54.0, 15_700.0);
+        let (mut stood, mut asked_in_all) = (0, 0);
+        for frame in 0..6000u32 {
+            let r: [f32; 5] = std::array::from_fn(|_| next(&mut seed));
+            let pace = match frame / 200 % 6 { 0 => 0.0, 1 => 0.15, 2 => 0.6, 3 => 0.02, 4 => 3.0, _ => 0.3 };
+            at += Vec3::new((r[0] - 0.4) * pace, (r[1] - 0.5) * if frame / 100 % 5 == 3 { 30.0 } else { pace }, (r[2] - 0.5) * pace);
+            if r[3] < 0.002 {
+                at.x += 500.0 * (r[4] - 0.5);
+            }
+            if frame % 1500 == 1499 {
+                a.forget();
+                b.forget();
+            }
+            // (the world changes now and then, and by the height asked from)
+            let world = |x: f32, z: f32| match ((x * 0.1).sin() * (z * 0.13).cos() * 10.0 + (frame / 700) as f32) as i32 { v @ 0..=3 => v as f32 + LIQUID, v => v as f32 + (at.y / 50.0).floor() };
+            let (mut of_a, mut of_b) = (Vec::new(), Vec::new());
+            a.step(at, 0.01, |x, z| { of_a.push((x, z)); world(x, z) });
+            step_through_all(&mut b, at, 0.01, |x, z| { of_b.push((x, z)); world(x, z) });
+            assert!(of_a == of_b && a.cells == b.cells && a.of == b.of, "frame {frame} at {at}");
+            assert_eq!((a.sea(), a.complete), (b.find_sea(), b.complete), "frame {frame}");
+            assert_eq!(a.take_new(false).is_some(), b.take_new(false).is_some(), "frame {frame}");
+            stood += of_a.is_empty() as u32;
+            asked_in_all += of_a.len();
+        }
+        assert!(stood < 6000 && asked_in_all > 20_000, "the control: it was asked of");
     }
 
     /// Past the map: closed in a roofed city, open from a hut in a street and

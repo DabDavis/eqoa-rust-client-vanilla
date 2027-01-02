@@ -35,6 +35,7 @@
 
 pub mod interp;
 pub mod libm;
+pub mod mat;
 
 /// What `libm` computes with (`interp::libm` has the interpreter's adder).
 mod arith {
@@ -450,16 +451,35 @@ mod wasm {
         i32x4_neg(u32x4_trunc_sat_f32x4(i32x4_shl(i32x4_add(s, i32x4_splat(127)), 23)))
     }
 
-    /// `add` on four lanes: `align`, then the exact sum chopped.
     #[inline(always)]
     pub fn add4(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
-        let (a, b) = (operand4(a), operand4(b));
+        store(sum4(operand4(a), operand4(b)))
+    }
+
+    /// Rows of four, each times the matrix `b` (`mat::mul`): `mul4` and
+    /// `add4` step for step, but every operand conditioned and widened once,
+    /// and no product or sum conditioned again (`chop4` leaves none to).
+    #[inline]
+    pub fn rows<const N: usize>(a: &[[f32; 4]; N], b: &[[f32; 4]; 4]) -> [[f32; 4]; N] {
+        let b = [widen(operand4(b[0])), widen(operand4(b[1])), widen(operand4(b[2])), widen(operand4(b[3]))];
+        let times = |x: v128, (lo, hi): (v128, v128)| chop4(f64x2_mul(x, lo), f64x2_mul(x, hi));
+        a.map(|v| {
+            let ((xy, zw), two) = (widen(operand4(v)), |v: v128| (i64x2_shuffle::<0, 0>(v, v), i64x2_shuffle::<1, 1>(v, v)));
+            let ((x, y), (z, w)) = (two(xy), two(zw));
+            store(sum4(sum4(sum4(times(x, b[0]), times(y, b[1])), times(z, b[2])), times(w, b[3])))
+        })
+    }
+
+    /// `add` on four lanes of conditioned operands: `align`, then the exact
+    /// sum chopped.
+    #[inline(always)]
+    fn sum4(a: v128, b: v128) -> v128 {
         let exp = |v: v128| u32x4_shr(v128_and(v, u32x4_splat(0x7F80_0000)), 23);
         let d = i32x4_sub(exp(a), exp(b));
         let a = v128_and(a, keep4(i32x4_neg(d)));
         let b = v128_and(b, keep4(d));
         let ((a0, a1), (b0, b1)) = (widen(a), widen(b));
-        store(chop4(f64x2_add(a0, b0), f64x2_add(a1, b1)))
+        chop4(f64x2_add(a0, b0), f64x2_add(a1, b1))
     }
 }
 

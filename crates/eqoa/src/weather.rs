@@ -436,7 +436,11 @@ impl Weather {
         self.tempest.frame(world, glam::Vec3::new(at.x.0, at.y.0, at.z.0), falling, time);
         // the sand's drops on the sampled sand and wind (none at 0)
         let (e, d) = (eye.position, eye.direction);
-        self.dust.update([e.x.0, e.y.0, e.z.0], [d.x.0, d.y.0, d.z.0], r.sand, r.wind, time);
+        // (Advanced Weather draws its own in their place, `dust_strips`: their
+        // four thousand grains wait where they are)
+        if !crate::tempest::on() {
+            self.dust.update([e.x.0, e.y.0, e.z.0], [d.x.0, d.y.0, d.z.0], r.sand, r.wind, time);
+        }
     }
 
     /// The world let go with the sound device kept (`viewer`'s
@@ -796,6 +800,10 @@ mod tests {
         for advanced in [1, 2] {
             let _on = crate::tempest::tests::Options::set(advanced, 100);
             assert!(w.dust_strips(at, color).is_empty(), "none at {advanced}");
+            // nor are they moved meanwhile, and off again they go on
+            let still = format!("{:?}", w.dust.strips(at.to_array(), color, w.tex[1]).iter().map(|s| s.strips.clone()).collect::<Vec<_>>());
+            blow(&mut w, &mut world, &mut (3000 * advanced as i64), 30, 1, 0.0, 1.0, |_, _| ());
+            assert_eq!(format!("{:?}", w.dust.strips(at.to_array(), color, w.tex[1]).iter().map(|s| s.strips.clone()).collect::<Vec<_>>()), still);
             assert_eq!(w.batches(&r, 100).iter().map(|b| b.texture).collect::<Vec<_>>(), [w.tex[3], w.tex[4]], "the stars and the lightning's patches only");
         }
         assert_eq!(strips(&w), was, "off again");

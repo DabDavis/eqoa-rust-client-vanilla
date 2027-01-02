@@ -117,6 +117,57 @@ fn off_there_is_no_pass() {
     assert!(r.curve.scene_target(&device, (W, W)).is_none(), "and off again: none");
 }
 
+/// What is drawn after Edge Smoothing (the name plates) goes where it left the
+/// scene (`Curve::scene_now`), and the last pass shows it, with Glow and
+/// without; with Edge Smoothing off, or the champagne, the scene stays put.
+#[test]
+fn what_comes_after_edge_smoothing_is_shown() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((device, queue)) = gpu() else { return };
+    let mut r = Renderer::new(&device, &queue, render::TARGET_FORMAT);
+    // (one renderer through all of them: what one frame kept is made again for the next)
+    for (fxaa, glow, woozy) in [(true, GlowLook::Halo, false), (true, GlowLook::Off, false), (false, GlowLook::Halo, false), (true, GlowLook::Halo, true), (true, GlowLook::Off, false)] {
+        r.curve.finish.set(fxaa, glow);
+        r.curve.finish.woozy = woozy.then_some(render::finish::Woozy { amount: 1.0, time: 0.0, sway: false });
+        let scene = r.curve.scene_target(&device, (W, W)).expect("the scene's texture");
+        assert!(r.curve.scene_now().is_none(), "nothing has gone over it yet");
+        let target = device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d { width: W, height: W, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: render::TARGET_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let mut enc = device.create_command_encoder(&Default::default());
+        let fill = |enc: &mut wgpu::CommandEncoder, view: &wgpu::TextureView, k: f64| {
+            enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: None,
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color { r: k, g: k, b: k, a: 1.0 }), store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+        };
+        fill(&mut enc, &scene, 0.2);
+        r.curve.finish_scene(&queue, &mut enc);
+        let now = r.curve.scene_now();
+        assert_eq!(now.is_some(), fxaa && !woozy, "{fxaa} {glow:?} {woozy}");
+        fill(&mut enc, now.as_ref().unwrap_or(&scene), 0.4);
+        r.curve.apply(&queue, &mut enc, &target.create_view(&Default::default()));
+        queue.submit([enc.finish()]);
+        assert_eq!(at(&read(&device, &queue, &target, (W, W)), 9, 9), [102, 102, 102, 255], "{fxaa} {glow:?} {woozy}");
+    }
+}
+
 #[test]
 fn edge_smoothing_steps_a_stair_and_keeps_the_flat() {
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());

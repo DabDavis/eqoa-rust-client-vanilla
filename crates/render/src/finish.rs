@@ -8,8 +8,9 @@
 //!   softened, and the detail painted on a surface kept, for one pass a frame.
 //!   Against the same scene drawn at 16 samples a pixel (four places, 2026-12-29)
 //!   it is nearer than no smoothing on the edges and off them alike; the way
-//!   before it, a blend along every contrast, was farther off them. It runs
-//!   over a copy of the scene, back into the scene.
+//!   before it, a blend along every contrast, was farther off them. It draws
+//!   from the scene into a texture of its own, where the scene then goes on
+//!   (`Finish::smoothed`).
 //! - **Glow** takes the scene's brightest pixels (a channel past
 //!   [`GLOW_THRESHOLD`]) at half its size (`fs_extract`), blurs them there and
 //!   again at a quarter, and adds both back, times [`GLOW_STRENGTH`], as the
@@ -120,8 +121,11 @@ struct Buffers {
     size: (u32, u32),
     scene: wgpu::TextureView,
     table: wgpu::TextureView,
-    /// Edge Smoothing's copy of the scene, while it is on
+    /// Edge Smoothing's second texture, while it is on, and what reads it:
+    /// the smoothed scene (`Finish::smoothed`), or the champagne's copy
     copy: Option<(Target, wgpu::BindGroup)>,
+    /// what reads the scene itself, for Edge Smoothing
+    whole: wgpu::BindGroup,
     /// Glow's, while it is on
     glow: Option<Glow>,
 }
@@ -136,6 +140,8 @@ struct Glow {
     quarter_h: wgpu::BindGroup,
     quarter_v: wgpu::BindGroup,
     composite: wgpu::BindGroup,
+    /// the composite of the smoothed scene, while there is one
+    composite_smoothed: Option<wgpu::BindGroup>,
 }
 
 impl Default for Finish {
@@ -195,6 +201,15 @@ impl Finish {
         }
     }
 
+    /// Where the scene is once `run` has gone over it, when that is not where
+    /// it was drawn: Edge Smoothing draws from it into its own texture, and
+    /// what comes after goes on there. The champagne reads and draws the
+    /// scene's own, so with it on the scene is copied and stays in place.
+    pub(crate) fn smoothed(&self) -> Option<&wgpu::TextureView> {
+        let b = self.gpu.as_ref()?.buffers.as_ref()?;
+        b.copy.as_ref().filter(|_| self.fxaa && self.woozy.is_none()).map(|(t, _)| &t.view)
+    }
+
     /// Glow's passes from the scene (its texture `texture`), then Edge
     /// Smoothing over it (so a small bright thing, softened, glows as much);
     /// nothing for one that is off. True if any ran.
@@ -214,7 +229,9 @@ impl Finish {
             pass(encoder, &g.blur_h, &gl.quarter_h, &gl.quarter[1].view, "glow quarter across");
             pass(encoder, &g.blur_v, &gl.quarter_v, &gl.quarter[0].view, "glow quarter down");
         }
-        if let Some((copy, bind)) = b.copy.as_ref() {
+        if let Some(into) = self.smoothed() {
+            pass(encoder, &g.fxaa, &b.whole, into, "edge smoothing");
+        } else if let Some((copy, bind)) = b.copy.as_ref() {
             for (_, pipeline, label) in [(self.fxaa, &g.fxaa, "edge smoothing"), (self.woozy.is_some(), &g.woozy, "champagne")].into_iter().filter(|p| p.0) {
                 encoder.copy_texture_to_texture(texture.as_image_copy(), copy.texture.as_image_copy(), wgpu::Extent3d { width: b.size.0, height: b.size.1, depth_or_array_layers: 1 });
                 pass(encoder, pipeline, bind, &b.scene, label);
@@ -225,11 +242,12 @@ impl Finish {
 
     /// The scene with its glow, through the Brightness table, into `target`
     /// (every pixel of it); false, drawing nothing, while Glow has nothing
-    /// ready.
-    pub(crate) fn composite(&self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView) -> bool {
+    /// ready. `smoothed`: the scene is where `smoothed` had it.
+    pub(crate) fn composite(&self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, smoothed: bool) -> bool {
         let Some(g) = &self.gpu else { return false };
         let Some(gl) = g.buffers.as_ref().and_then(|b| b.glow.as_ref()).filter(|_| self.glowing()) else { return false };
-        pass(encoder, &g.composite, &gl.composite, target, "glow composite");
+        let reads = gl.composite_smoothed.as_ref().filter(|_| smoothed).unwrap_or(&gl.composite);
+        pass(encoder, &g.composite, reads, target, "glow composite");
         true
     }
 }
@@ -361,11 +379,12 @@ impl Gpu {
                 quarter_h: bind(&quarter[0].view, d, d, d),
                 quarter_v: bind(&quarter[1].view, d, d, d),
                 composite: bind(scene, &half[0].view, &quarter[0].view, table),
+                composite_smoothed: copy.as_ref().map(|(t, _)| bind(&t.view, &half[0].view, &quarter[0].view, table)),
                 half,
                 quarter,
             }
         });
-        Buffers { size, scene: scene.clone(), table: table.clone(), copy, glow }
+        Buffers { size, scene: scene.clone(), table: table.clone(), copy, whole: bind(scene, d, d, d), glow }
     }
 }
 

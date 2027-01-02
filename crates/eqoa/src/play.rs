@@ -101,6 +101,9 @@ struct Posing {
     eye: Vect3<Ee>,
     shown: bool,
     pose: bool,
+    /// Posed without its palette, which is made after its feet are planted
+    /// (`posed_bare`).
+    bare: bool,
     /// `calc_trans_about_center(actor)` after the pose.
     centre: Matrix44<Ee>,
 }
@@ -109,6 +112,17 @@ thread_local! {
     /// The threads kept to pose a frame's creatures (`vi::posemany::Pool`),
     /// out of here while a frame poses.
     static POSE_POOL: std::cell::Cell<Option<vi::posemany::Pool<Ee>>> = const { std::cell::Cell::new(None) };
+}
+
+/// A creature posed where there is the one thread: as `vi::posemany::pose_one`
+/// poses it, but its skin's palette left to be made once its feet are planted
+/// (`feet`). On threads it is made with the pose, and again for a body whose
+/// legs were moved after; here it would be the same thread making it twice.
+pub(crate) fn posed_bare(h: &mut vi::hsprite::HSprite<Ee>, sc: &vi::hsprite::AnimScene<Ee>, level: Option<i32>, actor: &Matrix44<Ee>) -> Matrix44<Ee> {
+    if let Some(level) = level {
+        h.process(level, sc);
+    }
+    h.calc_trans_about_center(actor, sc)
 }
 
 /// The threads a frame's creatures are posed on (`vi::posemany`): natively
@@ -6335,6 +6349,7 @@ impl Play {
         // what comes before it is done, every one back before what comes
         // after.
         let mut posing: Vec<Option<Posing>> = (0..self.entities.slots.len()).map(|_| None).collect();
+        let alone = pose_threads() <= 1;
         let mut pose_pool = POSE_POOL.take().unwrap_or_else(|| vi::posemany::Pool::new(pose_threads()));
         for (slot, entity) in self.entities.slots.iter().enumerate() {
             // a body's clickable box and whether it is shown are this
@@ -6424,7 +6439,7 @@ impl Play {
             let near = !hidden && crate::lod::within(&at, &eye, crate::lod::off_dist(&p.gpu.lod_dists));
             far += (shown && !near) as u32;
             let pose = p.first || near || (shown && self.drawn.wrapping_add(slot as u32).is_multiple_of(every));
-            let mut centre = actor;
+            let (mut centre, mut bare) = (actor, false);
             if let Some(cs) = p.sprite.as_mut() {
                 p.anims.time = game_ms;
                 // UpdateCreatures: a dead creature's sprite dies, a walking
@@ -6498,12 +6513,15 @@ impl Play {
                 // and its centre transform: lent to the posing threads, which
                 // pose it while the next creatures go on (`posemany`)
                 let level = pose.then(|| crate::lod::anim_level(&cs.h, &actor, &eye, lod_on));
-                if let Some(m) = pose_pool.lend(slot, &mut cs.h, &mut p.anims, level, actor) {
+                if alone {
+                    centre = posed_bare(&mut cs.h, &p.anims, level, &actor);
+                    bare = pose;
+                } else if let Some(m) = pose_pool.lend(slot, &mut cs.h, &mut p.anims, level, actor) {
                     centre = m;
                 }
             }
             p.treads = false;
-            posing[slot] = Some(Posing { hidden, prop, scale, off, actor, at, eye, shown, pose, centre });
+            posing[slot] = Some(Posing { hidden, prop, scale, off, actor, at, eye, shown, pose, bare, centre });
         }
         // every pose back in its place
         crate::freeze::doing("the posing threads");
@@ -6519,7 +6537,7 @@ impl Play {
         POSE_POOL.set(Some(pose_pool));
         crate::freeze::doing("the creatures placed");
         for (slot, entity) in self.entities.slots.iter().enumerate() {
-            let Some(Posing { hidden, prop, scale, off, actor, at, eye, shown, pose, centre }) = posing[slot].take() else { continue };
+            let Some(Posing { hidden, prop, scale, off, actor, at, eye, shown, pose, bare, centre }) = posing[slot].take() else { continue };
             let (Some(e), Some(p)) = (entity.as_ref(), self.puppets[slot].as_mut()) else { continue };
             let (matrix, palette) = match p.sprite.as_mut() {
                 Some(cs) => {
@@ -6549,8 +6567,8 @@ impl Play {
                     } else {
                         crate::trails::process(&mut self.trails, &mut p.trail, cs, &p.weapons, &m, game_ms);
                     }
-                    // (its palette was made with its pose, `posemany`)
-                    if fitted {
+                    // (on threads its palette was made with its pose, `posemany`)
+                    if fitted || bare {
                         cs.h.set_blend_matrices();
                     }
                     for (node, gpu) in &p.attached {

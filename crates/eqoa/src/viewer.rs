@@ -2458,11 +2458,13 @@ fn draw_world(
     }
     if finishing || stormy {
         r.curve.finish_scene(queue, enc);
+        let over = r.curve.scene_now();
+        let color = over.as_ref().unwrap_or(t.color);
         if stormy {
-            r.draw_tempest_drops(enc, t.color, t.depth);
+            r.draw_tempest_drops(enc, color, t.depth);
         }
         if plates {
-            r.draw_plates(device, enc, t.color, t.depth, t.size);
+            r.draw_plates(device, enc, color, t.depth, t.size);
         }
     }
 }
@@ -9555,8 +9557,10 @@ impl App {
                         &g.queue,
                         render::ahead::Want { lit: dynamic, sun: sun_shadows, points: light_shadows, traced: ray_tracing && g.renderer.ray_traceable(), gi: traced, reflect, water, storm: crate::tempest::asked() && !crate::vr::on() },
                     );
-                    // Advanced Weather's too: the game's own weather until then
-                    g.renderer.tempest.programs = ready;
+                    // Advanced Weather's too: the game's own weather until then,
+                    // but for a storm that has all it is drawn with (an option
+                    // changed under it: it would forget what lies)
+                    g.renderer.tempest.programs = ready || g.renderer.tempest_made();
                     if ready
                         && (g.renderer.dynamic_lighting() != dynamic
                             || g.renderer.sun_shadows() != sun_shadows
@@ -10136,7 +10140,7 @@ impl App {
                 let mut enc = g.device.create_command_encoder(&Default::default());
                 // the models' writes held since the play frame, the frame's
                 // first commands (`Renderer::send_writes_in`)
-                g.renderer.send_writes_in(&g.device, &mut enc);
+                g.renderer.send_writes_in(&g.device, &g.queue, &mut enc);
                 // the loading screen in place of the scene: its gears through its own view
                 let loading = self.play.as_ref().and_then(|p| p.loading_scene((g.config.width, g.config.height)));
                 // the options' Brightness: the scene through its curve (none

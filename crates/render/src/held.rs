@@ -25,22 +25,36 @@
 //! copy into a destroyed buffer is a validation error, and nothing draws it
 //! any more.
 //!
-//! In a browser the page's own `writeBuffer` is kept (`hold` holds nothing
-//! there): the browser stages it through its own memory, and none of this is
-//! wgpu's cost on a page.
+//! In a browser on WebGPU each `writeBuffer` crosses to the page and to the
+//! browser's graphics process, which stages it on its own: there the held
+//! bytes go in one `writeBuffer` into a buffer kept for them (`on_page`), and
+//! the copies are the encoder's. On a page's WebGL2 nothing is held: the
+//! writes are made at once, as ever.
 
 use crate::BufferInit;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// The writes held since `hold` (`Renderer::hold_writes`), until sent.
-#[derive(Default)]
 pub(crate) struct Held {
     /// Holding now.
     on: bool,
     /// The writes' bytes, end to end, in their order.
     bytes: Vec<u8>,
     writes: Vec<Write>,
+    /// Never holding (`of`).
+    never: bool,
+    /// Whether the writes are staged in a buffer kept from frame to frame
+    /// (`page`), as in a browser, where natively each frame's own is made
+    /// mapped.
+    paged: bool,
+    page: Option<wgpu::Buffer>,
+}
+
+impl Default for Held {
+    fn default() -> Held {
+        Held { on: false, never: false, bytes: Vec::new(), writes: Vec::new(), paged: cfg!(target_arch = "wasm32"), page: None }
+    }
 }
 
 /// One held write: `len` bytes from `from` in `Held::bytes`, to `at` in
@@ -55,9 +69,14 @@ struct Write {
 }
 
 impl Held {
-    /// Holds every write from now until sent (natively; on a page, none).
+    /// The writes of the models on `device`: held unless it is a page's WebGL2.
+    pub(crate) fn of(device: &wgpu::Device) -> Held {
+        Held { never: cfg!(target_arch = "wasm32") && crate::device_info(device).backend != wgpu::Backend::BrowserWebGpu, ..Held::default() }
+    }
+
+    /// Holds every write from now until sent (`of`).
     pub(crate) fn hold(&mut self) {
-        self.on = cfg!(not(target_arch = "wasm32"));
+        self.on = !self.never;
     }
 
     /// `bytes` to `at` in `buffer` (of a model whose mark of being destroyed
@@ -90,9 +109,9 @@ impl Held {
 
     /// Stops holding; what was held, recorded into `encoder` (`record`).
     /// Returns how many writes were.
-    pub(crate) fn send_in(&mut self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder) -> usize {
+    pub(crate) fn send_in(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder) -> usize {
         self.on = false;
-        self.record(device, encoder)
+        self.record(device, queue, encoder)
     }
 
     /// Stops holding; what was held, recorded into a command buffer of its
@@ -103,7 +122,7 @@ impl Held {
             return 0;
         }
         let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("held writes") });
-        let sent = self.record(device, &mut enc);
+        let sent = self.record(device, queue, &mut enc);
         queue.submit([enc.finish()]);
         sent
     }
@@ -112,15 +131,19 @@ impl Held {
     /// bytes, and a copy from it to each write's place, in the order they were
     /// made; a write whose model was destroyed since let go. Returns how many
     /// were recorded; nothing is held afterwards.
-    fn record(&mut self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder) -> usize {
+    fn record(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder) -> usize {
         self.writes.retain(|w| !w.gone.as_ref().is_some_and(|g| g.load(Ordering::Relaxed)));
         let sent = self.writes.len();
         if sent > 0 {
-            let staging = device.buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("held writes"),
-                contents: &self.bytes,
-                usage: wgpu::BufferUsages::MAP_WRITE | wgpu::BufferUsages::COPY_SRC,
-            });
+            let staging = if self.paged {
+                self.on_page(device, queue)
+            } else {
+                device.buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("held writes"),
+                    contents: &self.bytes,
+                    usage: wgpu::BufferUsages::MAP_WRITE | wgpu::BufferUsages::COPY_SRC,
+                })
+            };
             for w in &self.writes {
                 encoder.copy_buffer_to_buffer(&staging, w.from, &w.buffer, w.at, w.len);
             }
@@ -129,6 +152,22 @@ impl Held {
         self.writes.clear();
         self.bytes.clear();
         sent
+    }
+
+    /// The held bytes in the page's kept buffer: one `writeBuffer`, which
+    /// lands before the next submission, as the copies out of it are in it.
+    /// Made again, larger by half, when they do not fit.
+    fn on_page(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::Buffer {
+        let need = self.bytes.len() as u64;
+        if self.page.as_ref().is_none_or(|b| b.size() < need) {
+            if let Some(old) = self.page.take() {
+                old.destroy();
+            }
+            self.page = Some(device.create_buffer(&wgpu::BufferDescriptor { label: Some("held writes"), size: (need + need / 2).next_multiple_of(256), usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false }));
+        }
+        let staging = self.page.clone().expect("just made");
+        queue.write_buffer(&staging, 0, &self.bytes);
+        staging
     }
 }
 
@@ -167,6 +206,13 @@ mod tests {
     #[test]
     fn held_writes_land_as_writes_made_at_once() {
         let Some((device, queue)) = gpu() else { return };
+        for paged in [false, true] {
+            held_as_at_once(&device, &queue, paged);
+        }
+    }
+
+    /// The writes staged as natively, or as on a page (`paged`).
+    fn held_as_at_once(device: &wgpu::Device, queue: &wgpu::Queue, paged: bool) {
         let make = || device.create_buffer(&wgpu::BufferDescriptor { label: None, size: 256, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false });
         // which buffer (a 0, b 1), where, the bytes' value and count
         let script: [(usize, u64, u8, usize); 8] = [
@@ -184,7 +230,7 @@ mod tests {
             queue.write_buffer(&once[k], at, &vec![v; n]);
         }
         queue.submit([]);
-        let mut h = Held::default();
+        let mut h = Held { paged, ..Default::default() };
         h.hold();
         for &(k, at, v, n) in &script {
             h.write(&queue, &held[k], at, &vec![v; n], None);
@@ -199,7 +245,7 @@ mod tests {
         doomed.destroy();
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let mut enc = device.create_command_encoder(&Default::default());
-        assert_eq!(h.send_in(&device, &mut enc), 5, "the destroyed one's let go");
+        assert_eq!(h.send_in(&device, &queue, &mut enc), 5, "the destroyed one's let go");
         queue.submit([enc.finish()]);
         assert_eq!(pollster::block_on(scope.pop()).map(|e| e.to_string()), None, "no copy into the destroyed buffer");
         for k in 0..2 {
@@ -212,5 +258,17 @@ mod tests {
         queue.submit([]);
         assert_eq!(read(&device, &queue, &held[0])[..4], [10; 4]);
         assert!(h.writes.is_empty() && h.bytes.is_empty());
+        // held again, more than before: a kept staging buffer takes it
+        for v in [11u8, 12] {
+            let big: Vec<_> = (0..2).map(|_| device.create_buffer(&wgpu::BufferDescriptor { label: None, size: 4096, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false })).collect();
+            h.hold();
+            for (k, b) in big.iter().enumerate() {
+                h.write(&queue, b, 0, &vec![v + 10 * k as u8; 4096], None);
+            }
+            assert_eq!(h.send(&device, &queue), 2);
+            for (k, b) in big.iter().enumerate() {
+                assert_eq!(read(&device, &queue, b), vec![v + 10 * k as u8; 4096]);
+            }
+        }
     }
 }

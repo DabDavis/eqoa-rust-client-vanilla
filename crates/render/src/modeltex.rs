@@ -308,6 +308,9 @@ impl Stream {
             } else {
                 renderer.ran_out("a texture pack's model replacement");
                 self.refuse(key, renderer.pack.frame());
+                // the next would be refused too: the rest wait for a frame
+                renderer.upload_budget.record(0, started);
+                break;
             }
             renderer.upload_budget.record(0, started);
         }

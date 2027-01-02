@@ -47,7 +47,7 @@ pub fn current() -> Era {
     // the disc is looked for (a file read and a file's look) only for the
     // 2002 art: Frontiers' is drawn either way, and this is asked every frame
     let art = crate::settings::art();
-    in_effect(art, art == Era::Y2002 && available())
+    in_effect(art, art == Era::Y2002 && at_hand())
 }
 
 /// The disc the items' art is off (Item Art, `settings::ClientOptions::item_art`):
@@ -55,7 +55,7 @@ pub fn current() -> Era {
 /// the 2002 disc's with none at hand).
 pub fn items() -> Option<Era> {
     match crate::settings::client().item_art {
-        Some(Era::Y2002) if available() => Some(Era::Y2002),
+        Some(Era::Y2002) if at_hand() => Some(Era::Y2002),
         Some(Era::Frontiers) if current() == Era::Y2002 => Some(Era::Frontiers),
         _ => None,
     }
@@ -178,6 +178,10 @@ pub fn judge_image<S: iso::Source>(d: &mut iso::Iso<S>) -> Result<(), String> {
 thread_local! {
     /// A page's 2002 disc is in hand (`set_page_disc`).
     static PAGE_DISC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The last look for the disc: when, after how many picks, and whether it
+    /// was there (`at_hand`).
+    #[cfg(not(target_arch = "wasm32"))]
+    static LOOKED: std::cell::Cell<Option<(web_time::Instant, u32, bool)>> = const { std::cell::Cell::new(None) };
     /// How a page asks the player for its 2002 disc (`set_asker`).
     static ASKER: RefCell<Option<Box<dyn Fn()>>> = const { RefCell::new(None) };
     /// How a page reads the 2002 disc's files (`set_reader`).
@@ -197,10 +201,30 @@ pub fn disc() -> Option<String> {
 /// it is read), in a page one the page was handed.
 pub fn available() -> bool {
     #[cfg(not(target_arch = "wasm32"))]
-    if disc().is_some() {
-        return true;
+    {
+        let found = disc().is_some();
+        LOOKED.set(Some((web_time::Instant::now(), crate::settings::disc_2002_picks(), found)));
+        if found {
+            return true;
+        }
     }
     PAGE_DISC.with(|c| c.get())
+}
+
+/// How long a look for the disc stands (`at_hand`).
+#[cfg(not(target_arch = "wasm32"))]
+const LOOK_STANDS: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// `available` for what asks every frame (`current`, `items`): natively its
+/// look, a file read and a file's look, is made once a second, and at once
+/// after a disc is picked. A disc whose drive is gone is missed that much
+/// later; every other ask looks afresh.
+fn at_hand() -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some((_, _, found)) = LOOKED.get().filter(|&(at, picks, _)| picks == crate::settings::disc_2002_picks() && at.elapsed() < LOOK_STANDS) {
+        return found || PAGE_DISC.with(|c| c.get());
+    }
+    available()
 }
 
 /// A page has (or no longer has) its 2002 disc.
@@ -466,18 +490,49 @@ pub fn note_asked() {
 /// Whether F9 asked for the 2002 disc and one is in hand now: true once, for
 /// the window to press F9 again (the press that asked goes on).
 pub fn take_asked() -> bool {
-    take_asked_if(available())
+    take_asked_if(available)
 }
 
-/// `take_asked`, with whether a disc is in hand.
-fn take_asked_if(have: bool) -> bool {
+/// `take_asked`, with whether a disc is in hand: looked for (a file read)
+/// only once F9 has asked, as this is asked every frame.
+fn take_asked_if(have: impl FnOnce() -> bool) -> bool {
     ASKED.with(|c| {
-        let go = c.get() && have;
+        let go = c.get() && have();
         if go {
             c.set(false);
         }
         go
     })
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod look_tests {
+    use super::*;
+
+    /// The disc looked for once while the look stands, and again once another
+    /// is picked, anything else asks, or the look is old. The control: the
+    /// kept look does answer while a disc that went is not looked for.
+    #[test]
+    fn a_look_for_the_disc_stands_until_it_may_differ() {
+        if std::env::var_os("EQOA_2002_ISO").is_some() {
+            eprintln!("SKIP: EQOA_2002_ISO names a disc");
+            return;
+        }
+        let f = std::env::temp_dir().join(format!("eqoa-era-look-{}.iso", std::process::id()));
+        std::fs::write(&f, b"x").unwrap();
+        crate::settings::set_disc_2002("/nowhere/a.iso").unwrap();
+        assert!(!at_hand());
+        crate::settings::set_disc_2002(f.to_str().unwrap()).unwrap();
+        assert!(at_hand(), "picked: looked for at once");
+        std::fs::remove_file(&f).unwrap();
+        assert!(at_hand(), "the control: the look still stands");
+        let (at, picks, found) = LOOKED.get().unwrap();
+        LOOKED.set(at.checked_sub(LOOK_STANDS).map(|at| (at, picks, found)));
+        assert!(!at_hand(), "an old look is made again");
+        std::fs::write(&f, b"x").unwrap();
+        assert!(!at_hand() && available() && at_hand(), "another's fresh look is kept too");
+        std::fs::remove_file(&f).unwrap();
+    }
 }
 
 #[cfg(test)]
@@ -507,11 +562,11 @@ mod page_tests {
     /// F9's ask goes on once, and only once a disc is in hand.
     #[test]
     fn an_ask_goes_on_once_the_disc_comes() {
-        assert!(!take_asked_if(true), "nothing asked: nothing goes on");
+        assert!(!take_asked_if(|| panic!("looked for with nothing asked")), "nothing asked: nothing goes on");
         note_asked();
-        assert!(!take_asked_if(false), "asked, no disc yet: it waits");
-        assert!(take_asked_if(true), "the disc came: it goes on");
-        assert!(!take_asked_if(true), "once");
+        assert!(!take_asked_if(|| false), "asked, no disc yet: it waits");
+        assert!(take_asked_if(|| true), "the disc came: it goes on");
+        assert!(!take_asked_if(|| true), "once");
     }
 }
 

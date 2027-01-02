@@ -360,6 +360,26 @@ fn snow_lies_on_the_ground_and_on_no_body() {
     assert!((s.light(&clear, DECAL) - s.light(&clear, OPEN)).abs() < 25.0, "with no fog: {} {}", s.light(&clear, DECAL), s.light(&clear, OPEN));
 }
 
+/// A storm that has all it is drawn with goes on while another option's
+/// programs compile, so what lies and the shelter map are not forgotten
+/// (`Renderer::tempest_made`). The controls: none drawn yet, and a light whose
+/// programs are still to make.
+#[test]
+fn a_storm_keeps_what_it_has_as_an_option_changes() {
+    let Some(mut s) = scene() else { return };
+    s.cover(AT.y);
+    assert!(!s.r.tempest_made(), "the control: nothing made");
+    s.shot(Some(snow()));
+    assert!(s.r.tempest_made());
+    s.r.set_dynamic_lighting(&s.device, true);
+    assert!(s.r.tempest_made(), "the same storm by another option's light");
+    s.r.set_sun_shadows(&s.device, true);
+    assert!(!s.r.tempest_made(), "the control: the sun's own are to make");
+    s.view.lights = Some(render::lit::Lights::default());
+    s.shot(Some(snow()));
+    assert!(s.r.tempest_made());
+}
+
 /// Sun Shadows on and the sun down: a storm's first frame is drawn, not left
 /// out while its passes for no sun are made; and the sun gone in the middle
 /// of a storm leaves none out either.
@@ -501,6 +521,51 @@ fn the_worst_storm_draws() {
     assert!(px.chunks(4).all(|p| p[3] == 255), "the alpha kept");
     let black = px.chunks(4).filter(|p| p[0] == 0 && p[1] == 0 && p[2] == 0).count();
     assert_eq!(black, 0, "black pixels");
+}
+
+/// Bodies at the end of a storm's fog, and with Ambient Occlusion's passes
+/// between them and the ground's: one just before the fog's end holds no snow,
+/// where as flat a piece of the ground does; those past it, marked or not, are
+/// to the byte what they are under the same air with no snow (the air's dither
+/// alone can turn a byte by one).
+#[test]
+fn bodies_at_the_fogs_end_hold_no_snow() {
+    let mut plain = Vec::new();
+    for occlusion in [false, true] {
+        let Some(mut s) = scene() else { return };
+        s.cover(AT.y);
+        s.r.ao.set(if occlusion { render::ao::Settings::with(render::ao::Mode::On) } else { render::ao::Settings::OFF });
+        // straight down the x axis, each `far` from the eye to its middle
+        let far = 40.0;
+        let eye = AT + Vec3::new(0.0, 12.0, 30.0);
+        let to = |far: f32| Vec3::new(0.0, 0.5, 30.0 - (far * far - 11.5f32 * 11.5).sqrt());
+        s.vp = glam::camera::rh::proj::directx::perspective(40f32.to_radians(), SIZE.0 as f32 / SIZE.1 as f32, 0.3, 6000.0) * glam::camera::rh::view::look_at_mat4(eye, AT + to(far), Vec3::Y);
+        (s.view.view_proj, s.view.eye) = (s.vp, eye);
+        // (its edge sharp, so that what is before it is seen)
+        (s.view.fog, s.view.storm_fog) = (Some((far - 0.1, far, Vec3::splat(0.7))), 1.0);
+        for (away, before) in [(far - 4.0, true), (far + 3.0, false), (far + 7.0, false), (far + 9.5, false), (far + 14.0, false)] {
+            let at = to(away);
+            s.body = s.r.upload(&s.device, &s.queue, &flat(AT + at, 3.0, 0.2, 0), &[render::IDENTITY], &|_: i32| None);
+            let (bare, white) = (s.shot(None), s.shot(Some(snow())));
+            let more = s.light(&white, at) - s.light(&bare, at);
+            assert!(more.abs() < 3.0, "occlusion {occlusion}, {away} off: {more}");
+            if before {
+                // the control: the same, the ground's own
+                let side = at + Vec3::X * 9.0;
+                let ground = s.light(&white, side) - s.light(&bare, side);
+                assert!(ground > 20.0, "the ground beside it: {ground}");
+                assert!(std::mem::replace(&mut plain, bare.clone()) != bare, "the control: the occlusion is seen");
+            } else {
+                let air = s.shot(Some(Storm { clouds: 1e-30, at: AT, ..Default::default() }));
+                let row = |px: &[u8]| {
+                    let c = s.vp.as_dmat4() * (AT + at).as_dvec3().extend(1.0);
+                    let y = ((1.0 - c.y / c.w) * 0.5 * SIZE.1 as f64) as usize;
+                    px[y * SIZE.0 as usize * 4..(y + 1) * SIZE.0 as usize * 4].to_vec()
+                };
+                assert!(row(&air) == row(&white), "past the fog all is as it was, {away} off");
+            }
+        }
+    }
 }
 
 /// Ground far under a cliff, where the shelter's ray met nothing (the game's

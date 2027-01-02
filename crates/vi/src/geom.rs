@@ -22,6 +22,14 @@ impl<M: Model> Vect4<M> {
         Vect4 { x, y, z, w }
     }
 
+    fn lanes(&self) -> [f32; 4] {
+        [self.x.0, self.y.0, self.z.0, self.w.0]
+    }
+
+    fn of_lanes(v: [f32; 4]) -> Self {
+        Vect4 { x: F::new(v[0]), y: F::new(v[1]), z: F::new(v[2]), w: F::new(v[3]) }
+    }
+
     pub fn xyz(&self) -> Vect3<M> {
         Vect3::new(self.x, self.y, self.z)
     }
@@ -54,17 +62,18 @@ impl<M: Model> Matrix44<M> {
         }
     }
 
+    /// Its rows as `Model::mul_rows` takes them: the same sixteen floats.
+    fn rows(&self) -> [[f32; 4]; 4] {
+        self.m.map(|r| r.lanes())
+    }
+
     /// `sceVu0ApplyMatrix`: `out = v * M`, row vectors. Each lane is
     /// ((r0·x + r1·y) + r2·z) + r3·w, the four computed side by side
-    /// (`Model::mul4`, `add4`), as `mul` computes a row.
+    /// (`Model::mul_rows`), as `mul` computes a row.
     #[inline]
     pub fn apply(&self, v: &Vect4<M>) -> Vect4<M> {
-        let lanes = |r: &Vect4<M>| [r.x.0, r.y.0, r.z.0, r.w.0];
-        let s = M::mul4(lanes(&self.m[0]), [v.x.0; 4]);
-        let s = M::add4(s, M::mul4(lanes(&self.m[1]), [v.y.0; 4]));
-        let s = M::add4(s, M::mul4(lanes(&self.m[2]), [v.z.0; 4]));
-        let s = M::add4(s, M::mul4(lanes(&self.m[3]), [v.w.0; 4]));
-        Vect4::new(F::new(s[0]), F::new(s[1]), F::new(s[2]), F::new(s[3]))
+        let [r] = M::mul_rows(&[v.lanes()], &self.rows());
+        Vect4::of_lanes(r)
     }
 
     /// `Mul(const VIVect3 &, VIVect3 &)`: a point (w = 1).
@@ -72,32 +81,16 @@ impl<M: Model> Matrix44<M> {
         self.apply(&Vect4::new(p.x, p.y, p.z, F::ONE)).xyz()
     }
 
-    /// `this = a * b`.
+    /// `this = a * b`: each element ((b0·x + b1·y) + b2·z) + b3·w of its
+    /// column of b's rows and a's row (`Model::mul_rows`).
     pub fn mul(a: &Self, b: &Self) -> Self {
-        // Each element is ((b0·x + b1·y) + b2·z) + b3·w of its column of b's
-        // rows and a's row: the four of a row computed side by side, each in
-        // that order (`Model::mul4`, `add4`).
-        let lanes = |v: &Vect4<M>| [v.x.0, v.y.0, v.z.0, v.w.0];
-        let (b0, b1, b2, b3) = (lanes(&b.m[0]), lanes(&b.m[1]), lanes(&b.m[2]), lanes(&b.m[3]));
-        let row = |r: &Vect4<M>| {
-            let s = M::mul4(b0, [r.x.0; 4]);
-            let s = M::add4(s, M::mul4(b1, [r.y.0; 4]));
-            let s = M::add4(s, M::mul4(b2, [r.z.0; 4]));
-            let s = M::add4(s, M::mul4(b3, [r.w.0; 4]));
-            Vect4::new(F::new(s[0]), F::new(s[1]), F::new(s[2]), F::new(s[3]))
-        };
-        Matrix44 { m: [row(&a.m[0]), row(&a.m[1]), row(&a.m[2]), row(&a.m[3])] }
+        Matrix44 { m: M::mul_rows(&a.rows(), &b.rows()).map(Vect4::of_lanes) }
     }
 
     /// One row of `mul(a, b)`, `r` a's row, without the other three: the
-    /// same operations in the same order (`row` in `mul`), so the same bits.
+    /// same operations in the same order, so the same bits.
     pub fn mul_row(r: &Vect4<M>, b: &Self) -> Vect4<M> {
-        let lanes = |v: &Vect4<M>| [v.x.0, v.y.0, v.z.0, v.w.0];
-        let s = M::mul4(lanes(&b.m[0]), [r.x.0; 4]);
-        let s = M::add4(s, M::mul4(lanes(&b.m[1]), [r.y.0; 4]));
-        let s = M::add4(s, M::mul4(lanes(&b.m[2]), [r.z.0; 4]));
-        let s = M::add4(s, M::mul4(lanes(&b.m[3]), [r.w.0; 4]));
-        Vect4::new(F::new(s[0]), F::new(s[1]), F::new(s[2]), F::new(s[3]))
+        b.apply(r)
     }
 
     /// `Transform(const VIVect3 &hpr, float scale, const VIVect3 &t)`: the
@@ -169,6 +162,32 @@ impl<M: Model> Plane<M> {
     /// `v.x*n.x + v.y*n.y + v.z*n.z + d`, the point first.
     pub fn distance(&self, v: &Vect3<M>) -> F<M> {
         v.x * self.n.x + v.y * self.n.y + v.z * self.n.z + self.d
+    }
+
+    /// Whether `distance(v)` is past `r` or short of it, where the host's sum
+    /// says so for certain: clear of `r` by more than both sums' rounding
+    /// (each of the model's seven steps is within 2^-22 of what goes through
+    /// it). None for anything nearer, or of a size that saturates or flushes.
+    #[inline]
+    fn clear_of(&self, v: &Vect3<M>, r: F<M>) -> Option<bool> {
+        let [x, y, z, nx, ny, nz, d, r] = [v.x, v.y, v.z, self.n.x, self.n.y, self.n.z, self.d, r].map(|f| f.0 as f64);
+        let (px, py, pz) = (x * nx, y * ny, z * nz);
+        let over = px + py + pz + d - r;
+        let slack = (px.abs() + py.abs() + pz.abs() + d.abs() + r.abs()) * 4e-6 + 1e-12;
+        let size = x.abs() + y.abs() + z.abs() + nx.abs() + ny.abs() + nz.abs() + d.abs() + r.abs();
+        (over.abs() > slack && size < 1e12).then_some(over > 0.0)
+    }
+
+    /// `r < distance(v)`, mostly without the model's sum (`clear_of`).
+    #[inline]
+    pub fn farther(&self, v: &Vect3<M>, r: F<M>) -> bool {
+        self.clear_of(v, r).unwrap_or_else(|| r < self.distance(v))
+    }
+
+    /// `distance(v) < r`, the same way.
+    #[inline]
+    pub fn nearer(&self, v: &Vect3<M>, r: F<M>) -> bool {
+        self.clear_of(v, r).map_or_else(|| self.distance(v) < r, |past| !past)
     }
 
     /// `operator()(a, b, c)`: the plane through a triangle; 0 when degenerate.
@@ -248,18 +267,8 @@ impl<M: Model> BBox<M> {
 
     /// `Transform(m, VIVect3 *p)`: the eight corners, transformed.
     pub fn corners(&self, m: &Matrix44<M>) -> [Vect3<M>; 8] {
-        let (a, b) = (self.min, self.max);
-        [
-            Vect3::new(a.x, a.y, a.z),
-            Vect3::new(b.x, a.y, a.z),
-            Vect3::new(b.x, a.y, b.z),
-            Vect3::new(a.x, a.y, b.z),
-            Vect3::new(a.x, b.y, a.z),
-            Vect3::new(b.x, b.y, a.z),
-            Vect3::new(b.x, b.y, b.z),
-            Vect3::new(a.x, b.y, b.z),
-        ]
-        .map(|p| m.apply(&Vect4::new(p.x, p.y, p.z, F::ONE)).xyz())
+        let p = self.store().map(|p| [p.x.0, p.y.0, p.z.0, 1.0]);
+        M::mul_rows(&p, &m.rows()).map(|r| Vect4::of_lanes(r).xyz())
     }
 
     /// `Store(VIVect3 *p)`: the eight corners, in `corners`' order.
@@ -365,6 +374,46 @@ mod tests {
             }
         }
         differ
+    }
+
+    /// `farther` is `r < distance(v)`, and `nearer` the other way, on both arithmetics: a walk's places and
+    /// planes, points put within a few rounding steps of the plane and the
+    /// distance, and floats of every kind. The control: the host's sum alone
+    /// is not.
+    #[test]
+    fn farther_and_nearer_are_the_models_answers() {
+        fn run<M: Model>() -> (u32, u32) {
+            let mut seed = 23u64;
+            let (mut yes, mut alone) = (0, 0);
+            for i in 0..600_000u32 {
+                let mut q = [0.0f32; 8].map(|_| floats(&mut seed));
+                if i % 4 != 0 {
+                    // a unit normal, a place in the world, and d for a distance near r
+                    let u = |f: f32| (f.to_bits() >> 3) as f32 / (1u64 << 29) as f32 - 0.5;
+                    let n = glam_free_unit([u(q[3]), u(q[4]), u(q[5])]);
+                    q = [u(q[0]) * 60_000.0, u(q[1]) * 500.0, u(q[2]) * 60_000.0, n[0], n[1], n[2], 0.0, if i % 3 == 0 { 0.0 } else { u(q[7]).abs() * 50.0 }];
+                    let sum = q[0] as f64 * n[0] as f64 + q[1] as f64 * n[1] as f64 + q[2] as f64 * n[2] as f64;
+                    let off = [0.0, 1e-3, 0.02, 0.3, 20.0][(i % 5) as usize] * u(q[6] + i as f32) as f64;
+                    q[6] = (q[7] as f64 - sum + off) as f32;
+                }
+                let [x, y, z, a, b, c, d, r] = q.map(F::<M>::new);
+                let (p, v) = (Plane { n: Vect3::new(a, b, c), d }, Vect3::new(x, y, z));
+                let want = r < p.distance(&v);
+                assert_eq!(p.farther(&v, r), want, "{q:?}");
+                assert_eq!(p.nearer(&v, r), p.distance(&v) < r, "{q:?}");
+                yes += want as u32;
+                let host = (q[0] as f64 * q[3] as f64 + q[1] as f64 * q[4] as f64 + q[2] as f64 * q[5] as f64 + q[6] as f64) > q[7] as f64;
+                alone += (host != want) as u32;
+            }
+            (yes, alone)
+        }
+        fn glam_free_unit(v: [f32; 3]) -> [f32; 3] {
+            let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt().max(1e-6);
+            v.map(|x| x / l)
+        }
+        for (yes, alone) in [run::<Ee>(), run::<Ieee>()] {
+            assert!((30_000..500_000).contains(&yes) && alone > 500, "{yes} past, the host alone wrong on {alone}");
+        }
     }
 
     /// Four lanes at once are the scalar operations bit for bit, on the
