@@ -5,6 +5,10 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2027-01-02 · Jump swims up
+
+- **In water, your jump button now swims you up.** Hold it to keep rising, or tap it to rise a little. It works in every camera view, with Space, V, or whatever key or controller button you put on Jump. The old ways to swim up still work.
+
 ## 2027-01-01 · More frames a second, and the same picture
 
 - **The game does less work for each frame, so busy places run faster.** On our test PC (GeForce RTX 5070 laptop) at High, Highpass went from about 64 to 94 frames a second, the Elephant Graveyard temple from about 61 to 84, and Freeport's docks from about 52 to 64. Heavy rain with Advanced Weather on Ultra went from about 39 to 53. Nothing is turned down and nothing should look different: if something does, please tell us with `/bug`.
