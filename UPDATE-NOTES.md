@@ -5,6 +5,11 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2027-01-02 · Telling a household from a boxer
+
+- **The client now makes up a random ID once and sends it to the game server when you log in**, so that players who share an internet connection can be told from one player with several windows. It is only counted for now: no limit has changed.
+- The ID is random. Nothing about your computer, your files or you is read for it, and the server keeps only a scrambled copy while you play. It is kept as `device.txt` with your settings, or in your browser's storage.
+
 ## 2027-01-01 · More frames a second, and the same picture
 
 - **The game does less work for each frame, so busy places run faster.** On our test PC (GeForce RTX 5070 laptop) at High, Highpass went from about 64 to 94 frames a second, the Elephant Graveyard temple from about 61 to 84, and Freeport's docks from about 52 to 64. Heavy rain with Advanced Weather on Ultra went from about 39 to 53. Nothing is turned down and nothing should look different: if something does, please tell us with `/bug`.

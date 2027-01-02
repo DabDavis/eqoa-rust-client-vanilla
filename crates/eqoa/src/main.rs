@@ -108,6 +108,7 @@ mod binds;
 mod blacksmith;
 mod bugnote;
 mod crashfile;
+mod device;
 // the settings taken from one device to another: kept on the server by the
 // account (go-eqoa-server's 0x7EB8) or copied as a code (Extended > Other >
 // Settings Transfer)
