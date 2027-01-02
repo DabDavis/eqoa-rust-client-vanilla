@@ -5,6 +5,17 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2027-01-01 · More frames a second, and the same picture
+
+- **The game does less work for each frame, so busy places run faster.** On our test PC (GeForce RTX 5070 laptop) at High, Highpass went from about 64 to 94 frames a second, the Elephant Graveyard temple from about 61 to 84, and Freeport's docks from about 52 to 64. Heavy rain with Advanced Weather on Ultra went from about 39 to 53. Nothing is turned down and nothing should look different: if something does, please tell us with `/bug`.
+- **The gain is mostly the processor's. Where the graphics chip is the limit, expect less**: with the same PC's built-in graphics it was anywhere from nothing to about a third more, by the place.
+- **PCs with built-in graphics** no longer draw the ground outside your view.
+- **Edge Smoothing** costs your graphics card a little less.
+- **In the browser**, a zone's ground is drawn only where you look, and creatures take less work to draw.
+- **Fixed: a storm's puddles and lying snow could vanish when you changed a graphics option.** They now stay.
+- **Fixed: turning Texture Packs off didn't give back the graphics memory they used** until you closed the game.
+- **Fixed: one shortage of graphics memory could push most of a texture pack back to the game's own pictures** until you restarted. A pack now gives up its memory a step at a time.
+
 ## 2027-01-01 · Invite from the buddy list
 
 - **The buddy list's menu has Invite**: pick a buddy and choose **Invite** to ask them into your group from anywhere, as typing `/invite name` does.
