@@ -5,6 +5,10 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2027-01-02 · Small NPC titles
+
+- An NPC's title, such as "Alchemist Spells 1-20" over a spell merchant, is now a small, soft line above the name. It shows only when you are close, and never hides anyone's name.
+
 ## 2027-01-02 · Sun shafts come from the sun
 
 - **Under water, the shafts of sunlight now show only toward the sun.** Before, they stood in front of you whichever way you turned.

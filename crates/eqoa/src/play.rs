@@ -351,6 +351,56 @@ pub struct Plate {
     /// potion carries the rat's), its kind and DictID, drawn over the name and
     /// any quest mark (`head_icon_quads`); none for most.
     pub over: Option<(u8, u32)>,
+    /// The NPC's title ("Alchemist Spells 1-20"), small over its name
+    /// (`take_titles`); none for most.
+    pub title: Option<Title>,
+}
+
+/// An NPC's title, a small quiet line over its name.
+pub struct Title {
+    pub text: String,
+    /// `text` in the player's language, as `Plate::shown` is the name's
+    pub shown: Option<String>,
+    pub color: [f32; 4],
+}
+
+/// A title's size and strength against a name's.
+const TITLE_SIZE: f32 = 0.72;
+const TITLE_ALPHA: f32 = 0.8;
+
+/// How far a title is drawn whole, and where it has faded out: nearer than
+/// the names (22), so a street of merchants shows only those close by.
+const TITLE_REACH: (f32, f32) = (10.0, 14.0);
+
+/// A server shows an NPC's title as a second creature on its spot: its own
+/// body unseen and not selectable, under the title. Each such plate beside an
+/// NPC's own is taken off the list and made that one's `title`; one with no
+/// named NPC on its spot (a board's) stays a plate. `unseen` and `picked` say
+/// of each plate whether its creature is such a body, and whether selectable.
+fn take_titles(plates: Vec<Plate>, unseen: &[bool], picked: &[bool]) -> Vec<Plate> {
+    if !unseen.contains(&true) {
+        return plates;
+    }
+    let owner = |i: usize| {
+        let at = plates[i].at;
+        (0..plates.len()).find(|&j| {
+            let o = plates[j].at;
+            picked[j] && !unseen[j] && (o[0] - at[0]).abs() < 0.3 && (o[2] - at[2]).abs() < 0.3 && (o[1] - at[1]).abs() < 3.0 && plates[j].name != plates[i].name
+        })
+    };
+    let owners: Vec<Option<usize>> = (0..plates.len()).map(|i| if unseen[i] { owner(i) } else { None }).collect();
+    let mut plates: Vec<Option<Plate>> = plates.into_iter().map(Some).collect();
+    for (i, o) in owners.iter().enumerate() {
+        let Some(o) = *o else { continue };
+        if plates[o].as_ref().is_none_or(|p| p.title.is_some()) {
+            continue;
+        }
+        let Some(t) = plates[i].take() else { continue };
+        if let Some(p) = &mut plates[o] {
+            p.title = Some(Title { text: t.name, shown: t.shown, color: t.color });
+        }
+    }
+    plates.into_iter().flatten().collect()
 }
 
 /// A quest mark's colour (a GM's petition 1813: "yellow ! and ?").
@@ -2886,6 +2936,11 @@ pub fn in_language(plates: &mut [Plate], text: &render::text::Text) {
         if p.shown.as_ref().is_some_and(|s| text.ready(s)) {
             p.name = p.shown.take().unwrap_or_default();
         }
+        if let Some(t) = &mut p.title {
+            if t.shown.as_ref().is_some_and(|s| text.ready(s)) {
+                t.text = t.shown.take().unwrap_or_default();
+            }
+        }
     }
 }
 
@@ -2904,7 +2959,7 @@ fn labels_by(plates: &[Plate], view: &PlateView, to_clip: glam::DMat4, width: im
 }
 
 /// One kept plate's labels (`labels_by`), its font's lines `line` high.
-fn plate_labels((w, ndc, p, fade): (f32, glam::Vec3, &Plate, f32), line: f32, height: u32, out: &mut Vec<render::text::Label>) {
+fn plate_labels((w, ndc, p, fade, titled): Kept, line: f32, height: u32, out: &mut Vec<render::text::Label>) {
     let up = if p.tag.is_some() { line } else { 0.0 };
     let color = [p.color[0], p.color[1], p.color[2], p.color[3] * fade];
     out.push(render::text::Label { at: [ndc.x, ndc.y + up, ndc.z], color, text: p.name.clone(), size: 1.0 });
@@ -2920,6 +2975,18 @@ fn plate_labels((w, ndc, p, fade): (f32, glam::Vec3, &Plate, f32), line: f32, he
         color[3] *= fade;
         out.push(render::text::Label { at: [ndc.x, at, ndc.z], color, text: sign.into(), size });
     }
+    if let Some(t) = p.title.as_ref().filter(|_| titled > 0.0) {
+        let color = [t.color[0], t.color[1], t.color[2], t.color[3] * TITLE_ALPHA * titled * fade];
+        out.push(render::text::Label { at: [ndc.x, ndc.y + line * title_up(w, p), ndc.z], color, text: t.text.clone(), size: TITLE_SIZE });
+    }
+}
+
+/// A title's centre over its plate's point, in the font's lines: on the
+/// name, or on the quest mark over it.
+fn title_up(w: f32, p: &Plate) -> f32 {
+    let up = if p.tag.is_some() { 1.0 } else { 0.0 };
+    let mark = if p.mark.and_then(net::headmarks::sign).is_some() { mark_size(w) + 0.15 } else { 0.0 };
+    up + 0.5 + mark + 0.5 * TITLE_SIZE
 }
 
 /// One plate's Debuff Icons (petition 2997) where `debuff_marks` placed them:
@@ -2949,13 +3016,13 @@ fn debuff_marks_by(plates: &[Plate], view: &PlateView, to_clip: glam::DMat4, wid
     let line = 2.0 * height as f32 * view.scale / render::text::SCREEN_H;
     kept_plates(plates, view, to_clip, width, height)
         .into_iter()
-        .filter(|(_, _, p, _)| !p.debuffs.is_empty())
+        .filter(|(_, _, p, _, _)| !p.debuffs.is_empty())
         .map(|kept| debuff_mark(kept, line, view.scale, height))
         .collect()
 }
 
 /// One kept plate's (`debuff_marks_by`).
-fn debuff_mark((_, ndc, p, fade): (f32, glam::Vec3, &Plate, f32), line: f32, scale: f32, height: u32) -> DebuffMark {
+fn debuff_mark((_, ndc, p, fade, _): Kept, line: f32, scale: f32, height: u32) -> DebuffMark {
     // the lowest line's foot: the name's, or the tag's (a smaller line at the name's place)
     let half = if p.tag.is_some() { 0.5 * line * tag_size(height) } else { 0.5 * line };
     DebuffMark { at: [ndc.x, ndc.y - half], scale, fade, icons: p.debuffs.clone() }
@@ -2992,7 +3059,7 @@ fn head_icons_by(plates: &[Plate], view: &PlateView, to_clip: glam::DMat4, width
 }
 
 /// One kept plate's (`head_icons_by`).
-fn head_icon((w, ndc, p, fade): (f32, glam::Vec3, &Plate, f32), line: f32, scale: f32) -> Option<HeadIcon> {
+fn head_icon((w, ndc, p, fade, _): Kept, line: f32, scale: f32) -> Option<HeadIcon> {
     let (kind, icon) = p.over?;
     let up = if p.tag.is_some() { line } else { 0.0 };
     // the name's top, or the quest mark's (its centre as `labels_by` puts it, and half its size)
@@ -3011,9 +3078,9 @@ fn standing_plates<'a>(plates: &'a [Plate], view: &PlateView, rules: glam::DMat4
     let line = 2.0 * height as f32 * view.scale / render::text::SCREEN_H;
     kept_plates(plates, view, rules, width, height)
         .into_iter()
-        .map(|(w, _, p, fade)| {
+        .map(|(w, _, p, fade, titled)| {
             let mut labels = Vec::new();
-            plate_labels((w, glam::Vec3::ZERO, p, fade), line, height, &mut labels);
+            plate_labels((w, glam::Vec3::ZERO, p, fade, titled), line, height, &mut labels);
             for l in &mut labels {
                 l.at = [l.at[0], -l.at[1] * 0.5 * render::text::SCREEN_H, 0.0];
                 l.size *= view.scale;
@@ -3168,9 +3235,14 @@ pub fn debuff_quads(ui: &render::ui::Ui, assets: &crate::ui::UiAssets, marks: &[
     out
 }
 
-/// The plates `labels` keeps, in the order they are drawn: each one's clip
-/// depth, its point in normalised device coordinates, the plate and its fade.
-fn kept_plates<'a>(plates: &'a [Plate], view: &PlateView, to_clip: glam::DMat4, width: impl Fn(&str) -> u32, height: u32) -> Vec<(f32, glam::Vec3, &'a Plate, f32)> {
+/// A plate `labels` keeps: its clip depth, its point in normalised device
+/// coordinates, the plate, its fade, and its title's (0: not drawn).
+type Kept<'a> = (f32, glam::Vec3, &'a Plate, f32, f32);
+
+/// The plates `labels` keeps, in the order they are drawn. A title takes no
+/// room from any name: it is drawn only where it meets no name, mark or nearer
+/// title, whatever Overlapping Names says, and only near (`TITLE_REACH`).
+fn kept_plates<'a>(plates: &'a [Plate], view: &PlateView, to_clip: glam::DMat4, width: impl Fn(&str) -> u32, height: u32) -> Vec<Kept<'a>> {
     let mut queued = Vec::new();
     let reach = view.distance * view.distance;
     for p in plates {
@@ -3222,8 +3294,8 @@ fn kept_plates<'a>(plates: &'a [Plate], view: &PlateView, to_clip: glam::DMat4, 
     // among unmarked ones, the game's order
     queued.sort_by(|a, b| b.4.mark.is_some().cmp(&a.4.mark.is_some()).then(a.0.total_cmp(&b.0)));
     /// A kept plate: its depth, its rect's corners, where it is drawn, what.
-    type Kept<'a> = (f32, (i32, i32), (i32, i32), glam::Vec3, &'a Plate, f32);
-    let mut kept: Vec<Kept> = Vec::new();
+    type Placed<'a> = (f32, (i32, i32), (i32, i32), glam::Vec3, &'a Plate, f32);
+    let mut kept: Vec<Placed> = Vec::new();
     for (w, min, max, ndc, p, fade) in queued {
         let meets = !view.overlap && kept.iter().any(|k| !(min.0 > k.2.0 || max.0 < k.1.0 || min.1 > k.2.1 || max.1 < k.1.1));
         if !meets {
@@ -3232,10 +3304,33 @@ fn kept_plates<'a>(plates: &'a [Plate], view: &PlateView, to_clip: glam::DMat4, 
     }
     // drawn nearest first again, whatever went first above
     kept.sort_by(|a, b| a.0.total_cmp(&b.0));
+    // each title's strength, the nearest first
+    let mut taken: Vec<((i32, i32), (i32, i32))> = Vec::new();
+    let mut titled = vec![0.0; kept.len()];
+    for (i, (w, _, _, ndc, p, _)) in kept.iter().enumerate() {
+        // (an icon over the head sits where the title would)
+        let Some(t) = p.title.as_ref().filter(|_| p.over.is_none()) else { continue };
+        let far = (glam::Vec3::from(p.at) - view.eye).length();
+        let strength = ((TITLE_REACH.1 - far) / (TITLE_REACH.1 - TITLE_REACH.0)).clamp(0.0, 1.0);
+        if strength <= 0.0 {
+            continue;
+        }
+        let (hw, hh) = (0.5 * width(&t.text) as f32 * TITLE_SIZE * view.scale, 0.5 * height as f32 * TITLE_SIZE * view.scale);
+        let (x, y) = (ndc.x * 320.0 + 320.0, -ndc.y * 224.0 + 224.0 - height as f32 * view.scale * title_up(*w, p));
+        let (min, max) = (((x - hw) as i32, (y - hh) as i32), ((x + hw) as i32, (y + hh) as i32));
+        // (edges that touch do not meet: a title stands on its name's line, and so on a level neighbour's)
+        let meets = |a: (i32, i32), b: (i32, i32)| min.0 < b.0 && max.0 > a.0 && min.1 < b.1 && max.1 > a.1;
+        if kept.iter().enumerate().any(|(j, k)| j != i && meets(k.1, k.2)) || taken.iter().any(|&(a, b)| meets(a, b)) {
+            continue;
+        }
+        taken.push((min, max));
+        titled[i] = strength;
+    }
+    let mut kept: Vec<Kept> = kept.into_iter().zip(titled).map(|((w, _, _, ndc, p, fade), t)| (w, ndc, p, fade, t)).collect();
     if view.overlap {
         kept.reverse();
     }
-    kept.into_iter().map(|(w, _, _, ndc, p, fade)| (w, ndc, p, fade)).collect()
+    kept
 }
 
 /// How much smaller a merc's tag is drawn than its name: two of the font's
@@ -4064,7 +4159,7 @@ mod name_plates {
     /// A plate at `at` (the view is the identity, so its x and y are where
     /// it is on the screen, -1 to 1).
     fn plate(at: [f32; 3], name: &str) -> Plate {
-        Plate { at, color: [1.0; 4], name: name.into(), shown: None, tag: None, mark: None, debuffs: Vec::new(), over: None }
+        Plate { at, color: [1.0; 4], name: name.into(), shown: None, tag: None, mark: None, debuffs: Vec::new(), over: None, title: None }
     }
 
     fn names(view: &PlateView, plates: &[Plate]) -> Vec<String> {
@@ -4244,6 +4339,64 @@ mod name_plates {
         let show = PlateView { overlap: true, ..view };
         assert_eq!(shown(&show, &scene(true)), ["Keeper Saxos", "Grand Defiler J`Narus", "!", "Spectral Servant"], "Show: all, farthest first");
         assert_eq!(shown(&view, &scene(false)), ["Spectral Servant", "Keeper Saxos"], "the control: unmarked, the farther dropped");
+    }
+
+    fn titled(at: [f32; 3], name: &str, title: &str) -> Plate {
+        Plate { title: Some(Title { text: title.into(), shown: None, color: [1.0; 4] }), ..plate(at, name) }
+    }
+
+    /// An NPC's title is a small, softer line over its name, over its quest
+    /// mark's when it has one, and leaves the name where it was.
+    #[test]
+    fn a_title_is_a_small_line_over_the_name() {
+        let eye = Vec3::new(0.0, 0.0, -1.0);
+        let view = PlateView::game(eye);
+        let of = |p: Plate| labels_by(&[p], &view, DMat4::IDENTITY, width, 12);
+        let (bare, ls) = (of(plate([0.0, 0.0, 0.5], "Falen")), of(titled([0.0, 0.0, 0.5], "Falen", "Alchemist Spells 1-20")));
+        assert_eq!(ls.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["Falen", "Alchemist Spells 1-20"]);
+        assert_eq!((ls[0].at, ls[0].color, ls[0].size), (bare[0].at, bare[0].color, bare[0].size), "the name as it was");
+        assert!(ls[1].at[1] > ls[0].at[1] && ls[1].size < 1.0 && ls[1].color[3] < 1.0);
+        let mut m = titled([0.0, 0.0, 0.5], "Falen", "T");
+        m.mark = Some(net::headmarks::TAKE);
+        let ls = of(m);
+        assert_eq!(ls.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["Falen", "!", "T"]);
+        assert!(ls[2].at[1] > ls[1].at[1], "over the mark");
+    }
+
+    /// A title never costs a name its place: where the two meet the title
+    /// goes, nearer or not, with Overlapping Names at Show too; of two titles
+    /// that meet the nearer stays; past its reach it is gone, the name not.
+    #[test]
+    fn a_title_gives_way_to_every_name() {
+        let eye = Vec3::new(0.0, 0.0, -1.0);
+        let view = PlateView::game(eye);
+        let up = 14.0 / 224.0;
+        let both = [titled([0.0, 0.0, 0.2], "Falen", "Spells"), plate([0.0, up, 0.8], "Carla")];
+        assert_eq!(names(&view, &both), ["Falen", "Carla"]);
+        assert_eq!(names(&PlateView { overlap: true, ..view }, &both), ["Carla", "Falen"]);
+        let clear = [titled([0.0, 0.0, 0.2], "Falen", "Spells"), plate([0.0, -0.5, 0.8], "Carla")];
+        assert_eq!(names(&view, &clear), ["Falen", "Spells", "Carla"], "the control: apart");
+        let side = 2.0 * width("Falen") as f32 / 320.0 * 0.6;
+        let two = [titled([0.0, 0.0, 0.2], "Falen", "Alchemist Spells 1-20"), titled([side, 0.0, 0.8], "Carla", "Alchemist Spells 39-49")];
+        assert_eq!(names(&view, &two), ["Falen", "Alchemist Spells 1-20", "Carla"]);
+        let back = PlateView::game(Vec3::new(0.0, 0.0, -TITLE_REACH.1 - 1.0));
+        assert_eq!(names(&back, &clear[..1]), ["Falen"], "far: the name alone");
+    }
+
+    /// The server's second body becomes the title of the NPC on its spot, in
+    /// either order; a board's (no named NPC there), one with no NPC by it and
+    /// every other plate stay plates.
+    #[test]
+    fn the_unseen_body_on_an_npcs_spot_is_its_title() {
+        let list = |v: &[([f32; 3], &str)]| v.iter().map(|&(at, n)| plate(at, n)).collect::<Vec<_>>();
+        let told = |v: Vec<Plate>| v.into_iter().map(|p| (p.name, p.title.map(|t| t.text))).collect::<Vec<_>>();
+        let t = |n: &str, t: Option<&str>| (n.to_string(), t.map(str::to_string));
+        let (a, b) = ([5.0, 2.0, 5.0], [5.0, 2.5, 5.0]);
+        let want = vec![t("Falen", Some("Spells")), t("Carla", None)];
+        assert_eq!(told(take_titles(list(&[(a, "Falen"), (b, "Spells"), ([8.0, 2.0, 5.0], "Carla")]), &[false, true, false], &[true, false, true])), want);
+        assert_eq!(told(take_titles(list(&[(b, "Spells"), (a, "Falen"), ([8.0, 2.0, 5.0], "Carla")]), &[true, false, false], &[false, true, true])), want);
+        let alone = vec![t("A Board", None), t("Carla", None)];
+        assert_eq!(told(take_titles(list(&[(a, "A Board"), ([8.0, 2.0, 5.0], "Carla")]), &[true, false], &[false, true])), alone);
     }
 
     /// Zoomed out to 50 the plates round the player stay, measured from the
@@ -7158,6 +7311,8 @@ impl Play {
         if self.loading.up() {
             return out;
         }
+        // which plates are an unseen, unselectable body's (a title's), and which a selectable one's
+        let (mut unseen, mut picked) = (Vec::new(), Vec::new());
         for (slot, e) in self.entities.slots.iter().enumerate() {
             let (Some(e), Some(Some(p))) = (e, self.puppets.get(slot)) else { continue };
             let (Some(c), Some(at)) = (&e.creature, p.name_at) else { continue };
@@ -7181,8 +7336,11 @@ impl Play {
             // an icon over its head, from a server that sends them (a boss's rat)
             let over = self.session.npc_overhead_of(e.id);
             let (color, name, shown) = self.displayed_plate(c, &vision);
-            out.push(Plate { at, color, name, shown, tag: self.merc_tag(c), mark, debuffs, over });
+            out.push(Plate { at, color, name, shown, tag: self.merc_tag(c), mark, debuffs, over, title: None });
+            picked.push(e.p18 & 1 != 0);
+            unseen.push(e.p18 & 1 == 0 && !skins_shown(Some(c)));
         }
+        let mut out = take_titles(out, &unseen, &picked);
         // Own Name Plate (Heirloom petition 3081): the player's own, drawn as
         // the others' are, while its body is drawn (not from inside it, a
         // first person camera's); the game draws none
@@ -7203,7 +7361,7 @@ impl Play {
         let c = self.entities.slots.iter().flatten().find(|e| e.id == me)?.creature.as_ref()?;
         (!c.name.is_empty()).then(|| {
             let (color, name, shown) = self.displayed_plate(c, &crate::accessibility::current());
-            Plate { at, color, name, shown, tag: None, mark: None, debuffs: Vec::new(), over: None }
+            Plate { at, color, name, shown, tag: None, mark: None, debuffs: Vec::new(), over: None, title: None }
         })
     }
 
@@ -7247,7 +7405,7 @@ impl Play {
             let stand = head.stand(glam::Vec3::from(p.at));
             names.extend(labels.into_iter().map(|l| (stand, l)));
             let Some((_, assets, _)) = self.hud.as_ref() else { continue };
-            let kept = (w, glam::Vec3::ZERO, p, fade);
+            let kept = (w, glam::Vec3::ZERO, p, fade, 0.0);
             if let Some(m) = head_icon(kept, line, view.scale) {
                 icons.push((stand, from_middle(head_icon_quads(assets, &[m], STAND_FRAME))));
             }

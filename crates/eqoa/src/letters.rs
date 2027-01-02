@@ -490,6 +490,7 @@ mod tests {
             mark: None,
             debuffs: Vec::new(),
             over: None,
+            title: None,
         };
         let entries = format!("g\t{:016x}\t\u{b291}\u{b300}\ng\t{:016x}\t\u{0378}\n", lang::hash("AmH"), lang::hash("mA"));
         {
