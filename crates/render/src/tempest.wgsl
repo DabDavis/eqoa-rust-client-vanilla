@@ -503,7 +503,10 @@ fn fs_ground(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
             let r = mirror(at + n * (0.03 + far * 0.002), dir);
             seen = mix(seen, r.rgb, r.a);
         }
-        let shine = mix(share * 0.8 * wet, share, pool);
+        // (a steep bank seen along its face is no mirror: it drew a white
+        // ribbon where the ground falls into the sea)
+        let edge_on = mix(smoothstep(0.02, 0.35, dot(n, v)), 1.0, smoothstep(0.86, 0.97, n.y));
+        let shine = mix(share * 0.8 * wet, share, pool) * edge_on;
         rgb = mix(rgb, seen, shine * clear_of_fog);
         // the lamps' and the sun's glints
         var glint = vec3<f32>(0.0);
@@ -702,7 +705,21 @@ fn air_at(pos: vec4<f32>) -> vec4<f32> {
     let is_sky = d >= 1.0;
     let there = place(ray(vec2<f32>(p) + 0.5), min(d, 0.9999));
     let dir = normalize(there);
-    let whole = select(length(there), 700.0, is_sky);
+    var whole = select(length(there), 700.0, is_sky);
+    // over the sea the air ends at its surface, which the depth does not hold:
+    // by the bed's the haze had an edge where the bed falls away
+    let over_sea = u.eye.y - u.middle.z;
+    if (u.middle.z > -1e8 && over_sea > 0.0 && dir.y < -0.0001) {
+        // (where the map knows that place, only if there is water there: a
+        // valley lower than a pond is not under it; water is marked as in
+        // `open_sky`)
+        let on = over_sea / -dir.y;
+        let from_middle = abs(dir.xz * on - u.middle.xy);
+        let known = max(from_middle.x, from_middle.y) < (u.shelter.w * 0.5 - 2.0) * u.shelter.z;
+        if (!known || cover_cells(floor(u.shelter.xy + dir.xz * on / u.shelter.z)).x > 5000.0) {
+            whole = min(whole, on);
+        }
+    }
     let reach = min(whole, 230.0);
     let steps = select(8, 10, u.sun.w > 0.5);
     let start = dither(pos.xy);

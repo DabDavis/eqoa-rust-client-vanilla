@@ -96,6 +96,8 @@ pub struct Out {
     pub recentre: bool,
     /// The voice button is held.
     pub talk: bool,
+    /// The stick that jumps is still up (it swims up in a liquid).
+    pub jump: bool,
     /// The spell ring, while it is up.
     pub ring: Option<Open>,
     /// A slot of it used: the page and the slot.
@@ -383,6 +385,7 @@ impl Controls {
         if across && !upright {
             out.report.sticks[0] = x;
         }
+        out.jump = self.way == Some(bit::UP);
         if self.way != was {
             match self.way {
                 Some(bit::UP) => out.rows.push("jump"),
@@ -563,7 +566,8 @@ mod tests {
     fn up_jumps_once_and_down_lets_the_target_go() {
         let mut c = Controls::default();
         let mut push = |now, y| run(&mut c, now, Place::Play, |_, r| r.stick = [0.3, y]);
-        assert_eq!(push(0, 0.9).rows, ["jump"]);
+        let up = push(0, 0.9);
+        assert_eq!((up.rows, up.jump), (vec!["jump"], true));
         let o = push(10, 0.9);
         assert!(o.rows.is_empty() && o.report.sticks[0] == 0.0, "held: no second, and no turn");
         assert!(push(20, 0.5).rows.is_empty(), "not yet let go");

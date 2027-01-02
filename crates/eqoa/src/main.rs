@@ -301,6 +301,8 @@ mod nothrottle;
 #[cfg(not(target_arch = "wasm32"))]
 mod logfile;
 mod ui;
+mod sealife;
+mod undersea;
 mod update;
 #[cfg(not(target_arch = "wasm32"))]
 mod updatewnd;
@@ -309,7 +311,9 @@ mod vr;
 mod wndlist;
 mod walker;
 mod water_surfaces;
+mod waves;
 mod weather;
+mod ripples;
 mod weather_zones;
 mod sanddust;
 mod tempest;

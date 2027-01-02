@@ -23,6 +23,8 @@ pub struct Fishing {
     /// `Splash`'s `FindWater`, for the next frame, which has the scene: the
     /// player's actor, the walk's committed place and its angles then
     water: Option<(i32, Vect3<Ee>, Vect3<Ee>)>,
+    /// where the last cast came down on the water, for its ring (`ripples`)
+    pub(super) landed: Option<glam::Vec3>,
     /// `LoadTargetEffect`'s splash, made the first time it is wanted (None
     /// with no texture for it)
     splash: Option<SplashFx>,
@@ -260,6 +262,7 @@ impl Play {
     pub(super) fn fishing_frame(&mut self, walker: &mut Walker, lib: &Library, game_ms: i64) {
         if let Some((actor, pos, hpr)) = self.fish.water.take() {
             let at = crate::fishing::find_water(&mut walker.scene, actor, pos, hpr);
+            self.fish.landed = at.map(|v| glam::Vec3::from(v.to_array()));
             if !self.fish.splash_tried {
                 self.fish.splash_tried = true;
                 self.fish.splash = SplashFx::load(lib, game_ms);

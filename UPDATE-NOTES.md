@@ -10,6 +10,38 @@ is put on the page by `.github/workflows/notes.yml`.
 - **The client now makes up a random ID once and sends it to the game server when you log in**, so that players who share an internet connection can be told from one player with several windows. It is only counted for now: no limit has changed.
 - The ID is random. Nothing about your computer, your files or you is read for it, and the server keeps only a scrambled copy while you play. It is kept as `device.txt` with your settings, or in your browser's storage.
 
+## 2027-01-02 · Jump swims up
+
+- **In water, your jump button now swims you up.** Hold it to keep rising, or tap it to rise a little. It works in every camera view, with Space, V, or whatever key or controller button you put on Jump. The old ways to swim up still work.
+
+## 2027-01-01 · Under the water
+
+- **Dive, and it looks like a sea.** With Improved Water on, you now see the surface from below, with the sky in a round window overhead. Shafts of sun come down, light dances on the
+  bottom, and you can see much farther than before.
+- **Underwater Life, a new row** in Options > Extended > Graphics > Effects: Off, Light or Full. Schools of fish, lone hunters, rays and jellyfish swim in the sea, with kelp, sea grass, crabs, lobsters
+  and starfish below them. Rivers and lakes have their own fish and weed.
+- Fish swim off when you come close and gather again once you leave. Kelp bends out of your way.
+- It is all scenery: nothing there can be targeted, fought, caught or bumped into. It is off until you turn it on.
+- Not in VR yet.
+
+## 2027-01-01 · Improved Water: wakes, ripples and storm waves
+
+- **The water now answers to you.** With Improved Water on, every stroke, kick and step stirs the water where it lands, throws up drops and leaves churned water and a rippling wake,
+  jumping in sends out a ring, and so does a fishing cast. Ripples spread, bounce off the shore and die away.
+- The surface has real shape and light: fine ripples that catch the sun and sky, and a gentle swell on open water.
+- Shallow water is clearer: the bottom bends under the ripples, and sunlight dances over it in the shallows.
+- Rain makes rings on the water.
+- **The sea gets rough in bad weather.** With Improved Water on, rain, snow and blowing sand now raise real waves on open
+  water. Light rain gives a chop. A heavy storm brings high swells with white foam breaking along the crests, and
+  surf runs up the shore. Swimmers ride the waves.
+- The sea builds up over about half a minute as a storm comes in, and takes a little longer to settle after it passes.
+- Rivers, ponds and other sheltered water stay calm, and in clear weather the sea has only its gentle swell.
+- The waves are only for looks: swimming and fishing work as before, and boats do not rock. With Advanced Weather, a storm's
+  mist no longer has a hard edge over the sea. Improved Water is in Options > Extended >
+  Graphics > World.
+- **In a browser,** turning Improved Water on no longer freezes the game. The ordinary water shows for some seconds
+  while the browser gets the new one ready.
+
 ## 2027-01-01 · More frames a second, and the same picture
 
 - **The game does less work for each frame, so busy places run faster.** On our test PC (GeForce RTX 5070 laptop) at High, Highpass went from about 64 to 94 frames a second, the Elephant Graveyard temple from about 61 to 84, and Freeport's docks from about 52 to 64. Heavy rain with Advanced Weather on Ultra went from about 39 to 53. Nothing is turned down and nothing should look different: if something does, please tell us with `/bug`.

@@ -67,7 +67,10 @@
 //! A jump (`Client::jumps`, go-eqoa-server's `world.jump`), the client's own: the
 //! jump key asks `Walker` for one, which takes off between console frames when
 //! `Client::may_jump` and the walk itself allow (on a floor, out of any liquid),
-//! as a control of the frame, never a step of `UpdateControls`.
+//! as a control of the frame, never a step of `UpdateControls`. In a liquid the
+//! same key swims up (`Client::swim_up`; Jibrish, 2027-01-01), pressed or held, in
+//! every camera: the push Page Up and the right stick give in mode 3 (`SwimUp`),
+//! at most one of it with theirs.
 //!
 //! A GM's flight (`Client::flying`, go-eqoa-server's `#fly`), also the client's
 //! own: `Walker` takes the moves up and down along the camera's look, an orbit's
@@ -158,6 +161,11 @@ pub struct Client {
     /// move of the server's (`Play::stood_sent`); a jump begins only after one,
     /// as go-eqoa-server's movement check judges a jump from one
     pub stood_sent: bool,
+    /// the client's own: the jump key is down (the viewer's)
+    pub jump_held: bool,
+    /// the client's own (the module's doc): the jump key swims up this frame, as
+    /// `Walker::frame_with` finds it (`may_swim_up`)
+    pub swim_up: bool,
     /// How many of the game's frames this frame is long: what this counts in
     /// frames (the manual look's step) moves by so much of a step, one whole
     /// step, the console's to the bit, at 1. `Walker::frame_with` sets it by
@@ -169,7 +177,7 @@ pub struct Client {
 
 impl Default for Client {
     fn default() -> Self {
-        Client { has_chat: false, inverted: false, auto_attack: false, swung: false, target: None, autorun: false, casting: false, move_ok: true, look_ok: true, rooted: false, timed_out: false, keys: [0.0; 8], steer: false, view_kept: false, walk_view: None, lean: 0.0, follow: Follow::Off, near: 3.0, go: false, run_speed: vi::walk::RUN_SPEED, walk_speed: 3.0, modal: false, flying: false, noclip: false, jumps: false, stood_sent: false, frames: 1.0 }
+        Client { has_chat: false, inverted: false, auto_attack: false, swung: false, target: None, autorun: false, casting: false, move_ok: true, look_ok: true, rooted: false, timed_out: false, keys: [0.0; 8], steer: false, view_kept: false, walk_view: None, lean: 0.0, follow: Follow::Off, near: 3.0, go: false, run_speed: vi::walk::RUN_SPEED, walk_speed: 3.0, modal: false, flying: false, noclip: false, jumps: false, stood_sent: false, jump_held: false, swim_up: false, frames: 1.0 }
     }
 }
 
@@ -182,6 +190,14 @@ impl Client {
     /// any liquid) is the walker's to ask.
     pub fn may_jump(&self) -> bool {
         self.jumps && self.stood_sent && self.move_ok && !self.rooted && !self.modal && !self.casting && !self.flying && !self.timed_out && Fe::ZERO < Fe::new(self.run_speed)
+    }
+
+    /// Whether the jump key may swim up now (the module's doc): a server with
+    /// jumps, the player free to move, as for a jump; a cast does not stop it, as
+    /// it stops no swimming, and no report standing is asked for. In a liquid or
+    /// not is `update_controls`' to ask, as for the stick.
+    pub fn may_swim_up(&self) -> bool {
+        self.jumps && self.move_ok && !self.rooted && !self.modal && !self.flying && !self.timed_out && Fe::ZERO < Fe::new(self.run_speed)
     }
 }
 
@@ -456,6 +472,11 @@ pub fn update_controls(w: &mut impl Walk, keys: [f32; 4], c: &Client) -> Changed
         pitch = orbit;
         turn = orbit;
     }
+    // the client's own: the jump key in a liquid (mode 3 adds it to its stick's)
+    let jump_up = c.swim_up && (w.under_liquid() || w.at_liquid_surface());
+    if jump_up && mode != 3 {
+        w.swim_up(Fe::ONE);
+    }
     match mode {
         0 | 2 => {
             if !walking {
@@ -509,7 +530,8 @@ pub fn update_controls(w: &mut impl Walk, keys: [f32; 4], c: &Client) -> Changed
             } else if !w.under_liquid() && !w.at_liquid_surface() {
                 w.orbit_in(-pitch);
             } else {
-                w.swim_up(-pitch);
+                // (`SwimUp` takes one at most)
+                w.swim_up(if jump_up { Fe::ONE - pitch } else { -pitch });
             }
             w.orbit_right(if !c.inverted { -orbit } else { orbit });
         }
@@ -827,6 +849,30 @@ mod tests {
         assert_eq!(swim(0, false), ["move 1 0", "turn 0", "pitch 0"]);
         assert_eq!(swim(3, true), ["vmove 1 0", "heading 1.571", "swim 1", "right -0"]);
         assert_eq!(swim(3, false), ["vmove 1 0", "heading 1.571", "in -0", "right -0"]);
+    }
+
+    /// The jump key swims up in a liquid in every camera, with the sticks'
+    /// calls as they were; in mode 3 it is one call with the stick's. The
+    /// controls: out of the liquid, and the key up, the calls are the game's.
+    #[test]
+    fn the_jump_key_swims_up_in_a_liquid() {
+        let calls = |mode: i32, liquid: bool, swim_up: bool, keys: [f32; 4]| {
+            let mut w = Log::new(mode);
+            w.liquid = liquid;
+            update_controls(&mut w, keys, &Client { swim_up, ..Client::default() });
+            w.calls
+        };
+        for m in [0, 1, 2] {
+            let game = calls(m, true, false, STICKS);
+            assert!(!game.iter().any(|c| c.starts_with("swim")), "mode {m}: {game:?}");
+            let up = calls(m, true, true, STICKS);
+            assert_eq!((up[0].as_str(), &up[1..]), ("swim 1", &game[..]), "mode {m}");
+        }
+        assert_eq!(calls(3, true, true, [0.0; 4]), ["vmove 0 0", "swim 1", "right -0"]);
+        assert_eq!(calls(3, true, true, STICKS)[1], "swim 0.75");
+        for m in 0..4 {
+            assert_eq!(calls(m, false, true, STICKS), calls(m, false, false, STICKS), "mode {m}, on land");
+        }
     }
 
     /// The mouse steering: the follow sets the pace on the body's own axes,

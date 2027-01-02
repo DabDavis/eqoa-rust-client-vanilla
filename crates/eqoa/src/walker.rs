@@ -697,7 +697,10 @@ impl Walker {
         }
         let dt_ms = (now_ms - self.scene.time).clamp(0, 100);
         let dt_s = dt_ms as f32 / 1000.0;
-        let c = crate::controls::Client { frames: (dt_ms as f64 / CONSOLE_FRAME_MS) as f32, ..*c };
+        // the jump key, held or just pressed (a tap swims as long as a jump asked
+        // waits, `JUMP_WAIT_MS`), swims up in a liquid (`controls`)
+        let swim_up = (c.jump_held || self.jump_asked.is_some()) && c.may_swim_up();
+        let c = crate::controls::Client { frames: (dt_ms as f64 / CONSOLE_FRAME_MS) as f32, swim_up, ..*c };
         self.frame_s = dt_s;
         if self.flying {
             self.fly_pitch(c.walk_view.map(|v| v.tilt));
@@ -3914,8 +3917,8 @@ pub(crate) mod tests {
     /// No jump where the client or the walk says no: not offered, held in place
     /// (0x00FC, or no speed: a GM's Freeze, a root), casting, a window's lock,
     /// no report standing sent since the last move, flying, already in the air
-    /// (a second ask on the way up adds nothing: the top is one jump's), and in
-    /// the water. The control: the same frames from a client that may jump take
+    /// (a second ask on the way up adds nothing: the top is one jump's). In the
+    /// water it swims up instead (`the_jump_key_swims_up_in_the_water`). The control: the same frames from a client that may jump take
     /// off.
     #[test]
     fn no_jump_where_the_client_or_the_walk_says_no() {
@@ -3966,17 +3969,52 @@ pub(crate) mod tests {
         }
         let (top, _) = arc(&drawn, floor);
         assert!((top - control).abs() < 0.001, "asked again in the air: {top} against one jump's {control}");
+    }
 
-        // in the bay: swimming, no jump
+    /// In the bay the jump key swims up, as Page Up does in the follow orbit: held,
+    /// the same rise to the bit there, and in the other cameras too, never faster
+    /// than `SwimUp`'s 3 a second and no jump's start speed; tapped, a little.
+    /// The controls: no key no rise, and none on a server with no jumps, held in
+    /// place, or with a window's lock.
+    #[test]
+    fn the_jump_key_swims_up_in_the_water() {
         let (x, z) = (25390.0f32, 15860.0f32);
-        let Some(world) = tunaria_round(x, z) else { return };
-        let mut w = Walker::arrive(world, Spawn { pos: [x, 51.32 - 2.5, z], heading: 0.0, placing: Placing::AsGiven });
-        w.cam.set_camera_mode(2);
-        hold(&mut w, Controls::default(), &j, 60.0, 1.0);
-        assert!(w.cam.walk.phys.flags & flags::LIQUID != 0, "in the water: {:#x}", w.cam.walk.phys.flags);
-        let y = w.cam.walk.phys.position.y.0;
-        jumping(&mut w, Controls::default(), &j, 60.0, 0.5, 0);
-        assert!(w.cam.walk.phys.velocity.y.0 < 1.0 && w.cam.walk.phys.position.y.0 < y + 0.3, "swimming: up to {:?}", w.cam.walk.phys.position.y);
+        let rise = |mode: i32, c: crate::controls::Client, tap: bool| {
+            let mut w = Walker::arrive(tunaria_round(x, z)?, Spawn { pos: [x, 51.32 - 4.5, z], heading: 0.0, placing: Placing::AsGiven });
+            w.cam.set_camera_mode(mode);
+            hold(&mut w, Controls::default(), &jumper(), 60.0, 0.5);
+            assert!(w.cam.walk.is_under_liquid(), "in the water: {:#x}", w.cam.walk.phys.flags);
+            let y = w.cam.walk.phys.position.y.0;
+            if tap {
+                w.ask_jump();
+            }
+            let (t0, mut fastest) = (w.scene.time, 0.0f32);
+            for k in 1..=48 {
+                w.frame_with(Controls::default().axes(), drawn_at(t0, 60.0, 0.0, k), &c, true);
+                fastest = fastest.max(w.cam.walk.phys.velocity.y.0);
+            }
+            assert!(!w.in_jump, "no jump");
+            Some((w.cam.walk.phys.position.y.0 - y, fastest))
+        };
+        let j = jumper();
+        let held = crate::controls::Client { jump_held: true, ..j };
+        let Some(still) = rise(3, j, false) else { return };
+        let page_up = rise(3, crate::controls::Client { keys: [0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0], ..j }, false).unwrap();
+        assert!(page_up.0 > still.0 + 1.0, "the control: Page Up {page_up:?}, nothing {still:?}");
+        assert_eq!(rise(3, held, false).unwrap(), page_up, "held, as Page Up");
+        for mode in 0..4 {
+            let (up, tap) = (rise(mode, held, false).unwrap(), rise(mode, j, true).unwrap());
+            eprintln!("mode {mode}: held {up:?}, tapped {tap:?}, nothing {still:?}");
+            assert!(up.0 > still.0 + 1.0 && up.1 <= 3.05, "mode {mode}: held {up:?}");
+            assert!(tap.0 > still.0 + 0.2 && tap.0 < up.0, "mode {mode}: tapped {tap:?}");
+        }
+        for (why, c) in [
+            ("not offered", crate::controls::Client { jumps: false, ..held }),
+            ("held in place", crate::controls::Client { rooted: true, ..held }),
+            ("a window's lock", crate::controls::Client { move_ok: false, ..held }),
+        ] {
+            assert_eq!(rise(3, c, false).unwrap(), still, "{why}");
+        }
     }
 
     /// The key pressed as the body comes down (or before the report of its

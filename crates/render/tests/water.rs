@@ -95,6 +95,13 @@ fn rgb(px: &[u8], x: u32, y: u32) -> [u8; 3] {
     [px[i], px[i + 1], px[i + 2]]
 }
 
+/// The mean colour of the 9 by 9 pixels round (x, y): the ripples shade each
+/// pixel its own way.
+fn about(px: &[u8], x: u32, y: u32) -> [u8; 3] {
+    let all: Vec<[u8; 3]> = (y - 4..=y + 4).flat_map(|y| (x - 4..=x + 4).map(move |x| (x, y))).map(|(x, y)| rgb(px, x, y)).collect();
+    [0, 1, 2].map(|c| (all.iter().map(|p| p[c] as u32).sum::<u32>() / all.len() as u32) as u8)
+}
+
 /// Pixels over the shallow water, the deep water, and the floor outside it.
 const SHALLOW: (u32, u32) = (20, 32);
 const DEEP: (u32, u32) = (44, 32);
@@ -137,9 +144,10 @@ fn on_only_the_water_changes_and_the_shallows_fade() {
     for (x, y) in DRY {
         assert_eq!(rgb(&px, x, y), rgb(&game, x, y), "the floor outside the pool at ({x}, {y})");
     }
-    let (shallow, deep) = (rgb(&px, SHALLOW.0, SHALLOW.1), rgb(&px, DEEP.0, DEEP.1));
-    // the deep water keeps its alpha: half blue over the red floor still
-    assert!((90..=112).contains(&deep[0]) && deep[2] >= 85, "the deep water: {deep:?}");
+    let (shallow, deep) = (about(&px, SHALLOW.0, SHALLOW.1), about(&px, DEEP.0, DEEP.1));
+    // the deep water: half blue over its floor, the red of it dimmed by the
+    // 3 units of water over it (`water_bottom`)
+    assert!((65..=90).contains(&deep[0]) && deep[2] >= 85, "the deep water: {deep:?}");
     // the shallow water fades to its floor (0.1 under it: about an eighth of
     // its alpha left), with what foam there is
     assert!(shallow[0] >= 160 && shallow[2] <= 60, "the shallows show their floor: {shallow:?} (the game's {:?})", rgb(&game, SHALLOW.0, SHALLOW.1));
@@ -212,7 +220,9 @@ fn two_river_sections_meet_without_a_lighting_step() {
         r.scroll_time = Some(1.25);
         r.set_dynamic_lighting(&g.device, lit);
         let mut grp = upload(&g, &mut r, &[left.clone(), right.clone()]);
-        let step = |px: &[u8]| rgb(px, 31, 24)[0].abs_diff(rgb(px, 32, 24)[0]);
+        // (over the whole length of the join: a seam is there all along it,
+        // a ripple only here and there)
+        let step = |px: &[u8]| ((8..56).map(|y| rgb(px, 31, y)[0] as i32 - rgb(px, 32, y)[0] as i32).sum::<i32>() / 48).unsigned_abs();
         let off = shot(&g, &mut r, &v, &mut grp);
         assert!(step(&off) > 30, "control should show the seam, lit={lit}");
         r.set_water(&g.device, &g.queue, true);
@@ -318,4 +328,44 @@ fn the_water_reflects_what_stands_beside_it() {
     assert!(now > was + 40, "on, the wall's green reflected in it: {now} (the game's {was})");
     // and the wall itself is the same
     assert_eq!(rgb(&px, 32, 20), rgb(&game, 32, 20), "the wall");
+}
+
+/// A storm's waves (`Renderer::sea`): with none, or none here (the water
+/// sheltered), byte for byte the calm water; in a storm the deep water is
+/// another picture, more so in a harder one, it moves, and nothing outside
+/// the pool changes. Seen from the side, with every lighting too.
+#[test]
+fn a_storm_raises_waves_on_open_water_only() {
+    let Some(g) = gpu() else { return };
+    let proj = glam::camera::rh::proj::directx::perspective(60f32.to_radians(), 1.0, 0.1, 1000.0);
+    let eye = Vec3::new(0.0, 9.0, 22.0);
+    let side = View { view_proj: proj * glam::camera::rh::view::look_at_mat4(eye, Vec3::ZERO, Vec3::Y), eye, sun: Vec3::splat(0.5), ambient: Vec3::splat(0.2), ..view() };
+    let sea = |strength: f32, open: u8| Some(render::Sea { strength, toward: [0.8, 0.6], level: Some(0.0), open: Box::new([open; render::SEA_CELLS * render::SEA_CELLS]) });
+    for lit in [false, true] {
+        let mut r = Renderer::new(&g.device, &g.queue, render::TARGET_FORMAT);
+        r.scroll_time = Some(1.25);
+        r.set_dynamic_lighting(&g.device, lit);
+        r.set_sun_shadows(&g.device, lit);
+        r.set_water(&g.device, &g.queue, true);
+        // deep all over: no shore
+        let mut models = pool(true);
+        models[0].pos.iter_mut().for_each(|p| p[1] = -3.0);
+        let mut grp = upload(&g, &mut r, &models);
+        let calm = shot(&g, &mut r, &side, &mut grp);
+        let mut with = |r: &mut Renderer, s: Option<render::Sea>, t: f32| {
+            r.sea = s;
+            r.scroll_time = Some(t);
+            shot(&g, r, &side, &mut grp)
+        };
+        assert!(with(&mut r, sea(0.0, 255), 1.25) == calm, "lit {lit}: no storm, the calm water");
+        assert!(with(&mut r, sea(1.0, 0), 1.25) == calm, "lit {lit}: a storm on sheltered water");
+        let apart = |a: &[u8], b: &[u8]| a.iter().zip(b).map(|(a, b)| a.abs_diff(*b) as u64).sum::<u64>();
+        let (light, heavy) = (with(&mut r, sea(0.15, 255), 1.25), with(&mut r, sea(1.0, 255), 1.25));
+        assert!(apart(&light, &calm) > 1000 && apart(&heavy, &calm) > apart(&light, &calm) * 3 / 2, "lit {lit}: {} light, {} heavy", apart(&light, &calm), apart(&heavy, &calm));
+        assert!(with(&mut r, sea(1.0, 255), 2.0) != heavy, "lit {lit}: the waves stand still");
+        for (x, y) in [(1, 60), (62, 60), (32, 2)] {
+            assert_eq!(rgb(&heavy, x, y), rgb(&calm, x, y), "lit {lit}: outside the pool at ({x}, {y})");
+        }
+        assert!(with(&mut r, None, 1.25) == calm, "lit {lit}: calm again");
+    }
 }

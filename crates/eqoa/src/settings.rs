@@ -864,10 +864,10 @@ pub mod transfer {
     /// (a phone never gets a gaming PC's shadows, nor a card that cannot
     /// trace rays another's Ray Tracing). Display is the window's, not
     /// client.opt's; Texture Folder and Rebuild Pack Cache keep nothing.
-    pub const GRAPHICS_KEYS: [&str; 55] = [
+    pub const GRAPHICS_KEYS: [&str; 56] = [
         "lod", "brightness", "max_brightness", "saturation", "frame_rate", "show_fps", "vsync", "texture_filtering", "edge_smoothing", "fov",
         "fog", "world_distance", "mipmaps", "flora", "environment", "ground_fog", "art", "item_art", "improved_water", "character_reflections", "improved_sky", "weather",
-        "terrain_blending", "procedural_grass", "wet_surfaces", "advanced_weather",
+        "terrain_blending", "procedural_grass", "wet_surfaces", "advanced_weather", "underwater_life",
         "foliage_density", "foliage_reacts", "foliage_distance",
         "dynamic_lighting", "personal_light", "sun_shadows", "light_shadows", "shadow_distance", "ambient_occlusion", "hdr_lighting", "material_detail", "glow", "spell_effects", "particles",
         "ray_tracing", "traced_light", "dark_places", "traced_reflections",
@@ -901,7 +901,7 @@ pub mod transfer {
                 lod: d.lod, brightness: d.brightness, max_brightness: d.max_brightness, saturation: d.saturation, frame_rate: d.frame_rate, show_fps: d.show_fps, vsync: d.vsync,
                 texture_filtering: d.texture_filtering, edge_smoothing: d.edge_smoothing, fov: d.fov,
                 fog: d.fog, world_distance: d.world_distance, mipmaps: d.mipmaps, flora: d.flora, environment: d.environment, ps2_fog: d.ps2_fog, art: d.art, item_art: d.item_art, improved_water: d.improved_water, character_reflections: d.character_reflections, improved_sky: d.improved_sky, weather: d.weather,
-                terrain_blending: d.terrain_blending, procedural_grass: d.procedural_grass, wet_surfaces: d.wet_surfaces, advanced_weather: d.advanced_weather,
+                terrain_blending: d.terrain_blending, procedural_grass: d.procedural_grass, wet_surfaces: d.wet_surfaces, advanced_weather: d.advanced_weather, underwater_life: d.underwater_life,
                 foliage_density: d.foliage_density, foliage_reacts: d.foliage_reacts, foliage_distance: d.foliage_distance,
                 dynamic_lighting: d.dynamic_lighting, personal_light: d.personal_light, sun_shadows: d.sun_shadows, light_shadows: d.light_shadows, shadow_distance: d.shadow_distance,
                 ambient_occlusion: d.ambient_occlusion, hdr_lighting: d.hdr_lighting, material_detail: d.material_detail, glow: d.glow, spell_effects: d.spell_effects, ps2_particles: d.ps2_particles,
@@ -2468,6 +2468,9 @@ pub struct ClientOptions {
     /// `tempest`): 0 off, the game's fog and drops; 1 on, the storm on the
     /// ground and through the air; 2 Ultra, more of each.
     pub advanced_weather: u8,
+    /// Underwater Life (Graphics > Effects, 2027-01-01; `sealife`): 0 off, the
+    /// game's empty water; 1 light, fewer of them and not so far; 2 full.
+    pub underwater_life: u8,
     /// Sun Shadows (Extended > Lighting, 2026-11-08): on, and with Dynamic
     /// Lighting on, the sun's light stopped by what stands between a surface
     /// and the sun, walls, roofs, trees, characters and hills casting
@@ -3007,6 +3010,7 @@ impl Default for ClientOptions {
             procedural_grass: false,
             wet_surfaces: false,
             advanced_weather: 0,
+            underwater_life: 0,
             sun_shadows: false,
             light_shadows: false,
             ray_tracing: false,
@@ -3602,6 +3606,11 @@ impl ClientOptions {
         if self.wet_surfaces {
             s.push_str("wet_surfaces=on\n");
         }
+        match self.underwater_life {
+            1 => s.push_str("underwater_life=light\n"),
+            2 => s.push_str("underwater_life=full\n"),
+            _ => {}
+        }
         match self.advanced_weather {
             1 => s.push_str("advanced_weather=on\n"),
             2 => s.push_str("advanced_weather=ultra\n"),
@@ -4186,6 +4195,9 @@ impl ClientOptions {
                 ("procedural_grass", "off") => c.procedural_grass = false,
                 ("wet_surfaces", "on") => c.wet_surfaces = true,
                 ("wet_surfaces", "off") => c.wet_surfaces = false,
+                ("underwater_life", "light") => c.underwater_life = 1,
+                ("underwater_life", "full") => c.underwater_life = 2,
+                ("underwater_life", "off") => c.underwater_life = 0,
                 ("advanced_weather", "on") => c.advanced_weather = 1,
                 ("advanced_weather", "ultra") => c.advanced_weather = 2,
                 ("advanced_weather", "off") => c.advanced_weather = 0,
@@ -6774,6 +6786,21 @@ mod tests {
         assert!(ClientOptions::from_text("light_shadows=off") == d);
         for bad in ["light_shadows=1", "light_shadows=", "light_shadows=On", "shadows=on", "sun_shadows=on"] {
             assert!(!ClientOptions::from_text(bad).light_shadows, "{bad}: off, the default");
+        }
+    }
+
+    /// Underwater Life: kept only when on.
+    #[test]
+    fn underwater_life_kept_only_when_on() {
+        let d = ClientOptions::default();
+        assert!(d.underwater_life == 0 && !d.to_text().contains("underwater_life"), "off by default, not written");
+        for (n, word) in [(1, "light"), (2, "full")] {
+            let on = ClientOptions { underwater_life: n, ..Default::default() };
+            assert!(on.to_text().contains(&format!("underwater_life={word}\n")));
+            assert_eq!(ClientOptions::from_text(&on.to_text()).underwater_life, n);
+        }
+        for bad in ["underwater_life=2", "underwater_life=Full", "underwater_life="] {
+            assert_eq!(ClientOptions::from_text(bad).underwater_life, 0, "{bad}: off");
         }
     }
 
@@ -9518,7 +9545,7 @@ mod tests {
             fog: crate::fog::GAME + 2, world_distance: 200, mipmaps: false, flora: 50, environment: 50, ps2_fog: false, art: esf::Era::Y2002, item_art: Some(esf::Era::Frontiers), improved_water: true, character_reflections: true, improved_sky: true, weather: 50,
             foliage_density: 2, foliage_reacts: true, foliage_distance: 200,
             dynamic_lighting: true, personal_light: false, sun_shadows: true, light_shadows: true, shadow_distance: SHADOW_DISTANCE_MAX, ambient_occlusion: true, hdr_lighting: true, material_detail: true, glow: render::finish::GlowLook::Full,
-            terrain_blending: true, procedural_grass: true, wet_surfaces: true, advanced_weather: 2,
+            terrain_blending: true, procedural_grass: true, wet_surfaces: true, advanced_weather: 2, underwater_life: 2,
             spell_effects: SPELL_FX_DEFAULT - 8, ps2_particles: false,
             ray_tracing: true, traced_light: 2, dark_places: 1, traced_reflections: true,
             entity_slots: ENTITY_SLOTS_DEFAULT + 8, entity_view: ENTITY_VIEW_DEFAULT + 50, shadows: false, feet_on_slopes: !d.feet_on_slopes, footprints: true, were_form_armor: true,

@@ -111,11 +111,13 @@ pub fn lit(
     if let Some((b, at, w)) = &blend {
         let at = vi::vect::Vect3::of(at.x, at.y, at.z);
         let flags = w.env_flags(&at);
-        let fog = tod.fog(hour, o, b, flags, &sun);
+        // (Improved Water has a haze of its own: `undersea`)
+        let wet = flags & 0xF != 0 && !crate::undersea::drawn_in(flags);
+        let fog = tod.fog(hour, o, b, if wet { flags } else { 0 }, &sun);
         let color = Vec3::new(fog.color[0].0, fog.color[1].0, fog.color[2].0);
         // the distance fog through the Extended page's Fog; inside a liquid
         // (env flags 1, 2, 4, 8) the game's own
-        v.fog = if flags & 0xF != 0 {
+        v.fog = if wet {
             Some((fog.near.0, fog.far.0, color))
         } else {
             crate::fog::distances(crate::settings::fog(), fog.near.0, fog.far.0).map(|(n, f)| (n, f, color))
@@ -1374,6 +1376,10 @@ pub fn shot_with(
         }
         eprintln!("{}", parts.describe());
         renderer.wetness = weather.wetness();
+        renderer.sea = weather.waves.sea();
+        crate::undersea::set_drawn(renderer.draws_undersea());
+        let eye = walker.eye_position();
+        renderer.under = weather.under(&mut walker.scene, eye, None, 0);
         eprintln!("{}", weather.describe());
         if let Some(fx) = &fx {
             eprintln!("{}", fx.describe());
@@ -2227,11 +2233,12 @@ fn ime_text(e: &winit::event::Ime, up: bool) -> Option<KeyIn> {
     }
 }
 
-/// A key's name in the held set (`App::held`): the cursor block's and
-/// Shift by name, a character as itself in lower case.
+/// A key's name in the held set (`App::held`): the cursor block's, Space
+/// and Shift by name, a character as itself in lower case.
 fn held_name(k: &Key) -> Option<String> {
     Some(match k {
         Key::Named(NamedKey::Shift) => "shift".to_string(),
+        Key::Named(NamedKey::Space) => "space".to_string(),
         Key::Named(NamedKey::ArrowLeft) => "left".to_string(),
         Key::Named(NamedKey::ArrowRight) => "right".to_string(),
         Key::Named(NamedKey::ArrowUp) => "up".to_string(),
@@ -2425,7 +2432,7 @@ fn draw_world(
 ) {
     debug_assert_eq!(t.format, r.format(), "the renderer's pipelines are for its own format");
     r.draw(queue, enc, t.color, t.depth, view, w.items);
-    if let Some(c) = &billboards {
+    if let Some(c) = billboards.as_ref().filter(|_| !r.submerged()) {
         r.draw_sky_billboards(device, queue, enc, t.color, t.depth, c.sky_view(), c.lens, w.sky, w.textures);
     }
     // a server's decorations' cords and presents, solid, with the
@@ -2439,18 +2446,23 @@ fn draw_world(
     // all in the scene (the Brightness curve takes them too)
     let finishing = r.curve.finishing();
     let stormy = w.world && r.tempest.over_plates();
+    let diving = w.world && r.under.is_some();
     if w.world {
         r.draw_fans(device, queue, enc, t.color, t.depth, view);
         // the name plates where VIScene::Render draws them: the
         // particles and the rest after, over them; with Edge
         // Smoothing or Glow after their passes, over the
         // particles, so a name is neither blurred nor glows
-        if !finishing && !stormy && plates {
+        if !finishing && !stormy && !diving && plates {
             r.draw_plates(device, enc, t.color, t.depth, t.size);
         }
     }
     if let Some(c) = &billboards {
         r.draw_billboards_and_shadows(device, queue, enc, t.color, t.depth, c.view, c.proj, w.batches, w.textures, view);
+    }
+    // the names over the water are seen from in it (`render::undersea`)
+    if w.world {
+        r.end_undersea(enc, t.depth);
     }
     // Advanced Weather's air, and past Edge Smoothing what falls in it
     if stormy {
@@ -2466,6 +2478,8 @@ fn draw_world(
         if plates {
             r.draw_plates(device, enc, color, t.depth, t.size);
         }
+    } else if diving && plates {
+        r.draw_plates(device, enc, t.color, t.depth, t.size);
     }
 }
 
@@ -2597,6 +2611,8 @@ struct VrExtras {
     /// The voice key is down, and the motion controllers' button.
     key: bool,
     hand: bool,
+    /// The motion controllers' stick is up, as it jumps (`App::jump_held`).
+    jump: bool,
     /// A command's pad button, and until when it is tapped.
     tap: Option<(u16, i64)>,
     /// `EQOA_VOICE=<phrase>@<ms>[;...]`: commands as if they were heard then,
@@ -4283,6 +4299,15 @@ impl App {
         [0.0, 0.0, 0.0, 0.0, h("pageup"), h("pagedown"), h("end"), h("home")]
     }
 
+    /// Whether the jump's key is down (Space or V as the dispatch has them, so
+    /// a moved key or a button on its row too, or a motion controller's stick
+    /// up), in play alone: in a liquid it swims up (`controls`).
+    fn jump_held(&self) -> bool {
+        !crate::freecam::on()
+            && self.play.as_ref().is_some_and(|p| p.mode == 0 && !p.is_dead())
+            && (self.held.contains("space") || self.held.contains("v") || self.extras.jump)
+    }
+
     /// The walker's controls from the held keys (a pad's sticks): W/S
     /// forward, A/D strafe (or turn, A/D Keys), the client's own; I/J/K/L a right stick (orbit
     /// and zoom), which the game's keyboard leaves free (its own camera keys
@@ -4854,6 +4879,7 @@ impl App {
         self.hands.controls.pages = pages.len();
         let out = self.hands.take(now, &hands, main, place);
         self.extras.hand = out.talk;
+        self.extras.jump = out.jump && !self.play.as_ref().is_some_and(|p| p.aiming());
         if self.hands.live {
             self.touch.hide();
         }
@@ -7466,12 +7492,15 @@ impl App {
                     if !event.repeat
                         && let Some(w) = self.walker.as_mut()
                     {
+                        // (down till let go: in a liquid it swims up, `jump_held`)
+                        self.held.insert("space".to_string());
                         p.jump_key(w);
                     }
                     return;
                 }
                 (None, Key::Character(c)) if p.mode == 0 && c.eq_ignore_ascii_case("v") && !event.repeat => {
                     if let Some(w) = self.walker.as_mut() {
+                        self.held.insert("v".to_string());
                         p.jump_key(w);
                     }
                     return;
@@ -9263,6 +9292,7 @@ impl App {
                 // on the move (`Mouse::walk_view`)
                 let walk_view = self.mouse.walk_view().filter(|_| look_free);
                 let lean = self.mouse.lean();
+                let jump_held = self.jump_held();
                 let mut game_keys = self.game_keys();
                 if self.snapping {
                     game_keys[6..].fill(0.0);
@@ -9322,6 +9352,7 @@ impl App {
                     // as the client stands
                     let mut client = play.as_ref().filter(|p| !p.is_dead()).map(|p| p.control_client()).unwrap_or_default();
                     client.keys = game_keys;
+                    client.jump_held = jump_held;
                     client.steer = steer;
                     client.walk_view = walk_view;
                     client.lean = lean;
@@ -9440,6 +9471,9 @@ impl App {
                         Some(s) => w.pose_sounding(Some(&mut s.sink())),
                         None => w.pose(),
                     };
+                    // in the water, on the storm's waves (`render::Sea`)
+                    let mut m = m;
+                    m[3][1] += g.renderer.water_lift(u32::MAX, Vec3::from(w.cam.walk.phys.position.to_array()));
                     if let Some(body) = g.models.get_mut(body_at) {
                         g.renderer.set_instances(&g.queue, body, &[m]);
                         g.renderer.set_palette(&g.queue, body, &palette);
@@ -9571,6 +9605,10 @@ impl App {
                     {
                         let (set_up, compiled) = (Instant::now(), render::ahead::compiled());
                         crate::freeze::doing("the lighting's drawing programs made");
+                        // (in a page the water's over this lighting are built
+                        // beside the game, below, not in this frame)
+                        #[cfg(target_arch = "wasm32")]
+                        g.renderer.forget_water();
                         g.renderer.set_traced_light(&g.device, traced);
                         g.renderer.set_traced_reflections(&g.device, reflect);
                         g.renderer.set_sun_shadows(&g.device, sun_shadows);
@@ -9634,14 +9672,34 @@ impl App {
                     // Improved Water as the options have it (`render::water`):
                     // its pipelines; the zones in built again with their
                     // water as zones stream in (`stream`)
-                    if ready && g.renderer.water() != water && !(water && g.renderer.water_refused()) {
+                    let due = ready && g.renderer.water() != water && !(water && g.renderer.water_refused());
+                    // (a page has the browser build them beside the game first,
+                    // the water the game's own meanwhile: web/warm.js)
+                    #[cfg(target_arch = "wasm32")]
+                    let due = due && (!water || {
+                        let key = format!("water {dynamic} {sun_shadows} {light_shadows}");
+                        match crate::web::warm(&key) {
+                            crate::web::Warm::Make => true,
+                            crate::web::Warm::Wait => false,
+                            crate::web::Warm::Rehearse => {
+                                let at = Instant::now();
+                                crate::web::rehearsal(&key, || g.renderer.rehearse_water(&g.device, &g.queue));
+                                crate::say(&format!("water: its programs given to the browser to build ({:.0?})", at.elapsed()));
+                                false
+                            }
+                        }
+                    });
+                    if due {
                         let made = Instant::now();
                         crate::freeze::doing("the water's drawing programs made");
                         g.renderer.set_water(&g.device, &g.queue, water);
                         for r in g.renderer.refusals() {
                             crate::say(&format!("water refused by the browser's WebGL2: {r}"));
+                            // (not where only its view from below is refused)
                             #[cfg(target_arch = "wasm32")]
-                            crate::web::problem("water", "Improved Water left off: this browser's graphics (WebGL2) would not take it. The rest of the game draws as before.");
+                            if !g.renderer.water() {
+                                crate::web::problem("water", "Improved Water left off: this browser's graphics (WebGL2) would not take it. The rest of the game draws as before.");
+                            }
                         }
                         crate::say(&format!("water: Improved Water {} ({:.0?} to set up)", if g.renderer.water() { "on" } else { "off" }, made.elapsed()));
                     }
@@ -9709,9 +9767,54 @@ impl App {
                         wx.frame(&mut w.scene, sound.as_mut(), &w.eye, &e, now, game_hour(play.as_ref(), clock));
                     }
                     g.renderer.wetness = weather.as_ref().map_or(0.0, |wx| wx.wetness());
+                    g.renderer.sea = weather.as_ref().and_then(|wx| wx.waves.sea());
+                    crate::undersea::set_drawn(g.renderer.draws_undersea());
+                    g.renderer.under = weather.as_mut().filter(|_| !loading).and_then(|wx| wx.under(&mut w.scene, Vec3::from(w.eye.position.to_array()), dark_world, now));
+                    // what moves in the water, and its rings (`ripples`)
+                    let mut swimmers = Vec::new();
+                    if let Some(wx) = weather.as_mut() {
+                        crate::freeze::doing("the water's ripples");
+                        let c = crate::settings::client();
+                        let (bodies, cast) = match play.as_mut() {
+                            _ if !c.improved_water && c.underwater_life == crate::sealife::OFF => (Vec::new(), None),
+                            Some(p) => p.water_bodies(),
+                            None => (vec![(u32::MAX, Vec3::from(world_at.to_array()), Vec::new())], None),
+                        };
+                        swimmers.extend(bodies.iter().map(|b| (b.0, b.1)));
+                        // (the player's own limbs are the walker's)
+                        let mut bodies = bodies;
+                        if let Some(me) = bodies.iter_mut().find(|b| b.0 == u32::MAX) {
+                            me.2 = crate::ripples::walker_limbs(w);
+                        }
+                        wx.ripples.frame(&mut w.scene, Vec3::from(world_at.to_array()), &bodies, cast, loading, now, &mut g.renderer.ripples);
+                    }
                     mark(perf, 6);
                     let aspect = g.config.width as f32 / g.config.height as f32;
                     let (mut proj, mut v) = w.view(aspect);
+                    // what lives in the water (`sealife`): not for two eyes yet
+                    let life = crate::settings::client().underwater_life;
+                    // (made under the loading screen, where no one waits for it)
+                    if life != crate::sealife::OFF && !crate::vr::on() && !g.renderer.has_sealife() && !g.renderer.sealife_refused() {
+                        g.renderer.set_sealife(&g.device, &g.queue, Some(&crate::sealife::art()));
+                        #[cfg(target_arch = "wasm32")]
+                        if g.renderer.sealife_refused() {
+                            crate::web::problem("sealife", "Underwater Life left off: this browser's graphics (WebGL2) would not take it. The rest of the game draws as before.");
+                        }
+                    }
+                    if let Some(wx) = weather.as_mut() {
+                        if life == crate::sealife::OFF || loading || crate::vr::on() || g.renderer.sealife_refused() {
+                            wx.life.forget();
+                            g.renderer.life.clear();
+                            if life == crate::sealife::OFF && g.renderer.has_sealife() {
+                                g.renderer.set_sealife(&g.device, &g.queue, None);
+                            }
+                        } else {
+                            crate::freeze::doing("the life in the water");
+                            let (sea, eye) = (crate::undersea::sea_level(dark_world, wx.waves.level()), w.eye_position());
+                            wx.life.trough = wx.waves.sea().map_or(0.0, |s| s.strength * 1.3);
+                            wx.life.frame(&mut w.scene, eye, &swimmers, sea, dark_world, &crate::particles::frustum(proj * v), life, now, &mut g.renderer.life);
+                        }
+                    }
                     // two eyes (`vr`): all below culled through one camera
                     // that sees what both do; in the headset the loading
                     // screen and a cutscene are flat
@@ -9790,6 +9893,13 @@ impl App {
                     // the weapon trails (VITrailFxRender) after them unlit
                     crate::spells::light_bolts(&mut bolts, &lights.0, fx.as_ref().map_or(Vec3::ZERO, |f| f.raster_normal()));
                     g.renderer.strips = bolts;
+                    // the drops thrown up out of the water (`ripples`), in the
+                    // day's light; they light nothing
+                    if let Some(wx) = weather.as_ref() {
+                        let lift = g.renderer.water_lift(u32::MAX, Vec3::from(w.cam.walk.phys.position.to_array()));
+                        let day = (lights.0.ambient + lights.0.sun * 0.5).min(Vec3::ONE);
+                        g.renderer.strips.extend(wx.ripples.drops(lift, w.eye_position(), day));
+                    }
                     if let Some(p) = play.as_mut() {
                         g.renderer.strips.append(&mut p.trail_strips);
                         if !loading && p.rime.active() {
