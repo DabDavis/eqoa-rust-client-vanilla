@@ -405,6 +405,13 @@ impl UiAssets {
         self.surfaces.insert(id, ui.add_texture(device, queue, w, h, &rgba));
     }
 
+    /// Surface `id` drawn smooth (`Ui::set_smooth`).
+    pub fn set_smooth(&self, ui: &mut Ui, id: u32) {
+        if let Some(t) = self.surface(id) {
+            ui.set_smooth(t);
+        }
+    }
+
     /// The layer texture of a surface DictID (`m_dict->Find`).
     pub fn surface(&self, id: u32) -> Option<usize> {
         self.surfaces.get(&id).copied()

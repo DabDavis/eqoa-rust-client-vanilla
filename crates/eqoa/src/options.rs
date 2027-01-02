@@ -896,6 +896,13 @@ impl WndOptions {
         self.select(vui, r, &mut Vec::new(), &mut Vec::new());
     }
 
+    /// The Macros page straight from play (`eqoamenu`), as `open_controls`.
+    pub fn open_macros(&mut self, vui: &Vui, r: &dyn Raster, o: &GameOptions) {
+        self.open(vui, r, o);
+        self.sel = 5;
+        self.select(vui, r, &mut Vec::new(), &mut Vec::new());
+    }
+
     /// A key let go: the Controls or Macros page's held direction ends.
     pub fn release(&mut self, key: i32) {
         if self.page == 5 && self.macros.typing {
@@ -1476,6 +1483,8 @@ impl WndOptions {
                     91 => c.minimap_scroll = !c.minimap_scroll,
                     // Group Finder Button: in the minimap's corner or not
                     FINDER_BUTTON => c.finder_button = !c.finder_button,
+                    // EQOA Button: it and its slots on the HUD or not
+                    EQOA_BUTTON => c.eqoa_button = !c.eqoa_button,
                     // Map Markers: the map's camps and coaches from its next
                     // frame (`map::markers`)
                     43 => c.map_markers = !c.map_markers,
@@ -3480,6 +3489,7 @@ const EXTENDED_ITEMS: &[(i32, &str)] = &[
     (TOWN_MAP, "Town Map First"),
     (MAP_HD, "HD Map"),
     (FINDER_BUTTON, "Group Finder Button"),
+    (EQOA_BUTTON, "EQOA Button"),
     (FEET_ON_SLOPES, "Feet on Slopes"),
     (FOOTPRINTS, "Footprints"),
     (WERE_FORM_ARMOR, "Were Form Armor"),
@@ -3821,6 +3831,9 @@ pub(crate) const TOWN_MAP: i32 = 342;
 /// Group Finder Button's (the owner's of 2026-12-28, on by default): the
 /// group finder's icon in the minimap's corner, on UI's Map page.
 pub(crate) const FINDER_BUTTON: i32 = 344;
+/// EQOA Button's (jibrish, 2027-01-01, on by default): the PC interface's button for
+/// everything and its slots (`eqoamenu`), on HUD's HUD Layout page; the Controller has none.
+pub(crate) const EQOA_BUTTON: i32 = 345;
 /// HD Map's (Heirloom 4576, off by default): the map's zone pictures at
 /// twice the detail, on UI's Map page.
 pub(crate) const MAP_HD: i32 = 488;
@@ -4155,7 +4168,7 @@ const ALL_CATEGORIES: [Category; 52] = [
     // HUD: its layout, its size and sharpness, the spell and utility bars,
     // the windows of the player's own state, the group's and raid's bars, the
     // target's box, the name plates and the PC mouse pointer
-    Category { name: "HUD Layout", items: &[76, HUD_SAVE, HUD_PROFILE, 77], note: Note::Hud, folder: F_HUD },
+    Category { name: "HUD Layout", items: &[EQOA_BUTTON, 76, HUD_SAVE, HUD_PROFILE, 77], note: Note::Hud, folder: F_HUD },
     Category { name: "Size & Sharpness", items: &[HUD_SCALE, 40, 30], note: Note::None, folder: F_HUD },
     Category { name: "Action Bars", items: ACTION_BARS, note: Note::Hud, folder: F_HUD },
     Category { name: "Status Windows", items: &[83, BUFF_TIMERS, BLOOD_COUNT, STAT_WINDOW, STAT_MAXES, POINT_POPUPS, FACTION_TRACK, FACTION_TRACK_STYLE], note: Note::Faction, folder: F_HUD },
@@ -4253,6 +4266,7 @@ fn category(i: usize) -> Category {
     let pc = crate::settings::pc_mode();
     cat.items = match cat.name {
         "Mouse" if !pc => &[],
+        "HUD Layout" if !pc => &[76, HUD_SAVE, HUD_PROFILE, 77],
         "Action Bars" if pc => ACTION_BARS_PC,
         "Action Bars" => ACTION_BARS_PAD,
         "Chat Window" if pc => CHAT_WINDOW_PC,
@@ -4658,6 +4672,7 @@ fn value_text(vui: &Vui, item: i32) -> Option<Vec<u16>> {
         87 => wide(c.map_pointer.name()),
         91 => on_off(c.minimap_scroll),
         FINDER_BUTTON => on_off(c.finder_button),
+        EQOA_BUTTON => on_off(c.eqoa_button),
         43 => on_off(c.map_markers),
         44 => on_off(c.quest_helper),
         45 => on_off(c.quest_tracker),
@@ -7677,7 +7692,7 @@ mod tests {
                 vec!["Ability Bars", "Item Quickbars", "Stacked Spell Bars", "Spell Bar Layout", "Utility Bar Layout", "Item Slot Icons", "Spell Bar Opacity", "Spell Cooldowns", "Hold to Scroll"]
             };
             let mut hud = vec![
-                ("HUD Layout", vec!["Move HUD", "Save HUD Layout", "Load HUD Layout", "Reset HUD Layout"]),
+                ("HUD Layout", if pc { vec!["EQOA Button", "Move HUD", "Save HUD Layout", "Load HUD Layout", "Reset HUD Layout"] } else { vec!["Move HUD", "Save HUD Layout", "Load HUD Layout", "Reset HUD Layout"] }),
                 ("Size & Sharpness", vec!["HUD Size", "HUD Art Filter", "Text Filter"]),
                 ("Action Bars", bars),
                 ("Status Windows", if pc { vec!["Buff Window", "Buff Timers", "Blood Count", "Stat Window", "Stat Maximums", "Point Popups", "Faction Tracker", "Faction Tracker Style"] } else { vec!["Buff Window", "Buff Timers", "Blood Count", "Stat Window", "Stat Maximums", "Point Popups", "Faction Tracker", "Faction Tracker Style", "Bar Counts"] }),

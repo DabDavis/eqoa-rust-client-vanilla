@@ -239,7 +239,7 @@ impl Piece {
             Piece::Chat2 => "Chat Tab 2",
             Piece::Chat3 => "Chat Tab 3",
             Piece::Chat4 => "Chat Tab 4",
-            Piece::Settings => "Settings",
+            Piece::Settings => "EQOA Button",
             Piece::Breath => "Breath",
             Piece::QuickMenus => "Quick Bars",
             Piece::SpellBars => "Spell Bars",

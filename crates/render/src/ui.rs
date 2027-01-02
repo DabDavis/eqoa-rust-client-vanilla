@@ -747,6 +747,9 @@ struct Texture {
     filtered: wgpu::BindGroup,
     /// A font's (`add_font`).
     font: bool,
+    /// A picture of the client's own, larger than it is drawn: its texels mixed
+    /// under every `HudFilter` (`set_smooth`).
+    smooth: bool,
     width: u32,
     height: u32,
 }
@@ -1220,7 +1223,7 @@ impl Ui {
         };
         let (bg, filtered) = (bind(&self.sampler), bind(&self.filtering));
         let (width, height) = logical;
-        self.textures.push(Texture { _picture: picture, bg, filtered, font, width, height });
+        self.textures.push(Texture { _picture: picture, bg, filtered, font, smooth: false, width, height });
         self.textures.len() - 1
     }
 
@@ -1235,12 +1238,21 @@ impl Ui {
         }
     }
 
+    /// Texture `tex` drawn with its texels mixed whatever the HUD's filter: a picture of
+    /// the client's own made larger than it is drawn, which the nearest texel would thin.
+    pub fn set_smooth(&mut self, tex: usize) {
+        if let Some(t) = self.textures.get_mut(tex) {
+            t.smooth = true;
+        }
+    }
+
     /// `replace_texture` by a picture already on the card.
     pub fn replace_picture(&mut self, device: &wgpu::Device, tex: usize, picture: Arc<Picture>) {
         let Some(t) = self.textures.get(tex) else { return };
-        let (logical, font) = ((t.width, t.height), t.font);
+        let (logical, font, smooth) = ((t.width, t.height), t.font, t.smooth);
         let at = self.add_picture_as(device, logical, picture, font);
-        let t = self.textures.pop().expect("just added");
+        let mut t = self.textures.pop().expect("just added");
+        t.smooth = smooth;
         debug_assert_eq!(at, self.textures.len());
         self.textures[tex] = t;
     }
@@ -1453,6 +1465,7 @@ impl Ui {
             // scale's pixel centres then on their texels' (the nearest texel)
             let t = &self.textures[q.tex];
             let (q, bias) = match (t.font, hud) {
+                _ if t.smooth => (*q, 0.0),
                 (true, _) => (ringed(q, t.width, t.height), 0.0),
                 (false, HudFilter::Sharp) => (*q, 0.0),
                 (false, HudFilter::Nearest) => (*q, SAMPLE_BIAS),
@@ -1488,6 +1501,7 @@ impl Ui {
             // a font's quads through its filter, the rest through the HUD's
             let t = &self.textures[tex];
             let (pipelines, bg, filter) = match (t.font, text_filter(), hud) {
+                _ if t.smooth => (&self.smooth, &t.filtered, 2),
                 (true, TextFilter::Sharp, _) => (&self.sharp, &t.filtered, 1),
                 (true, TextFilter::Smooth, _) => (&self.smooth, &t.filtered, 2),
                 (false, _, HudFilter::Sharp) => (&self.art_sharp, &t.filtered, 3),

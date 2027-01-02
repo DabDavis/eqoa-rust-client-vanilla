@@ -242,6 +242,7 @@ mod memoryboard;
 mod groupfinder;
 mod chess;
 mod finderwelcome;
+mod eqoamenu;
 mod tutorial;
 mod guildfinder;
 mod memoryform;

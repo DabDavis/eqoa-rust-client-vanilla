@@ -725,6 +725,17 @@ pub fn shot_with(
                     eprintln!("mouse {step}: Move HUD's {}", if took { "(taken)" } else { "(not taken)" });
                     continue;
                 }
+                // `eqoa press|move|release X Y`: the left button on the EQOA
+                // button and its panel (`eqoamenu`), as the window gives it
+                if let (Some(rest), Some(p)) = (step.strip_prefix("eqoa "), play.as_mut()) {
+                    let words: Vec<&str> = rest.split_whitespace().collect();
+                    let num = |i: usize| words.get(i).and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.0);
+                    let at = [num(1), num(2)];
+                    p.pointer = Some((at[0].into(), at[1].into()));
+                    let took = words[0] != "move" && p.eqoa_mouse(false, words[0] == "press", at, (w, h));
+                    eprintln!("mouse {step}: the EQOA button's {}", if took { "(taken)" } else { "(not taken)" });
+                    continue;
+                }
                 // `click @<name>`: at the creature called that, where it is drawn
                 let mut step = step.clone();
                 // `linkclick [k]`: at the newest item link the chat box drew, or
@@ -4386,6 +4397,7 @@ impl App {
         }
         if let Some(p) = self.play.as_mut() {
             p.chat_let_go();
+            p.eqoa_let_go();
         }
         if let Some(line) = self.arrival.lost(Instant::now()) {
             crate::say(&line);
@@ -4720,7 +4732,14 @@ impl App {
     /// the dispatch below the player's keys (`keyboard`), as a controller's.
     fn pad_rows(&mut self, el: &ActiveEventLoop, rows: &[(usize, bool)]) {
         for &(row, down) in rows {
-            let Some(&key) = crate::binds::ROWS.get(row).and_then(|r| r.keys.first()) else { continue };
+            let Some(&key) = crate::binds::ROWS.get(row).and_then(|r| r.keys.first()) else {
+                // a window's row, which has no key of its own (the EQOA menu's)
+                if let (true, Some(msg), Some(p)) = (down, crate::binds::menu_of(row), self.play.as_mut()) {
+                    p.keyboard = false;
+                    p.menu_key(msg);
+                }
+                continue;
+            };
             if crate::input::trace() {
                 crate::say(&format!("[pad] {}'s button {}: {key}", crate::binds::ROWS[row].id, if down { "down" } else { "up" }));
             }
@@ -8490,6 +8509,14 @@ impl App {
             self.grab_pointer(false);
             return;
         }
+        // Escape with the EQOA button's panel up (`eqoamenu`): it closes, and
+        // nothing more
+        if event.state == ElementState::Pressed
+            && event.logical_key == Key::Named(NamedKey::Escape)
+            && self.play.as_mut().is_some_and(|p| p.typing.is_none() && p.eqoa_escape())
+        {
+            return;
+        }
         // Escape with an item link's window up (`itemlink`), in play, the
         // chat box's history or beside a creature's words: the newest closes,
         // and nothing more
@@ -8527,9 +8554,7 @@ impl App {
         // the dye picker's colour typed: its digits are no layout's keys, but
         // the number pad's own
         let typing = typing
-            || crate::onehand::on()
-                && self.play.as_ref().is_some_and(|p| p.dyepick_owns())
-                && matches!(&event.logical_key, Key::Character(c) if c.len() == 1 && c.chars().all(|c| c.is_ascii_hexdigit()))
+            || matches!(&event.logical_key, Key::Character(c) if self.play.as_ref().is_some_and(|p| p.dyepick_types(c)))
                 && event.code.and_then(crate::onehand::number_pad_name).is_none();
         let kname = self.key_name(&event, capturing.is_some(), typing);
         if let Some(p) = self.play.as_mut()
@@ -8801,6 +8826,7 @@ impl App {
                 self.grab_pointer(false);
                 if let Some(p) = self.play.as_mut() {
                     p.chat_let_go();
+                    p.eqoa_let_go();
                     p.hud_release();
                     p.map.let_go();
                     p.map.mini_hover(None);
@@ -8826,6 +8852,14 @@ impl App {
                     return;
                 }
                 if self.walker.is_some() {
+                    // the EQOA button, its slots and its panel (`eqoamenu`); a
+                    // press while the mouse looks or runs is none of theirs
+                    if (!down || self.mouse.idle())
+                        && let (Some(p), Some(g)) = (self.play.as_mut(), self.gfx.as_ref())
+                        && p.eqoa_mouse(button == MouseButton::Right, down, at, g.hud_size())
+                    {
+                        return;
+                    }
                     // Move HUD (`hudlayout`): the left button on a piece drags
                     // it, on the bar's buttons presses them; none of it the
                     // mouse's gesture
@@ -9036,6 +9070,35 @@ impl App {
                             }
                         }
                         continue;
+                    }
+                    // `key <name>`: through the player's own keys, as a keyboard's
+                    // (alt+b: held with it); `mouse X Y`, `press l|r`, `release l|r`:
+                    // the window's own mouse events, at its pixels
+                    let words: Vec<&str> = key.split_whitespace().collect();
+                    let device = winit::event::DeviceId::dummy();
+                    let id = self.gfx.as_ref().map(|g| g.window.id());
+                    match (words.as_slice(), id) {
+                        (["key", name], _) => {
+                            let (held, base) = crate::binds::split_combo(name);
+                            let was = std::mem::replace(&mut self.mods, held);
+                            for down in [true, false] {
+                                self.key_input(el, KeyIn::named(base, down), false);
+                            }
+                            self.mods = was;
+                            continue;
+                        }
+                        (["mouse", x, y], Some(id)) => {
+                            let at = [x, y].map(|v| v.parse().unwrap_or(0.0));
+                            self.window_event(el, id, WindowEvent::CursorMoved { device_id: device, position: winit::dpi::PhysicalPosition::new(at[0], at[1]) });
+                            continue;
+                        }
+                        ([how @ ("press" | "release"), side], Some(id)) => {
+                            let state = if *how == "press" { ElementState::Pressed } else { ElementState::Released };
+                            let button = if *side == "r" { MouseButton::Right } else { MouseButton::Left };
+                            self.window_event(el, id, WindowEvent::MouseInput { device_id: device, state, button });
+                            continue;
+                        }
+                        _ => {}
                     }
                     self.keyboard(el, KeyIn::named(&key, true));
                     self.keyboard(el, KeyIn::named(&key, false));
