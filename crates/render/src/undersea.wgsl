@@ -159,6 +159,13 @@ fn shafts(dir: vec3<f32>) -> f32 {
     return mix(0.35, min(c * c * c * 1.5, 2.2), smoothstep(0.03, 0.35, length(a)));
 }
 
+// How much of the shafts is seen along `dir`, `low` units under the surface:
+// toward the sun only, none to the side of it or behind, and less the deeper,
+// a third at 12 units and next to nothing at 40.
+fn shaft_light(dir: vec3<f32>, low: f32) -> f32 {
+    return smoothstep(0.25, 0.95, dot(dir, under.sun_dir.xyz)) * exp(-max(low, 0.0) * 0.09) * under.sun_dir.w;
+}
+
 @fragment
 fn fs_dim(v: Whole) -> @location(0) vec4<f32> {
     let r = ray_at(v);
@@ -266,8 +273,7 @@ fn fs_haze(v: Whole) -> @location(0) vec4<f32> {
     if (under.takes.w * under.sun_dir.w > 0.01) {
         let much = 1.0 - exp(-through * 0.055);
         let low = max(under.eye.y - r.dir.y * min(through, 14.0) * 0.6, 0.0);
-        let phase = 0.30 + 0.75 * toward * toward * toward;
-        light += under.sun.rgb * mix(under.shallow.rgb, vec3<f32>(1.0), 0.45) * (shafts(r.dir) * much * exp(-low * 0.045) * phase * 0.55 * under.takes.w * under.sun_dir.w);
+        light += under.sun.rgb * mix(under.shallow.rgb, vec3<f32>(1.0), 0.45) * (shafts(r.dir) * much * shaft_light(r.dir, low) * 0.58 * under.takes.w);
     }
     var alpha = 0.0;
     if (r.surface) {
@@ -350,6 +356,7 @@ fn fs_speck(s: Speck) -> @location(0) vec4<f32> {
     if (soft < 0.004 || length(point_at(uv, depth_at(uv))) < length(s.rel)) {
         discard;
     }
-    let sunny = 0.55 + 1.6 * shafts(normalize(s.rel)) * under.sun_dir.w;
+    let dir = normalize(s.rel);
+    let sunny = 0.55 + 1.6 * shafts(dir) * shaft_light(dir, under.eye.y - s.rel.y);
     return vec4<f32>((under.shallow.rgb * 0.8 + under.sun.rgb * 0.35) * soft * sunny, 0.0);
 }
