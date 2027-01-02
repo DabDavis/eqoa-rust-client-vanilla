@@ -603,3 +603,40 @@ fn offline_support_form_png() {
         crate::texpack::write_png(&out.join(format!("{name}.png")), size.0, size.1, &world.pixels(&mut p, size)).unwrap();
     }
 }
+
+/// Spell merchants under their titles, each title the server's second body (its
+/// NPC's at 1.25 of its size, unseen, not selectable); then the same with the
+/// titles left plates, as they were drawn before `take_titles`.
+#[test]
+#[ignore = "manual offline GPU fixture: requires local disc and output directory"]
+fn offline_npc_titles_png() {
+    let (mut lib, src, output) = offline_assets();
+    crate::settings::testing::reset(false);
+    crate::settings::set_ui_mode(true).unwrap();
+    let row = [
+        ("Chemist Falen", "Alchemist Spells 1-20", [4955.0, 17042.0]), ("Chemist Christoph", "Alchemist Spells 24-34", [4957.2, 17042.4]),
+        ("Merchant Coridon", "Enchanter Spells 1-20", [4959.6, 17040.0]), ("Keeper Ithia", "SK Spells 24-49", [4962.6, 17037.0]),
+        ("Merchant Morian", "Rogue Spells 24-49", [4953.0, 17032.0]),
+    ];
+    for (name, small) in [("titles-before", false), ("titles-after", true)] {
+        let mut p = fixture_play();
+        p.session.conn = None;
+        p.session.drdp = drdp::Drdp::create_client(drdp::Addr { ip: [127, 0, 0, 1], port: 5000 }, p.session.now());
+        let like = p.entities.slots[1].clone().unwrap();
+        for (k, (npc, title, at)) in row.iter().enumerate() {
+            for (n, (words, scale)) in [(npc, 1.0), (title, 1.25)].into_iter().enumerate() {
+                let mut e = like.clone();
+                e.id = 0x200 + (2 * k + n) as u32;
+                e.pos = [at[0], 57.7, at[1]];
+                e.actor_pos = e.pos;
+                (e.scale, e.model, e.drawn_model) = (scale, crate::viewer::HUMAN as u32, crate::viewer::HUMAN as u32);
+                e.p18 = u8::from(n == 0 || !small);
+                let c = e.creature.as_mut().unwrap();
+                (c.name, c.p256, c.flags262) = (words.to_string(), 1, n as u8);
+                p.entities.slots[1 + 2 * k + n] = Some(e);
+            }
+        }
+        let script = crate::viewer::Script { ms: 1000, controls: Default::default() };
+        crate::viewer::shot_with(&mut lib, &src, None, Some(script), (1280, 720), output.join(format!("{name}.png")).to_str().unwrap(), Some(p)).expect("the titles");
+    }
+}
