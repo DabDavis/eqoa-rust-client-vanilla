@@ -120,7 +120,9 @@ impl Waves {
 
     /// One frame at scene time `time` (ms), the player's feet at `at`.
     pub fn frame(&mut self, world: &mut World<Ee>, at: Vec3, f: &Falling, loading: bool, time: i64) {
-        if !crate::settings::client().improved_water || loading {
+        // (Underwater Life asks it where the sea is)
+        let c = crate::settings::client();
+        if !(c.improved_water || c.underwater_life != crate::sealife::OFF) || loading {
             if self.stepped.is_some() {
                 self.forget();
             }
@@ -257,6 +259,11 @@ impl Waves {
         let asked = self.known.iter().flatten().count();
         let wet = self.known.iter().flatten().filter(|k| k.1.is_some_and(|d| d.0 > 0.3)).count();
         format!("waves: storm {:.2}, {asked} cells asked, {wet} water, {} open, the sea at {:?}", self.strength.unwrap_or(0.0), self.open.iter().filter(|&&o| o > 127).count(), self.level)
+    }
+
+    /// The open sea's height near, where it has been found.
+    pub fn level(&self) -> Option<f32> {
+        self.level
     }
 
     /// The waves to draw, if there are any.

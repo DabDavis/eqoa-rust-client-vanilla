@@ -267,7 +267,7 @@ impl Preset {
         let l = self.look();
         // the additions no other preset touches, off too in the game's own look
         let c = match self {
-            Preset::Original => ClientOptions { advanced_weather: 0, footprints: false, ps2_fog: true, ps2_particles: true, ..c },
+            Preset::Original => ClientOptions { advanced_weather: 0, underwater_life: 0, footprints: false, ps2_fog: true, ps2_particles: true, ..c },
             _ => c,
         };
         ClientOptions {
@@ -532,7 +532,7 @@ mod tests {
     /// draws them, every addition off. Low stays everything off.
     #[test]
     fn original_is_the_ps2_games_look() {
-        let added = ClientOptions { advanced_weather: 2, footprints: true, ps2_fog: false, ps2_particles: false, ..Preset::Ultra.apply(ClientOptions::default()) };
+        let added = ClientOptions { advanced_weather: 2, underwater_life: 2, footprints: true, ps2_fog: false, ps2_particles: false, ..Preset::Ultra.apply(ClientOptions::default()) };
         assert_eq!(Preset::of(&added), Some(Preset::Ultra), "the control: those four are no other preset's rows");
         // the defaults are the game's but for how many are drawn and the feet
         let game = ClientOptions {

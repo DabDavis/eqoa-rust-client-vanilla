@@ -5,6 +5,16 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2027-01-01 · Under the water
+
+- **Dive, and it looks like a sea.** With Improved Water on, you now see the surface from below, with the sky in a round window overhead. Shafts of sun come down, light dances on the
+  bottom, and you can see much farther than before.
+- **Underwater Life, a new row** in Options > Extended > Graphics > Effects: Off, Light or Full. Schools of fish, lone hunters, rays and jellyfish swim in the sea, with kelp, sea grass, crabs, lobsters
+  and starfish below them. Rivers and lakes have their own fish and weed.
+- Fish swim off when you come close and gather again once you leave. Kelp bends out of your way.
+- It is all scenery: nothing there can be targeted, fought, caught or bumped into. It is off until you turn it on.
+- Not in VR yet.
+
 ## 2027-01-01 · Improved Water: wakes, ripples and storm waves
 
 - **The water now answers to you.** With Improved Water on, every stroke, kick and step stirs the water where it lands, throws up drops and leaves churned water and a rippling wake,

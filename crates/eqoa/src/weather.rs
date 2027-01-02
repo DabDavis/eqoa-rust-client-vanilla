@@ -140,6 +140,10 @@ pub struct Weather {
     pub waves: crate::waves::Waves,
     /// what moves in the water, and the rain and the sun on it (`ripples`)
     pub ripples: crate::ripples::Water,
+    /// the water the eye is in (`undersea`)
+    undersea: crate::undersea::Undersea,
+    /// the life in the water (`sealife`)
+    pub life: crate::sealife::SeaLife,
     /// the last `frame`'s eye, and where it looks
     eye: glam::Vec3,
     looks: glam::Vec3,
@@ -227,6 +231,8 @@ impl Weather {
             tempest: Default::default(),
             waves: Default::default(),
             ripples: Default::default(),
+            undersea: Default::default(),
+            life: Default::default(),
             eye: glam::Vec3::ZERO,
             looks: glam::Vec3::Z,
         };
@@ -285,6 +291,7 @@ impl Weather {
         self.tempest.forget();
         self.waves.forget();
         self.ripples.forget();
+        self.life.forget();
         if let Some(g) = &world.grid {
             self.atm.set_sky(&g.profile_blend(&eye.position), true);
             self.first = false;
@@ -308,6 +315,17 @@ impl Weather {
             done += 1;
         }
         ops.drain(..done);
+    }
+
+    /// The water the eye at `eye` is in, if it is in any (`undersea`), at
+    /// scene time `now` (ms), in world `land`.
+    pub fn under(&mut self, world: &mut World<Ee>, eye: glam::Vec3, land: Option<i32>, now: i64) -> Option<render::undersea::Under> {
+        let sea = self.waves.sea();
+        let rough = sea.as_ref().map_or(0.0, |s| s.strength);
+        let level = crate::undersea::sea_level(land, sea.and_then(|s| s.level)).map(|l| (l, rough));
+        let clouds = self.atm.overcast_interp().0.clamp(0.0, 1.0);
+        let sunny = (1.0 - 0.75 * clouds) * (1.0 - 1.2 * (rough - 0.2).max(0.0)).max(0.05) * self.outdoors.intensity.0.clamp(0.0, 1.0);
+        self.undersea.frame(world, eye, level, sunny, now)
     }
 
     pub fn describe(&self) -> String {

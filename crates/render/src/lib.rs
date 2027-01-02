@@ -54,6 +54,8 @@ pub mod text;
 pub mod trimart;
 pub mod trimglow;
 pub mod ui;
+pub mod sealife;
+pub mod undersea;
 mod water;
 pub use water::{RIPPLE_CELL, RIPPLE_CELLS, Ripples, SEA_CELL, SEA_CELLS, Sea};
 
@@ -875,6 +877,9 @@ pub struct GpuModel {
     /// Its instances' vertex colours are a zone's baked lighting (colour
     /// buffers): Dynamic Lighting adds no fixed light on it (`lit`).
     pub baked: bool,
+    /// Part of the ground itself (`upload_ground`): its blended layers go under
+    /// the haze of the water the eye is in (`undersea`), not over it.
+    pub ground: bool,
     /// Casts into Sun Shadows' and Light Shadows' maps while it is drawn
     /// (`sunshadow`, `lightshadow`); true unless cleared: `eqoa` clears it on
     /// a Wisp's body and everything it wears and holds (`wisp`), whose shadow
@@ -1799,6 +1804,15 @@ pub struct Renderer {
     pub sea: Option<Sea>,
     /// The ripples of what moves in Improved Water (`water`).
     pub ripples: Ripples,
+    /// The water the eye is in, while it is (`undersea`; Improved Water's),
+    /// what draws it, and whether its surface is in this frame's depth.
+    pub under: Option<undersea::Under>,
+    undersea: Option<undersea::Undersea>,
+    lidded: std::cell::Cell<bool>,
+    /// The life in the water this frame (`sealife`), and what draws it once
+    /// its art is given (`set_sealife`).
+    pub life: sealife::Life,
+    sealife: Option<sealife::Sealife>,
     format: wgpu::TextureFormat,
     /// Labels (name plates), once a font is set.
     pub text: Option<text::Text>,
@@ -2326,6 +2340,11 @@ impl Renderer {
             wetness: 0.0,
             sea: None,
             ripples: Default::default(),
+            under: None,
+            undersea: None,
+            lidded: Default::default(),
+            life: Default::default(),
+            sealife: None,
             format,
             text: None,
             ui: None,
@@ -2836,7 +2855,7 @@ impl Renderer {
     /// receiving ground or enter collision and ray acceleration structures.
     pub fn upload_ground(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, m: &esf::Model, textures: &Textures, blades: bool) -> GpuModel {
         let mut gpu = self.upload_with(device, queue, m, &[IDENTITY], textures, if blades { -3.0 } else { -2.0 });
-        gpu.casts = false;
+        (gpu.casts, gpu.ground) = (false, true);
         gpu
     }
 
@@ -2960,6 +2979,7 @@ impl Renderer {
             level: Some(0),
             lod_dists: m.lod_dists.clone(),
             baked: false,
+            ground: false,
             casts: true,
             world: std::cell::Cell::new(sunshadow::world_box((lo, hi), m.skinned, instances)),
             core: std::cell::Cell::new(sunshadow::world_box((lo, hi), false, instances)),
@@ -3549,7 +3569,13 @@ impl Renderer {
         // Improved Sky (`skyglow`): the world's frame only, under a sky
         let sky_look = skyglow::look().filter(|_| self.skyglow.is_some() && view.sky_view_proj.is_some() && rect.is_none());
         if rect.is_none() {
-            self.storm.set(view.fog.filter(|_| view.storm_fog > 0.0).map(|(n, f, c)| (n, f.max(n + 1e-3), view.storm_fog.min(1.0), c)));
+            let storm = view.fog.filter(|_| view.storm_fog > 0.0).map(|(n, f, c)| (n, f.max(n + 1e-3), view.storm_fog.min(1.0), c));
+            // (and in the water behind its haze: what of it there is at 45)
+            let deep = self.under.filter(|_| self.draws_undersea()).map(|u| {
+                let [_, deep, shallow] = undersea::haze(&u, view).map(|c| Vec3::new(c[0], c[1], c[2]));
+                (0.0, 45.0, 0.85, deep.lerp(shallow, 0.3))
+            });
+            self.storm.set(storm.or(deep));
         }
         let time = self.time();
         let uniform = FrameUniform {
@@ -3768,7 +3794,14 @@ impl Renderer {
         // the seconds in doubles, for Advanced Weather and the storm's waves:
         // hours in, a float's step is a drop's
         let clock = self.clock();
-        let copy = match self.water.as_ref().filter(|_| wet_seen) {
+        // (the eye in the water: its haze goes by the copy's depth, `undersea`)
+        let under = self.water_on && rect.is_none() && self.under.is_some();
+        // and under its surface, which is then the haze's to draw
+        let below = under && self.undersea.is_some() && self.under.is_some_and(|u| u.level > view.eye.y);
+        if rect.is_none() {
+            self.lidded.set(false);
+        }
+        let copy = match self.water.as_ref().filter(|_| wet_seen || under) {
             Some(w) => {
                 let ready = if rect.is_none() { w.ready_for(target, depth) } else { None };
                 let (frame, copy) = ready.unwrap_or(((1, 1), (1, 1)));
@@ -3802,7 +3835,7 @@ impl Renderer {
                     mirror,
                     sea: self.sea.as_ref().filter(|s| s.strength > 0.0).map_or_else(bytemuck::Zeroable::zeroed, |s| s.uniform(clock, w.light)),
                     touched: [self.ripples.mid[0], self.ripples.mid[1], self.ripples.plane.unwrap_or(0.0) - view.eye.y, (self.ripples.any && self.ripples.plane.is_some()) as i32 as f32],
-                    weather: [self.ripples.rain, self.ripples.sun, self.sea.as_ref().and_then(|s| s.level).map_or(-1e9, |h| h - view.eye.y), 0.0],
+                    weather: [self.ripples.rain, self.ripples.sun, self.sea.as_ref().and_then(|s| s.level).map_or(-1e9, |h| h - view.eye.y), (below && ready.is_some()) as i32 as f32],
                     fine: water::layers(self.clock(), [view.eye.x, view.eye.z]),
                 };
                 pieces::write(queue, &w.uniform, 0, bytemuck::bytes_of(&u));
@@ -3837,8 +3870,36 @@ impl Renderer {
         // the draws before this pass began
         let mut from = 0;
         let mut cmds = Vec::new();
-        for deferred in [false, true] {
-            if deferred && (ao || copy || gi.is_some() || storm) {
+        // what lives in the water, last of the opaque (`sealife`)
+        // (what is seen through, after the haze)
+        let hazed = under && copy && self.undersea.is_some();
+        let alive = self.sealife.as_ref().filter(|_| rect.is_none() && self.life.any());
+        if let Some(s) = alive {
+            s.ready(queue, &self.life, view, clock, self.under.filter(|_| hazed).map(|u| undersea::haze(&u, view)));
+        }
+        // (with the eye in the water the second is two: what blends of the
+        // ground itself under its haze, and the rest over it)
+        for (deferred, over) in [(false, false), (true, false), (true, true)] {
+            if over {
+                let (Some(s), Some(w), Some(u)) = (self.undersea.as_ref().filter(|_| hazed), self.water.as_ref(), &self.under) else { break };
+                drop(pass);
+                pieces::cut(encoder, draws - from);
+                // the water round the eye, over all that is solid (`undersea`)
+                s.draw(queue, encoder, target, w, u, view, &self.ripples, clock);
+                pass = Self::models_on(encoder, "models, blended in the water", target, depth);
+                from = draws;
+                if below {
+                    s.lid(&mut pass);
+                    self.lidded.set(true);
+                }
+                if let Some(s) = alive {
+                    draws += s.draw(&mut pass, &[true]);
+                }
+            }
+            if deferred && !over && let Some(s) = alive {
+                draws += s.draw(&mut pass, if hazed { &[false] } else { &[false, true] });
+            }
+            if deferred && !over && (ao || copy || gi.is_some() || storm) {
                 let mut marked = 0;
                 if let Some(pipeline) = staged.and_then(|_| self.tempest.mask()) {
                     // the bodies marked, so the storm's ground is not taken for
@@ -3888,6 +3949,11 @@ impl Renderer {
             for item in items {
                 // (a long pass goes on in another, over what this one drew,
                 // so that no piece of the frame is long: `pieces`)
+                // the ground's, the plants' on it and the sky's, or who is there
+                let under = !matches!(item, Draw::Model(m) if !m.ground && !m.sky);
+                if hazed && deferred && under == over {
+                    continue;
+                }
                 if draws - from >= pieces::LONG && rect.is_none() && pieces::splits() {
                     drop(pass);
                     pieces::cut(encoder, draws - from);
@@ -4895,6 +4961,56 @@ impl Renderer {
         }
     }
 
+    /// What draws the life in the water, made of `art` or (`None`) let go.
+    pub fn set_sealife(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, art: Option<&sealife::Art>) {
+        self.sealife = match art {
+            Some(a) if !self.refused.contains(&SEALIFE) => guarded(device, &self.ahead, &mut self.refused, &mut self.refusals, SEALIFE, || Some(sealife::Sealife::new(device, queue, self.format, a))),
+            _ => None,
+        };
+    }
+
+    pub fn has_sealife(&self) -> bool {
+        self.sealife.is_some()
+    }
+
+    /// Whether the device would not take it (`guarded`).
+    pub fn sealife_refused(&self) -> bool {
+        self.refused.contains(&SEALIFE)
+    }
+
+    /// The creatures and plants drawn in the last frame, and their triangles.
+    pub fn sealife_drawn(&self) -> (u32, u32) {
+        self.sealife.as_ref().map_or((0, 0), |s| s.drawn.get())
+    }
+
+    /// The depth put back as it was where the surface over the eye went in it
+    /// (`undersea`): after all that blends, before the name plates.
+    pub fn end_undersea(&self, encoder: &mut wgpu::CommandEncoder, depth: &wgpu::TextureView) {
+        if let Some(s) = self.undersea.as_ref().filter(|_| self.lidded.take()) {
+            s.unlid(encoder, depth);
+        }
+    }
+
+    /// Whether the last `draw` was from under the surface of Improved Water,
+    /// which then hides the sky's own sprites.
+    pub fn submerged(&self) -> bool {
+        self.lidded.get()
+    }
+
+    /// Whether the water is drawn from under it: Improved Water is on, and its
+    /// pipelines for it are made.
+    pub fn draws_undersea(&self) -> bool {
+        self.water_on && self.undersea.is_some()
+    }
+
+    /// Its pipelines, where not made yet or refused: with Improved Water
+    /// turned on, so that the first dive waits for none.
+    fn make_undersea(&mut self, device: &wgpu::Device) {
+        if self.undersea.is_none() && !self.refused.contains(&UNDERSEA) {
+            self.undersea = guarded(device, &self.ahead, &mut self.refused, &mut self.refusals, UNDERSEA, || Some(undersea::Undersea::new(device, self.format)));
+        }
+    }
+
     /// Whether the device would not take Advanced Weather (`guarded`).
     pub fn tempest_refused(&self) -> bool {
         self.refused.contains(&TEMPEST)
@@ -4985,6 +5101,11 @@ impl Renderer {
             }
         }
         self.make_water(device);
+        if on {
+            self.make_undersea(device);
+        } else if let Some(s) = &self.undersea {
+            s.release();
+        }
     }
 
     /// Whether Improved Water is on (`set_water`).
@@ -4996,6 +5117,7 @@ impl Renderer {
     /// made with that lighting then, but when it is next turned on.
     pub fn forget_water(&mut self) {
         if self.water.take().is_some() {
+            self.undersea = None;
             self.water_on = false;
             self.water_gen += 1;
         }
@@ -5008,7 +5130,7 @@ impl Renderer {
         let said = self.refusals.len();
         self.set_water(device, queue, true);
         self.forget_water();
-        self.refused.retain(|r| *r != WATER);
+        self.refused.retain(|r| *r != WATER && *r != UNDERSEA);
         self.refusals.truncate(said);
     }
 
@@ -5021,7 +5143,7 @@ impl Renderer {
     /// How many opaque copies Improved Water has made (one a frame some
     /// water was in view), and its textures' bytes.
     pub fn water_copies(&self) -> (u64, u64) {
-        self.water.as_ref().map_or((0, 0), |w| (w.copied.get(), w.capture.as_ref().map_or(0, water::Capture::bytes)))
+        self.water.as_ref().map_or((0, 0), |w| (w.copies.get(), w.capture.as_ref().map_or(0, water::Capture::bytes)))
     }
 
     /// Improved Water's pipelines for Dynamic Lighting, Sun Shadows and
@@ -5297,6 +5419,8 @@ const SHELL: &str = "Aura shells";
 const TRIM: &str = "Trim auras";
 const WATER: &str = "Improved Water";
 const TEMPEST: &str = "Advanced Weather";
+const SEALIFE: &str = "Underwater Life";
+const UNDERSEA: &str = "Improved Water from under it";
 
 /// What `make` makes (a lighting feature's maps, samplers and pipelines),
 /// unless a page's WebGL2 refuses it. A browser's GL driver may refuse a
@@ -5458,8 +5582,9 @@ impl Renderer {
         let usage = color.texture().usage();
         // and Improved Water's copy reads it as a texture (`water`), while
         // the last frame had water in view (the first frame of some has
-        // no copy: its shoreline and the scene's reflection a frame late)
-        let through = (self.fans_read_frame() && !usage.contains(wgpu::TextureUsages::COPY_SRC)) || (self.water_on && self.water_seen.get() && !usage.contains(wgpu::TextureUsages::TEXTURE_BINDING));
+        // no copy: its shoreline and the scene's reflection a frame late),
+        // or while the eye is in it (`undersea`, whichever way it looks)
+        let through = (self.fans_read_frame() && !usage.contains(wgpu::TextureUsages::COPY_SRC)) || (self.water_on && (self.water_seen.get() || self.under.is_some()) && !usage.contains(wgpu::TextureUsages::TEXTURE_BINDING));
         self.curve.set_through(through);
     }
 }
@@ -5549,7 +5674,7 @@ pub fn capture_around(
     renderer.note_frame(&f);
     renderer.prepare_tempest(device, queue, &f, st);
     renderer.draw(queue, &mut enc, st, &f.depth, view, items);
-    if let Some((v, p, batches, textures)) = sky {
+    if let Some((v, p, batches, textures)) = sky.filter(|_| !renderer.submerged()) {
         renderer.draw_sky_billboards(device, queue, &mut enc, st, &f.depth, v, p, batches, textures);
     }
     if let Some((v, p, _, textures)) = particles {
@@ -5559,13 +5684,14 @@ pub fn capture_around(
     // with Edge Smoothing or Glow the plates after their passes (`finish`)
     let finishing = renderer.curve.finishing();
     // and with Advanced Weather after its air
-    let late = finishing || renderer.tempest.over_plates();
+    let late = finishing || renderer.tempest.over_plates() || renderer.under.is_some();
     if !late {
         renderer.draw_plates(device, &mut enc, st, &f.depth, f.size);
     }
     if let Some((v, p, batches, textures)) = particles {
         renderer.draw_billboards_and_shadows(device, queue, &mut enc, st, &f.depth, v, p, batches, textures, view);
     }
+    renderer.end_undersea(&mut enc, &f.depth);
     renderer.draw_tempest(&mut enc, st, &f.depth);
     if late {
         renderer.curve.finish_scene(queue, &mut enc);

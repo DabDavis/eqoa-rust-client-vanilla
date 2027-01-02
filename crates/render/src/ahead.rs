@@ -276,6 +276,10 @@ mod native {
         // with the sun's shadows traced the lights' are too (`lamps_traced`)
         let maps = want.points && !sun.as_ref().is_some_and(|s| s.traced());
         let points = lit.as_ref().filter(|_| maps && on()).and_then(|l| lightshadow::Points::new(device, layouts, l, sun.as_ref(), p.format));
+        if water.is_some() && on() {
+            // (and from under it)
+            crate::undersea::Undersea::new(device, p.format);
+        }
         if let Some(w) = &water {
             for k in 0..4 {
                 if on() {

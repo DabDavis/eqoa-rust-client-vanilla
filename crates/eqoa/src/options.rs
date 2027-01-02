@@ -1668,6 +1668,9 @@ impl WndOptions {
                     TERRAIN_BLENDING => c.terrain_blending = !c.terrain_blending,
                     PROCEDURAL_GRASS => c.procedural_grass = !c.procedural_grass,
                     WET_SURFACES => c.wet_surfaces = !c.wet_surfaces,
+                    // Underwater Life: Off, Light, Full, from the next frame
+                    // (`sealife`)
+                    UNDERWATER_LIFE => c.underwater_life = (c.underwater_life as i32 + d.signum()).rem_euclid(3) as u8,
                     // Advanced Weather: Off, On, Ultra, from the next frame
                     // (`tempest`)
                     ADVANCED_WEATHER => c.advanced_weather = (c.advanced_weather as i32 + d.signum()).rem_euclid(3) as u8,
@@ -2883,6 +2886,7 @@ impl WndOptions {
                 TRACED_REFLECTIONS => Some(reflect_note(&crate::settings::client(), tracer(true))),
                 SPELL_EFFECTS => Some(spell_effects_note(crate::settings::client().spell_effects)),
                 ADVANCED_WEATHER => Some(advanced_weather_note(&crate::settings::client()).to_string()),
+                UNDERWATER_LIFE => Some(underwater_life_note(&crate::settings::client()).to_string()),
                 MATERIAL_DETAIL => {
                     let c = crate::settings::client();
                     Some(if c.material_detail && !c.dynamic_lighting { "Needs Dynamic Lighting" } else { "Relief and highlights" }.to_string())
@@ -3130,6 +3134,17 @@ fn advanced_weather_note(c: &crate::settings::ClientOptions) -> &'static str {
         _ if !(c.dynamic_lighting && c.sun_shadows) => "Best with Sun Shadows",
         _ if c.ray_tracing => "Ray traced storms",
         _ => "Storms lit by the world",
+    }
+}
+
+/// Underwater Life's note: what it is, and that the water over it looks
+/// best as Improved Water.
+fn underwater_life_note(c: &crate::settings::ClientOptions) -> &'static str {
+    match c.underwater_life {
+        0 => "Fish, plants and crabs",
+        _ if !c.improved_water => "Best with Improved Water",
+        1 => "Fewer fish and plants",
+        _ => "Fish, plants and crabs",
     }
 }
 
@@ -3388,6 +3403,7 @@ const EXTENDED_ITEMS: &[(i32, &str)] = &[
     (TARGET_LEVEL, "Target Level"),
     (WEATHER, "Weather"),
     (ADVANCED_WEATHER, "Advanced Weather"),
+    (UNDERWATER_LIFE, "Underwater Life"),
     (WEAPON_SWAP_BACK, "Weapon Swap Back"),
     (R2_CHANNELS, "R2 Changes Channel"),
     (HOLD_SCROLL, "Hold to Scroll"),
@@ -3700,6 +3716,9 @@ const WET_SURFACES: i32 = 492;
 /// Advanced Weather's item (2026-12-26; `ClientOptions::advanced_weather`),
 /// under Weather.
 const ADVANCED_WEATHER: i32 = 540;
+/// Underwater Life's item (2027-01-01; `ClientOptions::underwater_life`),
+/// under Effects (World has all the rows it can).
+const UNDERWATER_LIFE: i32 = 695;
 
 /// Ray Tracing's item (Extended > Graphics > Ray Tracing, 2026-12-07): Sun Shadows traced
 /// on a card that traces rays (`render::rt`). 403, not the next free: 395
@@ -4126,7 +4145,7 @@ const ALL_CATEGORIES: [Category; 52] = [
     // Traced Light, whose Bounce Light it shapes
     Category { name: "Ray Tracing", items: &[RAY_TRACING, TRACED_LIGHT, DARK_PLACES, TRACED_REFLECTIONS], note: Note::Lighting, folder: F_GRAPHICS },
     // what the effect volumes and spells draw, and the weather
-    Category { name: "Effects", items: &[SPELL_EFFECTS, 63, 37, 47, WEATHER, ADVANCED_WEATHER], note: Note::Lighting, folder: F_GRAPHICS },
+    Category { name: "Effects", items: &[SPELL_EFFECTS, 63, 37, 47, WEATHER, ADVANCED_WEATHER, UNDERWATER_LIFE], note: Note::Lighting, folder: F_GRAPHICS },
     // World Distance under Fog: past the game's fog only Fog turned down
     // shows the farther ground
     Category { name: "World", items: &[20, WORLD_DISTANCE, IMPROVED_WATER, CHARACTER_REFLECTIONS, IMPROVED_SKY, 25, ITEM_ART, TERRAIN_BLENDING, WET_SURFACES], note: Note::World, folder: F_GRAPHICS },
@@ -4753,6 +4772,11 @@ fn value_text(vui: &Vui, item: i32) -> Option<Vec<u16>> {
         TERRAIN_BLENDING => on_off(c.terrain_blending),
         PROCEDURAL_GRASS => on_off(c.procedural_grass),
         WET_SURFACES => on_off(c.wet_surfaces),
+        UNDERWATER_LIFE => wide(match c.underwater_life {
+            1 => "Light",
+            2 => "Full",
+            _ => "Off",
+        }),
         ADVANCED_WEATHER => wide(match c.advanced_weather {
             1 => "On",
             2 => "Ultra",
@@ -7639,7 +7663,7 @@ mod tests {
                     ("Display", vec!["Display Mode", "Frame Rate Limit", "VSync", "Brightness", "Max Brightness", "Saturation", "Field of View"]),
                     ("Image Quality", vec!["Texture Filtering", "Edge Smoothing", "Mipmaps"]),
                     ("Lighting & Shadows", vec!["Dynamic Lighting", "Personal Light", "Sun Shadows", "Light Shadows", "Shadow Distance", "HDR Lighting", "Glow", "Material Detail", "Ambient Occlusion"]),
-                    ("Effects", vec!["Spell Effect Limit", "Particle Style", "Ambient Effects", "Ground Fog Style", "Weather", "Advanced Weather"]),
+                    ("Effects", vec!["Spell Effect Limit", "Particle Style", "Ambient Effects", "Ground Fog Style", "Weather", "Advanced Weather", "Underwater Life"]),
                     ("World", vec!["Fog", "World Distance", "Improved Water", "Character Reflections", "Improved Sky", "World Art", "Item Art (ALPHA)", "Terrain Blending", "Wet Surfaces"]),
                     ("Foliage", vec!["Foliage Shown", "Foliage Density", "Foliage Distance", "Foliage Reacts", "Procedural Grass"]),
                     ("Characters", vec!["Characters Shown", "Draw Distance", "Level of Detail", "Round Shadows", "Feet on Slopes", "Footprints", "Were Form Armor"]),
