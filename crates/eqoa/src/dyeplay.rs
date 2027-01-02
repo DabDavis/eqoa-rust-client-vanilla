@@ -101,6 +101,16 @@ impl Play {
         self.mode == MODE
     }
 
+    /// Whether key `name` is a digit of the picker's colour, typed there and not taken for
+    /// the window or the hand's layout it is a key of (B, the EQOA menu's).
+    pub fn dyepick_types(&self, name: &str) -> bool {
+        self.dyepick_owns()
+            && name.len() == 1
+            && name.chars().all(|c| c.is_ascii_hexdigit())
+            && (crate::onehand::on()
+                || matches!(crate::settings::with_hand_binds(|b| b.profile_alias(&name.to_ascii_lowercase(), crate::binds::pc_shortcuts())), crate::binds::Alias::Open(_)))
+    }
+
     /// A key for the picker, handled with the next HUD frame.
     pub fn dyepick_key(&mut self, key: i32, down: bool) {
         self.dyepick.keys.push((key, down));

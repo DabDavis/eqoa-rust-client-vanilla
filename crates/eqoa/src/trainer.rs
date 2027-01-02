@@ -72,6 +72,12 @@ pub struct Data<'a> {
     pub slot_words: &'a [(i32, i64)],
 }
 
+/// The training points that can still be spent: none with every stat at its cap
+/// (`Adjust` takes no point there).
+pub fn to_spend(base: &[i32; 29], p40: i32, p44: i32, bonuses: &[i64; 7]) -> i32 {
+    if STATS.iter().any(|s| base[s.0 as usize] < stat_cap(p44, bonuses, -1)) { p40.max(0) } else { 0 }
+}
+
 impl Data<'_> {
     /// `IsStatHighlighted(class, stat)`.
     fn highlighted(&self, stat: i32) -> bool {

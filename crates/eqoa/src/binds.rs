@@ -229,6 +229,9 @@ pub const ROWS: &[Row] = &[
     row("menu_factions", "Open {1770}", &[], Pad::KeysOnly, MENU_HELP),
     row("menu_summary", "Open {415}: {1772}", &[], Pad::KeysOnly, MENU_HELP),
     row("menu_mail", "Open {515}", &[], Pad::KeysOnly, MENU_HELP),
+    row("menu_groups", "Open Group Finder", &[], Pad::KeysOnly, MENU_HELP),
+    row("menu_eqoa", "EQOA Menu", &[], Pad::None, "Opens a panel with every window in it, and closes it again. A controller has it on no button until you put it on one here."),
+    row("eqoa_button", "EQOA Button: show or hide", &[], Pad::KeysOnly, "Shows or hides the EQOA button and the slots beside it in the PC interface, as Extended's HUD Layout page does, and keeps it."),
     row("back", "{217} (in a window)", &["backspace"], Pad::None, "In a window it is |t {217}. On the map it closes it."),
     row("command", "{927}: /", &["/"], Pad::None, "Opens the chat line with / begun."),
     row("reply", "{534}", &["r"], Pad::None, "Opens the chat line with /reply to the last tell."),
@@ -278,7 +281,7 @@ const BAR_HELP: &str = "Uses the equipped spell in this slot. PC mode defaults 1
 const PC_ACTION_HELP: &str = "Uses the equipped spell in this slot. Memorize it in the spell book and wait for server confirmation. Bind a key or combination such as Shift+1 or Ctrl+2 here.";
 
 /// What a start menu window's row does (`menu_of`).
-const MENU_HELP: &str = "Opens this window straight from play, past the Start menu, and closes it again. No key until you give it one.";
+const MENU_HELP: &str = "Opens this window straight from play, past the Start menu, and closes it again. In the PC interface Inventory is on I, Abilities on K, Quests on J and Group Finder on L until you change them.";
 
 /// The start menu window a row opens: the message its menu entry sends.
 pub fn menu_of(row: usize) -> Option<u32> {
@@ -290,6 +293,9 @@ pub fn menu_of(row: usize) -> Option<u32> {
         "menu_factions" => 0xAA00_0001,
         "menu_summary" => 0x0302_0000,
         "menu_mail" => 0x0B0B_0002,
+        "menu_groups" => crate::groupfinder::MSG_GROUP_FINDER,
+        "menu_eqoa" => crate::eqoamenu::MSG_PANEL,
+        "eqoa_button" => crate::eqoamenu::MSG_BUTTON,
         _ => return None,
     })
 }
@@ -706,6 +712,18 @@ impl Binds {
         if pc {
             if let Some((bar, slot)) = bar_slot(row) {
                 if bar < 2 { return Some(["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"][bar * 5 + slot]); }
+            }
+            // the windows' letters (jibrish, 2027-01-01); the camera, whose keys
+            // those were, has the mouse, Home, End, Page Up and Page Down
+            match ROWS[row].id {
+                "menu_inventory" => return Some("i"),
+                "menu_abilities" => return Some("k"),
+                "menu_quests" => return Some("j"),
+                "menu_groups" => return Some("l"),
+                "menu_eqoa" => return Some("b"),
+                "eqoa_button" => return Some("alt+b"),
+                "look_up" | "look_down" | "look_left" | "look_right" => return None,
+                _ => {}
             }
             if ROWS[row].id.starts_with("target_") && ROWS[row].keys.first().is_some_and(|k| matches!(*k, "1" | "2" | "3" | "4" | "5" | "6")) { return None; }
         }
@@ -2211,12 +2229,12 @@ mod tests {
         assert_eq!(edge.key("1", false, false, false, &b), Some(Sent::Slot(0, 0)), "release follows the press across profile changes");
         edge.clear();
         let row = row_named("bar1_slot1").unwrap();
-        b.bind_key_profile(row, "b", true);
-        assert_eq!(b.profile_alias("b", true), Alias::Slot(0, 0));
+        b.bind_key_profile(row, "y", true);
+        assert_eq!(b.profile_alias("y", true), Alias::Slot(0, 0));
         assert_eq!(b.profile_alias("1", true), Alias::Nothing);
         let loaded = Binds::from_text(&b.to_text());
-        assert_eq!(loaded.profile_alias("b", true), Alias::Slot(0, 0));
-        assert_eq!(loaded.profile_alias("b", false), Alias::Same, "PC edit does not alter controller mode");
+        assert_eq!(loaded.profile_alias("y", true), Alias::Slot(0, 0));
+        assert_eq!(loaded.profile_alias("y", false), Alias::Same, "PC edit does not alter controller mode");
         assert_eq!(loaded, b, "PC changes round trip without replaying controller swaps");
 
         let mut swapped = Binds::default();
@@ -2539,7 +2557,7 @@ mod tests {
         assert_eq!(KeyEdge::default().key("i", true, false, false, &b), Some(Sent::Open(0x0200_0000)));
         assert_eq!(Binds::from_text(&b.to_text()), b);
         let mut pc = Binds::default();
-        assert_eq!(pc.bind_key_profile(inv, "i", true), Moved::Swapped(up));
+        assert_eq!(pc.bind_key_profile(inv, "i", true), Moved::Already, "its own there (`profile_default`)");
         assert_eq!(Binds::from_text(&pc.to_text()), pc);
         let mut in_window = KeyEdge { pc_menus: true, ..Default::default() };
         assert_eq!(in_window.key("i", true, false, false, &pc), Some(Sent::Open(0x0200_0000)));
@@ -2547,6 +2565,27 @@ mod tests {
         for r in ["menu_inventory", "menu_abilities", "menu_quests", "menu_cm", "menu_factions", "menu_summary", "menu_mail"] {
             assert!(menu_of(row_named(r).unwrap()).is_some(), "{r}");
         }
+    }
+
+    /// The PC interface's letters (`eqoamenu`): each opens its window there and is the
+    /// camera's still with a controller's; a row the player moved keeps its key, and the
+    /// letter it left is the camera's again.
+    #[test]
+    fn the_pc_interface_has_the_windows_on_letters() {
+        let b = Binds::default();
+        for (key, row) in [("i", "menu_inventory"), ("k", "menu_abilities"), ("j", "menu_quests"), ("l", "menu_groups"), ("b", "menu_eqoa"), ("alt+b", "eqoa_button")] {
+            let r = row_named(row).unwrap();
+            assert_eq!((b.profile_key(r, true), b.profile_alias(key, true)), (Some(key), Alias::Open(menu_of(r).unwrap())), "{row}");
+            assert_eq!((b.key(r), b.alias(key)), (None, Alias::Same), "{row} with a controller");
+        }
+        assert_eq!(b.profile_key(row_named("look_up").unwrap(), true), None);
+        let mut moved = Binds::default();
+        moved.bind_key_profile(row_named("menu_inventory").unwrap(), "y", true);
+        assert_eq!((moved.profile_alias("y", true), moved.profile_alias("i", true)), (Alias::Open(0x0200_0000), Alias::Same));
+        let mut own = Binds::default();
+        own.bind_key(row_named("hide_ui").unwrap(), "b");
+        assert_eq!(own.profile_alias("b", true), Alias::To("h"), "a key the player gave away stays given");
+        assert_eq!(own.profile_key(row_named("menu_eqoa").unwrap(), true), None);
     }
 
     /// The bars' slots (ticket 1913; bars 3 and 4, the server owner's of
@@ -2683,7 +2722,12 @@ mod tests {
         for id in ["attack", "walk_forward", "clear_target"] {
             assert_eq!(b.bind_row_button(row_named(id).unwrap(), l3), Moved::Already, "{id}");
         }
-        assert!(ROWS.iter().enumerate().filter(|(r, _)| takes_button(*r)).all(|(_, r)| r.pad == Pad::None && !r.keys.is_empty()));
+        assert!(ROWS.iter().enumerate().filter(|(r, _)| takes_button(*r)).all(|(k, r)| r.pad == Pad::None && (!r.keys.is_empty() || menu_of(k).is_some())), "a key's work or a window to open");
+        // the EQOA menu is on no button until one is given (jibrish, 2027-01-01)
+        let (mut own, menu) = (Binds::default(), row_named("menu_eqoa").unwrap());
+        assert_eq!((own.row_button(menu), own.key(menu)), (None, None));
+        own.bind_row_button(menu, l3);
+        assert_eq!((own.row_button(menu), own.row_of_button(l3)), (Some(l3), Some(menu)));
         for k in 0..ROWS.len() {
             if bar_slot(k).is_some() {
                 assert_eq!(b.bind_row_button(k, l3), Moved::Already, "a bar's slot takes no button");

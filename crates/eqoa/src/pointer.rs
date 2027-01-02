@@ -119,6 +119,11 @@ impl Hits {
         self.0.iter().rev().find(|h| h.1 == what).map(|(r, _)| [(r[0] + r[2]) as f32 / 2.0, (r[1] + r[3]) as f32 / 2.0])
     }
 
+    /// Where `what` was drawn last.
+    pub fn rect_of(&self, what: i32) -> Option<[f32; 4]> {
+        self.0.iter().rev().find(|h| h.1 == what).map(|(r, _)| r.map(|v| v as f32))
+    }
+
     /// What is under frame point `p`: the last drawn there.
     pub fn at(&self, p: [f32; 2]) -> Option<i32> {
         self.0.iter().rev().find(|(r, _)| inside(r.map(|v| v as f32), p, 0.0)).map(|h| h.1)

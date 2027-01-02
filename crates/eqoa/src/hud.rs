@@ -82,6 +82,8 @@ pub struct HudState {
     /// The group finder's icon at the minimap's corner (`groupfinder`), while the
     /// server has one: a pointer on it opens the finder.
     pub finder: Option<crate::groupfinder::Icon>,
+    /// the PC interface's EQOA button and its slots (`eqoamenu`), unless put away
+    pub eqoa: Option<crate::eqoamenu::Bar>,
     /// The quest tracker's quests (`tracker`), none while it is not up: drawn
     /// under the minimap, a pointer on it opens the quest journal.
     pub tracker: Vec<net::session::TrackedQuest>,
@@ -701,7 +703,8 @@ pub enum Pick {
     GroupFinder,
     /// the quest tracker (`tracker`): the quest journal opened
     Quests,
-    Settings,
+    /// the EQOA button, one of its slots (`eqoamenu`)
+    Eqoa(crate::eqoamenu::Hit),
     /// the DPS meter (`dpsmeter`): its title's view or Reset, or its rows
     Meter(crate::dpsmeter::Hit),
     /// one of One-Handed Mode's buttons
@@ -820,6 +823,12 @@ impl Hud {
     /// What is under frame point `p`, where the pieces were placed.
     pub fn pick(&self, p: [f32; 2]) -> Option<Pick> {
         self.hits.at(p).and_then(|i| self.picks.get(i as usize).copied())
+    }
+
+    /// The EQOA button's place, as it was last drawn.
+    pub fn eqoa_button(&self) -> Option<[f32; 4]> {
+        let i = self.picks.iter().position(|p| *p == Pick::Eqoa(crate::eqoamenu::Hit::Button))?;
+        self.hits.rect_of(i as i32)
     }
 
     /// `what` drawn over frame rectangle `r`, noted where the layer places
@@ -1007,16 +1016,20 @@ impl Hud {
             self.meter_panel = Some(([a[0], a[1], b[0], b[1]], p.shown.len(), p.room));
             crate::hudlayout::end(ui.ui, mark);
         }
-        if pc {
+        if let Some(b) = &s.eqoa {
+            use crate::eqoamenu::{self, Hit};
             ui.ui.anchor = Anchor::Right;
             ui.ui.vertical = Vertical::Bottom;
             let mark = crate::hudlayout::begin(ui.ui, Piece::Settings);
-            // as wide as a language's word for it asks, its right end kept
-            let word = wide("Settings");
-            let w = if lang::on() { (vui.string_width(ui, &word) + 20).max(94) } else { 94 };
-            let at = [630 - w, 414];
-            vui.blit_bar(ui, &word, [1.0; 4], at, 25, 26, w, 3, 1.0, 0, true);
-            self.note(ui, [at[0], at[1], at[0] + w, at[1] + 25], Pick::Settings);
+            eqoamenu::draw_bar(vui, ui, b);
+            let n = b.slots.len();
+            self.note(ui, eqoamenu::BUTTON, Pick::Eqoa(Hit::Button));
+            for i in 0..n {
+                self.note(ui, eqoamenu::slot_rect(i as i32, n), Pick::Eqoa(Hit::Slot(i as u8)));
+            }
+            if b.carrying && b.free {
+                self.note(ui, eqoamenu::slot_rect(-1, n), Pick::Eqoa(Hit::Free));
+            }
             crate::hudlayout::end(ui.ui, mark);
         }
         if s.mail {

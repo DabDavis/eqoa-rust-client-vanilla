@@ -671,6 +671,12 @@ impl ItemMenu {
         self.visible && self.focus == Focus::Edit
     }
 
+    /// The set name editor put up, as Prepare's menu does.
+    #[cfg(test)]
+    pub fn put_editor_up(&mut self) {
+        (self.visible, self.focus) = (true, Focus::Edit);
+    }
+
     /// The frame's four menus (`SetMenuA`..`D` point the tabs at them).
     pub fn set_built(&mut self, built: (Menus, [usize; 4])) {
         for (m, &k) in self.menus.iter_mut().zip(&built.1) {

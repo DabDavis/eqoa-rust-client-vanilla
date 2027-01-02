@@ -2315,6 +2315,11 @@ pub struct ClientOptions {
     /// on by default): the group finder's icon in the minimap's corner
     /// (`groupfinder::draw_icon`). Off, Community > Group Finder still opens it.
     pub finder_button: bool,
+    /// EQOA Button (jibrish, 2027-01-01; on by default): the PC interface's button for
+    /// everything and the slots beside it (`eqoamenu`), and what the slots hold. Off,
+    /// neither is there; the panel's own key still opens it.
+    pub eqoa_button: bool,
+    pub eqoa_slots: crate::eqoamenu::Slots,
     /// Map Pointer (petition 1848; the owner: "add as a toggle"): what the
     /// player's dart on the minimap and the map turns with, Facing (the way
     /// the character faces, as it always was; the default) or Camera (the
@@ -3051,6 +3056,8 @@ impl Default for ClientOptions {
             item_links_here: false,
             minimap_scroll: true,
             finder_button: true,
+            eqoa_button: true,
+            eqoa_slots: Default::default(),
             map_pointer: crate::map::Pointer::Facing,
             map_markers: true,
             map_towns: true,
@@ -3542,12 +3549,17 @@ impl ClientOptions {
         if !self.merc_numbers {
             s.push_str("merc_numbers=off\n");
         }
+        // the EQOA button's slots only when changed
+        if self.eqoa_slots != Default::default() {
+            s.push_str(&format!("eqoa_slots={}\n", self.eqoa_slots.to_text()));
+        }
         // the map's and the quests' only when off
         for (on, key) in [
             (self.map, "map"),
             (self.minimap, "minimap"),
             (self.minimap_scroll, "minimap_scroll"),
             (self.finder_button, "finder_button"),
+            (self.eqoa_button, "eqoa_button"),
             (self.map_markers, "map_markers"),
             (self.map_towns, "map_towns"),
             (self.map_new_quests, "map_new_quests"),
@@ -4189,6 +4201,9 @@ impl ClientOptions {
                 ("item_links_here", "off") => c.item_links_here = false,
                 ("minimap_scroll", "on") => c.minimap_scroll = true,
                 ("minimap_scroll", "off") => c.minimap_scroll = false,
+                ("eqoa_button", "on") => c.eqoa_button = true,
+                ("eqoa_button", "off") => c.eqoa_button = false,
+                ("eqoa_slots", v) => c.eqoa_slots = crate::eqoamenu::Slots::from_text(v),
                 ("finder_button", "on") => c.finder_button = true,
                 ("finder_button", "off") => c.finder_button = false,
                 ("map_pointer", v) => {
@@ -4535,6 +4550,7 @@ impl ClientOptions {
     pub(crate) fn with_interface(self, ui: Self) -> Self {
         Self {
             pc_mode: ui.pc_mode, pc_action_rows: ui.pc_action_rows, pc_cursor: ui.pc_cursor,
+            eqoa_button: ui.eqoa_button, eqoa_slots: ui.eqoa_slots,
             ability_bars: ui.ability_bars, stacked_bars: ui.stacked_bars,
             second_item_bar: ui.second_item_bar,
             spell_bar_opacity: ui.spell_bar_opacity, spell_bar_layout: ui.spell_bar_layout, utility_layout: ui.utility_layout,
@@ -5417,6 +5433,13 @@ pub fn bar_counts() -> bool {
 /// it.
 pub fn set_stat_window(on: bool) -> Result<(), String> {
     set_client(ClientOptions { stat_window: on, ..client() });
+    save_client()
+}
+
+/// The EQOA button's choices made on the HUD itself (`eqoamenu`: it shown or hidden, its
+/// slots, the DPS meter's switch), kept as Save Changes keeps them.
+pub fn keep_eqoa(c: ClientOptions) -> Result<(), String> {
+    set_client(ClientOptions { eqoa_button: c.eqoa_button, eqoa_slots: c.eqoa_slots, dps_meter: c.dps_meter, ..client() });
     save_client()
 }
 

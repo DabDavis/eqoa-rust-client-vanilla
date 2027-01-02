@@ -5,6 +5,20 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2027-01-02 · The EQOA button
+
+- **New in the PC interface: an EQOA button at the bottom right, where Settings was.** Click it or press **B**, and everything is there: your bags,
+  abilities, character, quests, map and groups, then mail, friends, guild, macros, options and the rest, each with its key.
+- **Put what you use most beside it.** Press and hold anything in the panel, and it comes off as an icon. Drop it on one of the slots to swap them. Right-click
+  adds something to a free slot, or takes it out.
+- A red mark tells you about new mail, training points to spend, or players asking to join your group.
+- **New keys in the PC interface: I for Inventory, K for Abilities, J for Quests, L for Group Finder.** Those keys turned the camera before; the right mouse
+  button, Home, End, Page Up and Page Down still do. Keys you have changed stay as you set them, and you can change these in Controls.
+- Windows opened with these keys or the button now close back to the game, not to the Start menu.
+- **Playing with a controller?** Nothing changes: no button, no panel. If you want the panel, put **EQOA Menu** on a button in Controls. The D-pad moves, ✕ selects and
+  △ closes it.
+- **Don't want it?** **Alt+B** hides the button and its slots, and shows them again. It is also in Extended > HUD > HUD Layout.
+
 ## 2027-01-02 · No more purple water at night
 
 - With Improved Water on, the sea at night is a dark moonlit blue under the violet sky, not purple, and so is the water your feet throw up.

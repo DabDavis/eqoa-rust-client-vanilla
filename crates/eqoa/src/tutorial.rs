@@ -360,6 +360,15 @@ pub fn words(t: Topic, w: &Way, s: &See, b: &Binds) -> (String, String) {
     // the same button in either hand
     let or = |f: u16, id: &str| if w.pad { g(f) } else { k(id) };
     let (attack, talk, menu) = (or(bit::CROSS, "attack"), or(bit::SQUARE, "talk"), or(bit::START, "start_menu"));
+    // the PC interface has the windows on keys of their own (`eqoamenu`)
+    let own = |id: &str| {
+        let at = binds::row_named(id).filter(|_| w.pc && !w.pad).and_then(|r| b.profile_key(r, true)).filter(|k| !k.is_empty());
+        at.map_or_else(String::new, |k| binds::display(k))
+    };
+    let window = |id: &str, with: &str, without: &str| {
+        let key = own(id);
+        if key.is_empty() { lang::fill(without, &[&menu]) } else { lang::fill(with, &[&key]) }
+    };
     // (a name is no word to translate)
     let item = |i: &Option<String>, with: &str, without: &str| i.as_ref().map_or_else(|| text(without), |n| lang::fill(with, &[n]));
     match t {
@@ -391,7 +400,7 @@ pub fn words(t: Topic, w: &Way, s: &See, b: &Binds) -> (String, String) {
         Topic::Map => (lang::fill("Press {} to open it. Look for these:", &[&k("map")]), String::new()),
         Topic::Wear => (
             item(&s.wear, "You can wear the {}.", "Wear what you find and earn."),
-            lang::fill("Press {}, choose Inventory, pick it, then Equip.", &[&menu]),
+            window("menu_inventory", "Press {}, pick it, then Equip.", "Press {}, choose Inventory, pick it, then Equip."),
         ),
         Topic::Fight => (
             lang::fill("{} picks a target. {} attacks.", &[&or(bit::R1, "next_target"), &attack]),
@@ -400,10 +409,10 @@ pub fn words(t: Topic, w: &Way, s: &See, b: &Binds) -> (String, String) {
         Topic::Rest => (text("Hurt? Step back and rest."), text("Health and power come back by themselves.")),
         Topic::Train => (
             text("Spend your training points."),
-            lang::fill("Press {}, choose Character, then Summary.", &[&menu]),
+            if w.pc && !w.pad && crate::settings::client().eqoa_button { text("Click EQOA at the bottom right, then Character.") } else { lang::fill("Press {}, choose Character, then Summary.", &[&menu]) },
         ),
         Topic::Abilities => (
-            lang::fill("Press {}, then choose Abilities.", &[&menu]),
+            window("menu_abilities", "Press {} to open it.", "Press {}, then choose Abilities."),
             // a server may have put them there already (a new character's, a quest's)
             match (w.pad, w.pc, s.unslotted) {
                 (false, true, true) => text("Put them on your bar. Keys 1 to 0 use them."),
@@ -416,7 +425,7 @@ pub fn words(t: Topic, w: &Way, s: &See, b: &Binds) -> (String, String) {
         ),
         Topic::Scroll => (
             item(&s.scroll, "You can learn {}.", "Scrolls teach you new abilities."),
-            lang::fill("Press {}, choose Inventory, pick it, then Use.", &[&menu]),
+            window("menu_inventory", "Press {}, pick it, then Use.", "Press {}, choose Inventory, pick it, then Use."),
         ),
         Topic::Shop => (text("Merchants in town sell new abilities."), text("New ones open at levels 4 and 8. They are cheap.")),
         Topic::Bind => (text("A Spiritmaster binds you to a town."), text("You return there when you die, or if you type /stuck.")),
@@ -1443,6 +1452,19 @@ mod tests {
         r.did(Topic::Move);
         r.take("A Tunic", "x");
         assert_eq!(r.go(3000), Some(Topic::First));
+    }
+
+    /// The PC interface's cards name its own window keys, and a pad's the Start menu.
+    #[test]
+    fn the_pc_cards_name_the_windows_keys() {
+        crate::settings::testing::reset(false);
+        let (b, s) = (Binds::default(), See::default());
+        let all = |w: &Way| [Topic::Wear, Topic::Scroll, Topic::Abilities].map(|t| { let (a, c) = words(t, w, &s, &b); a + " " + &c });
+        let pc = all(&PC);
+        assert!(pc[0].contains("Press I,") && pc[1].contains("Press I,") && pc[2].contains("Press K "), "{pc:?}");
+        for line in all(&Way { pc: false, ..PC }) {
+            assert!(line.contains("choose") && !line.contains("Press -"), "{line}");
+        }
     }
 
     /// `/tips all` is for reading: it ticks nothing, and the tutorial goes on after.
