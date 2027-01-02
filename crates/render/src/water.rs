@@ -98,7 +98,8 @@ pub(crate) struct WaterUniform {
     /// What moves in the water (`Ripples`): the middle of its map, the
     /// plane's height less the eye's, 1 when there is any.
     pub(crate) touched: [f32; 4],
-    /// The rain on the water, and the sun on the bottom.
+    /// The rain on the water, and the sun on the bottom; w 1 while the eye is
+    /// under it (`undersea` draws it then).
     pub(crate) weather: [f32; 4],
     /// The small ripples (`layers`).
     pub(crate) fine: [[f32; 4]; LAYERS.len()],
@@ -484,6 +485,18 @@ struct Armed {
     sources: wgpu::BindGroup,
 }
 
+/// `Water::copied`.
+pub(crate) struct Copied<'a> {
+    pub(crate) scene: &'a wgpu::TextureView,
+    pub(crate) depth: &'a wgpu::TextureView,
+    pub(crate) linear: &'a wgpu::Sampler,
+    pub(crate) touch: &'a wgpu::Texture,
+    pub(crate) grain: &'a wgpu::TextureView,
+    pub(crate) repeat: &'a wgpu::Sampler,
+    pub(crate) frame: (u32, u32),
+    pub(crate) copy: (u32, u32),
+}
+
 /// The water's pipelines, its group 0 and its copy.
 pub(crate) struct Water {
     /// Group 0 of its pipelines: the frame's uniform (binding 0, as the
@@ -519,7 +532,7 @@ pub(crate) struct Water {
     pub(crate) capture: Option<Capture>,
     armed: Option<Armed>,
     /// Whether this frame's copy was made (`take`), for `finish`'s count.
-    pub(crate) copied: Cell<u64>,
+    pub(crate) copies: Cell<u64>,
     format: wgpu::TextureFormat,
 }
 
@@ -652,7 +665,7 @@ impl Water {
             mirror_wanted: false,
             capture: None,
             armed: None,
-            copied: Cell::new(0),
+            copies: Cell::new(0),
             format,
         }
     }
@@ -804,6 +817,13 @@ impl Water {
         Some((m, d, a.copy))
     }
 
+    /// The opaque copy as made for this frame, and what else is read with it
+    /// (`undersea`).
+    pub(crate) fn copied(&self) -> Option<Copied<'_>> {
+        let (a, c) = (self.armed.as_ref()?, self.capture.as_ref()?);
+        Some(Copied { scene: &c.scene, depth: &c.depth, linear: &self.linear, touch: &self.touch.0, grain: &self.touch.1, repeat: &self.touch.2, frame: a.frame, copy: a.copy })
+    }
+
     /// The opaque copy, between the opaque layers and the blended ones.
     pub(crate) fn copy(&self, encoder: &mut wgpu::CommandEncoder) {
         let (Some(a), Some(c)) = (self.armed.as_ref(), self.capture.as_ref()) else { return };
@@ -823,7 +843,7 @@ impl Water {
         pass.set_pipeline(&self.copy);
         pass.set_bind_group(0, &a.sources, &[]);
         pass.draw(0..3, 0..1);
-        self.copied.set(self.copied.get() + 1);
+        self.copies.set(self.copies.get() + 1);
     }
 }
 

@@ -76,6 +76,10 @@ fn vs_lit_water(v: VsIn) -> LitOut {
         o.clip = frame.view_proj * vec4<f32>(o.rel, 1.0);
         o.ndc = o.clip.xyw;
     }
+    // (from under it the surface is `undersea`'s to draw)
+    if (water.weather.w > 0.5) {
+        o.clip = vec4<f32>(0.0, 0.0, 2.0, 1.0);
+    }
     return o;
 }
 

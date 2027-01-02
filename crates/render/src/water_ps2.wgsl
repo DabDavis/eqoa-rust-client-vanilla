@@ -50,6 +50,10 @@ fn vs_water(v: VsIn) -> WaterOut {
         o.clip = frame.view_proj * vec4<f32>(o.rel, 1.0);
     }
     o.misc = vec2<f32>(clamp((frame.fog.y - o.clip.w) / (frame.fog.y - frame.fog.x), 0.0, 1.0), seen);
+    // (from under it the surface is `undersea`'s to draw)
+    if (water.weather.w > 0.5) {
+        o.clip = vec4<f32>(0.0, 0.0, 2.0, 1.0);
+    }
     return o;
 }
 
