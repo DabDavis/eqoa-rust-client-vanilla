@@ -108,7 +108,8 @@ fn fs_water(i: WaterOut) -> @location(0) vec4<f32> {
     let lay = water_surface(rgb, alpha);
     rgb = lay.rgb;
     if (frame.fog_color.w > 0.5) {
-        rgb = mix(fog_rgb(sea.rel), rgb, storm_fog(fog, sea.rel));
+        let left = storm_fog(fog, sea.rel);
+        rgb = mix(water_air(sea.rel, left), rgb, left);
     }
     return water_bottom(vec4<f32>(rgb, lay.a), sea.rel, water_normal(face, ripples.slope), i.clip.xy, below, seen, fog);
 }

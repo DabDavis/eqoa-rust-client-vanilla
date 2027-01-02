@@ -242,6 +242,46 @@ fn two_river_sections_meet_without_a_lighting_step() {
     }
 }
 
+/// The game's clear night is violet, and the sea under it is not: neither the
+/// sky in its mirror, its foam and ripples nor the haze near by. Far off, where
+/// the fog has it all, it is the sky's own. A day's sky is mirrored as it is.
+#[test]
+fn a_violet_night_is_no_purple_sea() {
+    let Some(g) = gpu() else { return };
+    let proj = glam::camera::rh::proj::directx::perspective(60f32.to_radians(), 1.0, 0.1, 1000.0);
+    let eye = Vec3::new(0.0, 2.0, 18.0);
+    let at = glam::camera::rh::view::look_at_mat4(eye, Vec3::new(0.0, 0.0, 6.0), Vec3::Y);
+    // (22:00: the light comes from under the horizon; the fog a pixel's own,
+    // as one quad's corners are behind the eye)
+    let night = Vec3::new(90.0, 0.0, 255.0) / 255.0;
+    let mut water = quad(-HALF, HALF, HALF, 0.0, [0.1, 0.2, 0.2], layer(3, 220));
+    water.water_batches = vec![true];
+    let models = [quad(-HALF, HALF, HALF, -0.3, [0.0; 3], layer(0, 255)), water];
+    let violet = |c: [u8; 3]| c[0].min(c[2]) as i32 - c[1] as i32;
+    for lit in [false, true] {
+        let mut r = Renderer::new(&g.device, &g.queue, render::TARGET_FORMAT);
+        r.scroll_time = Some(1.25);
+        r.set_dynamic_lighting(&g.device, lit);
+        r.set_water(&g.device, &g.queue, true);
+        let mut grp = upload(&g, &mut r, &models);
+        let mut look = |sky: Vec3, fog: Option<(f32, f32, Vec3)>| {
+            let v = View { eye, sun: sky, ambient: Vec3::splat(0.3), sun_dir: Vec3::new(0.5, 0.87, 0.0), clear: sky, fog, storm_fog: 1.0, ..View::daylight(proj * at) };
+            about(&shot(&g, &mut r, &v, &mut grp), 32, 30)
+        };
+        for fog in [None, Some((1.0, 60.0, night))] {
+            let c = look(night, fog);
+            assert!(violet(c) < 4, "the night's sea, lit={lit}, fog={}: {c:?}", fog.is_some());
+        }
+        let far = look(night, Some((0.5, 1.0, night)));
+        assert!(violet(far) > 60, "the control: all fog, the sky's own, lit={lit}: {far:?}");
+    }
+    for c in [Vec3::new(0.4, 0.6, 1.0), Vec3::new(0.77, 0.36, 0.73), Vec3::new(1.0, 0.69, 0.22)] {
+        assert_eq!(render::moonlit(c), c, "a day's sky and a sunset's stay");
+    }
+    let moon = render::moonlit(night);
+    assert!(moon.x < moon.y && moon.y < moon.z, "{moon}");
+}
+
 #[test]
 fn it_draws_with_dynamic_lighting_and_both_shadows() {
     let Some(g) = gpu() else { return };

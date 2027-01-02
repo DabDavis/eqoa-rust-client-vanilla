@@ -58,7 +58,7 @@ pub mod ui;
 pub mod sealife;
 pub mod undersea;
 mod water;
-pub use water::{RIPPLE_CELL, RIPPLE_CELLS, Ripples, SEA_CELL, SEA_CELLS, Sea};
+pub use water::{RIPPLE_CELL, RIPPLE_CELLS, Ripples, SEA_CELL, SEA_CELLS, Sea, moonlit};
 
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};

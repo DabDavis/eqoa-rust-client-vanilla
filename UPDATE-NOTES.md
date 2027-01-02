@@ -5,6 +5,10 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2027-01-02 · No more purple water at night
+
+- With Improved Water on, the sea at night is a dark moonlit blue under the violet sky, not purple, and so is the water your feet throw up.
+
 ## 2027-01-02 · Built-in graphics: no work for what a wall hides
 
 - **On a PC with built-in graphics and Dynamic Lighting on, the game no longer lights what you can't see behind a wall or a hill.** It helps most indoors: on our test PC's built-in AMD graphics, a house in Freeport ran 8 to 30% faster, Freeport's docks 3 to 9%, open fields about 5%, and a Freeport street about the same.

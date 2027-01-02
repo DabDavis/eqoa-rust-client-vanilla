@@ -454,9 +454,27 @@ fn water_rain(rel: vec3<f32>, dx: vec2<f32>, dy: vec2<f32>) -> vec2<f32> {
 // which neither glow in the dark nor ignore a torch.
 var<private> water_lit: vec3<f32> = vec3<f32>(1.0);
 
+// `c`, a light or a sky, as the water shows it. From 19:00 to 5:00 the game's
+// clear sun and sky are violet (`vi::tod`), and the mirror and the foam took
+// that violet whole: a purple sea. As far as `c` is violet (its green under
+// both the others, and bluer than it is red: a sunset's rose stays) it is
+// moonlight on the water instead, as bright; every other colour stays. `water::moonlit` is the same for the drops.
+fn water_moonlit(c: vec3<f32>) -> vec3<f32> {
+    let violet = clamp((min(c.r, c.b) - c.g) / max(c.b, 0.0001) * 3.0, 0.0, 1.0) * clamp((c.b - c.r) / max(c.b, 0.0001) * 4.0, 0.0, 1.0);
+    return mix(c, vec3<f32>(0.765, 1.043, 1.391) * dot(c, vec3<f32>(0.299, 0.587, 0.114)), violet);
+}
+
+// The fog's colour on the water at `rel`, with `left` of the water seen
+// through it: the sky's own only where the fog has nearly all of it, so the
+// sea still meets the sky without a seam.
+fn water_air(rel: vec3<f32>, left: f32) -> vec3<f32> {
+    let air = fog_rgb(rel);
+    return mix(air, water_moonlit(air), smoothstep(0.0, 0.5, left));
+}
+
 // Foam in that light: white, so the light's brightness with the sky's colour.
 fn water_white() -> vec3<f32> {
-    return vec3<f32>(dot(water_lit, vec3<f32>(0.3, 0.55, 0.15))) * 0.95 + water_lit * 0.1 + water.sky.rgb * 0.3;
+    return vec3<f32>(dot(water_lit, vec3<f32>(0.3, 0.55, 0.15))) * 0.95 + water_lit * 0.1 + water_moonlit(water.sky.rgb) * 0.3;
 }
 
 fn water_glance(rgb: vec3<f32>, slope: vec2<f32>, sun_seen: f32) -> vec3<f32> {
@@ -468,7 +486,9 @@ fn water_glance(rgb: vec3<f32>, slope: vec2<f32>, sun_seen: f32) -> vec3<f32> {
     let g = lit / (1.0 + abs(lit) * 0.9);
     // a thin bright line where a ripple's crest faces the light
     let crest = smoothstep(0.42, 0.85, g);
-    return rgb * max(1.0 + g * 0.95, 0.12) + (water.sky.rgb * 0.3 * day + frame.sun.rgb * 0.12 * sun_seen) * crest * crest + (water.sky.rgb * 0.16 * day + frame.sun.rgb * 0.05 * sun_seen) * max(g, 0.0);
+    let sky = water_moonlit(water.sky.rgb) * day;
+    let sun = water_moonlit(frame.sun.rgb) * sun_seen;
+    return rgb * max(1.0 + g * 0.95, 0.12) + (sky * 0.3 + sun * 0.12) * crest * crest + (sky * 0.16 + sun * 0.05) * max(g, 0.0);
 }
 
 // What the sun draws on the bottom at `p` through the ripples: a net of
@@ -901,7 +921,7 @@ fn water_colour(base: vec3<f32>, rel: vec3<f32>, normal: vec3<f32>, slope: vec2<
     reflected.y = abs(reflected.y);
     // (with Improved Sky, both as it shades the sky the ray leaves toward)
     let horizon = select(sky_look(reflected, water.sky.rgb), fog_rgb(reflected), frame.fog_color.w > 0.5);
-    var mirror = mix(horizon, sky_look(reflected, water.sky.rgb), clamp(reflected.y, 0.0, 1.0));
+    var mirror = water_moonlit(mix(horizon, sky_look(reflected, water.sky.rgb), clamp(reflected.y, 0.0, 1.0)));
     let fresnel = 0.02 + 0.98 * pow(1.0 - clamp(dot(n, view), 0.0, 1.0), 5.0);
     // Character Reflections' water (`water_surface`): Fresnel alone, over the
     // light through the water; else the pilot's share, in the water's colour
@@ -943,7 +963,7 @@ fn water_colour(base: vec3<f32>, rel: vec3<f32>, normal: vec3<f32>, slope: vec2<
             let spread = clamp(water_gloss * 1.6, 0.0, 1.0);
             let glint = mix(pow(nh, 420.0) * 2.6 + pow(nh, 60.0) * 0.16, pow(nh, 36.0) * 0.42, spread);
             let clear = 1.0 - 0.85 * smoothstep(0.1, 0.5, water_rough);
-            let g = frame.sun.rgb * glint * sqrt(max(dot(n, toward_sun), 0.0)) * sun_seen * clear;
+            let g = water_moonlit(frame.sun.rgb) * glint * sqrt(max(dot(n, toward_sun), 0.0)) * sun_seen * clear;
             if (physical) {
                 water_glint = g;
             } else {

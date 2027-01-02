@@ -9921,7 +9921,7 @@ impl App {
                     // day's light; they light nothing
                     if let Some(wx) = weather.as_ref() {
                         let lift = g.renderer.water_lift(u32::MAX, Vec3::from(w.cam.walk.phys.position.to_array()));
-                        let day = (lights.0.ambient + lights.0.sun * 0.5).min(Vec3::ONE);
+                        let day = (lights.0.ambient + render::moonlit(lights.0.sun) * 0.5).min(Vec3::ONE);
                         g.renderer.strips.extend(wx.ripples.drops(lift, w.eye_position(), day));
                     }
                     if let Some(p) = play.as_mut() {
