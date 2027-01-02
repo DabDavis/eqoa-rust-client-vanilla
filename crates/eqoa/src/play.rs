@@ -15123,7 +15123,6 @@ impl Play {
                     // edge it moves, the bars do not (petition 2547)
                     let screen = crate::hudlayout::screen_x(r.ui, &m);
                     let m = crate::hudlayout::seal(r.ui, m);
-                    self.hud_menus.draw_name(vui, &mut r, now as i64, false, Some(screen), &name);
                     if pc { self.hud_menus.draw_hover_name(vui, &mut r, Some(screen), &name); }
                     if let Some(t) = &held_text { self.hud_menus.draw_held(vui, &mut r, t, Some(screen)); }
                     crate::hudlayout::end(r.ui, m);
@@ -15157,8 +15156,34 @@ impl Play {
                     } else {
                         self.hud_menus.hide_equipment();
                     }
+                    // the spell bars' name last, in their own place again: a bar the
+                    // player put over the block's top no longer covers it
+                    r.ui.anchor = Anchor::Right;
+                    r.ui.vertical = Vertical::Bottom;
+                    let m = crate::hudlayout::begin(r.ui, crate::hudlayout::Piece::SpellBars);
+                    let screen = crate::hudlayout::screen_x(r.ui, &m);
+                    let m = crate::hudlayout::seal(r.ui, m);
+                    self.hud_menus.draw_name(vui, &mut r, now as i64, false, Some(screen), &name);
+                    crate::hudlayout::end(r.ui, m);
                     (r.ui.anchor, r.ui.vertical) = (anchor, vertical);
+                    // every cell where the screen has it, for the d-pad: it
+                    // goes where the eye goes, wherever each bar was put
+                    {
+                        use crate::hudlayout::{Beyond, Piece, frame_point};
+                        let beyond = Beyond { side: r.ui.side(), top: r.ui.top() };
+                        self.hud_menus.note_nav(|kind, c| {
+                            let piece = match kind {
+                                0 => Piece::SpellBars,
+                                1 => Piece::EquipmentBar,
+                                _ => Piece::UtilityBars,
+                            };
+                            let a = frame_point(piece, [c[0] as f32, c[1] as f32], beyond);
+                            let z = frame_point(piece, [c[2] as f32, c[3] as f32], beyond);
+                            [a[0], a[1], z[0], z[1]]
+                        });
+                    }
                 } else {
+                    self.hud_menus.forget_nav();
                     self.hud_menus.hide_utility();
                     let m = crate::hudlayout::begin(r.ui, crate::hudlayout::Piece::QuickMenus);
                     self.hud_menus.draw(vui, &mut r, now as i64, &name);

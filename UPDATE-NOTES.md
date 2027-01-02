@@ -59,6 +59,17 @@ is put on the page by `.github/workflows/notes.yml`.
 
 - **In water, your jump button now swims you up.** Hold it to keep rising, or tap it to rise a little. It works in every camera view, with Space, V, or whatever key or controller button you put on Jump. The old ways to swim up still work.
 
+## 2027-01-01 · The d-pad goes where the bars are on your screen
+
+- **Fixed: with the bars on screen (Stacked Spell Bars, or the PC interface), the d-pad jumped between bars in an order
+  that had nothing to do with where they are.** It followed the old carousel's order, so after you moved a bar in Move
+  HUD, up could take you to a bar that sits to the left, or skip the one right above.
+- **Now the d-pad goes to the nearest slot in the direction you press**, wherever each bar is and whatever size you made
+  it. Past the last slot in a row it comes round to the first.
+- **On the PC interface the controller reaches rows 3 and 4 too**, and uses what is on them. Before, only the mouse or a
+  key could.
+- The carousel (bars not on screen) is unchanged.
+
 ## 2027-01-01 · Under the water
 
 - **Dive, and it looks like a sea.** With Improved Water on, you now see the surface from below, with the sky in a round window overhead. Shafts of sun come down, light dances on the
