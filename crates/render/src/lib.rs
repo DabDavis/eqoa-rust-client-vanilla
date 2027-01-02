@@ -2445,7 +2445,9 @@ impl Renderer {
     /// has a use for them.
     fn make_depth_first(&mut self, device: &wgpu::Device) {
         if self.first_wanted && self.lit_on && self.depth_first.is_none() {
-            self.depth_first = Some(depthfirst::DepthFirst::new(device, [&self.frame_layout, &self.material_layout, &self.palette_layout], self.skyglow.as_ref(), self.format));
+            #[cfg_attr(target_arch = "wasm32", allow(clippy::let_unit_value))]
+            let _lent = self.ahead.lend();
+            self.depth_first = Some(depthfirst::DepthFirst::new(device, [&self.frame_layout, &self.material_layout, &self.palette_layout], self.skyglow.is_some(), self.format));
         }
     }
 

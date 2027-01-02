@@ -92,7 +92,6 @@ pub(crate) struct Pipelines {
 
 pub(crate) struct SkyGlow {
     pipelines: Pipelines,
-    layout: wgpu::BindGroupLayout,
     buf: wgpu::Buffer,
     bg: wgpu::BindGroup,
     /// a material group's uniform the cloud's group is made with (unread)
@@ -102,19 +101,17 @@ pub(crate) struct SkyGlow {
 
 impl SkyGlow {
     /// Its pipelines, the depth tested by `compare`: always passed, or
-    /// (`depthfirst`) only where nothing solid was drawn.
-    pub(crate) fn pipelines(&self, device: &wgpu::Device, format: wgpu::TextureFormat, material_layout: &wgpu::BindGroupLayout, compare: wgpu::CompareFunction) -> Pipelines {
-        Self::make(device, format, &self.layout, material_layout, compare)
-    }
-
-    fn make(device: &wgpu::Device, format: wgpu::TextureFormat, layout: &wgpu::BindGroupLayout, material_layout: &wgpu::BindGroupLayout, compare: wgpu::CompareFunction) -> Pipelines {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("improved sky"), source: wgpu::ShaderSource::Wgsl(source().into()) });
-        let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("improved sky"), bind_group_layouts: &[Some(layout)], immediate_size: 0 });
-        let cloud_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("improved sky clouds"), bind_group_layouts: &[Some(layout), Some(material_layout)], immediate_size: 0 });
+    /// (`depthfirst`) only where nothing solid was drawn. Those are made ahead
+    /// of their use (`ahead`), so through `kept`.
+    pub(crate) fn pipelines(device: &wgpu::Device, format: wgpu::TextureFormat, material_layout: &wgpu::BindGroupLayout, compare: wgpu::CompareFunction) -> Pipelines {
+        let layout = &Self::layout(device);
+        let module = crate::kept::shader_module(device, wgpu::ShaderModuleDescriptor { label: Some("improved sky"), source: wgpu::ShaderSource::Wgsl(source().into()) });
+        let pl = crate::kept::pipeline_layout(device, &wgpu::PipelineLayoutDescriptor { label: Some("improved sky"), bind_group_layouts: &[Some(layout)], immediate_size: 0 });
+        let cloud_pl = crate::kept::pipeline_layout(device, &wgpu::PipelineLayoutDescriptor { label: Some("improved sky clouds"), bind_group_layouts: &[Some(layout), Some(material_layout)], immediate_size: 0 });
         use wgpu::{BlendComponent as C, BlendFactor as Fa, BlendOperation as Op};
         let keep = C { src_factor: Fa::Zero, dst_factor: Fa::One, operation: Op::Add };
         let make = |entry: &str, color: C, pl: &wgpu::PipelineLayout| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            crate::kept::render_pipeline(device, &wgpu::RenderPipelineDescriptor {
                 label: Some("improved sky"),
                 layout: Some(pl),
                 vertex: wgpu::VertexState { module: &module, entry_point: Some("vs_main"), compilation_options: Default::default(), buffers: &[] },
@@ -143,12 +140,16 @@ impl SkyGlow {
         Pipelines { mul, add, cloud }
     }
 
-    pub(crate) fn new(device: &wgpu::Device, format: wgpu::TextureFormat, material_layout: &wgpu::BindGroupLayout) -> Self {
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+    fn layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+        crate::kept::bind_group_layout(device, &wgpu::BindGroupLayoutDescriptor {
             label: Some("improved sky"),
             entries: &[crate::uniform_entry(0, wgpu::ShaderStages::VERTEX_FRAGMENT)],
-        });
-        let pipelines = Self::make(device, format, &layout, material_layout, wgpu::CompareFunction::Always);
+        })
+    }
+
+    pub(crate) fn new(device: &wgpu::Device, format: wgpu::TextureFormat, material_layout: &wgpu::BindGroupLayout) -> Self {
+        let layout = Self::layout(device);
+        let pipelines = Self::pipelines(device, format, material_layout, wgpu::CompareFunction::Always);
         let layer_buf = device.create_buffer(&wgpu::BufferDescriptor { label: Some("improved sky clouds"), size: 80, usage: wgpu::BufferUsages::UNIFORM, mapped_at_creation: false });
         let buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("improved sky"),
@@ -161,7 +162,7 @@ impl SkyGlow {
             layout: &layout,
             entries: &[wgpu::BindGroupEntry { binding: 0, resource: buf.as_entire_binding() }],
         });
-        SkyGlow { pipelines, layout, buf, bg, layer_buf, clouds: None }
+        SkyGlow { pipelines, buf, bg, layer_buf, clouds: None }
     }
 
     /// The look through the sky's view-projection `vp` at `time` seconds.

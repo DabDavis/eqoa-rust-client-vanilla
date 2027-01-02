@@ -183,7 +183,11 @@ fn the_renderer_compiles_nothing_the_thread_has() {
         let mut next = Renderer::new(&device, &queue, render::TARGET_FORMAT);
         let compiled = ahead::compiled();
         turn(&mut next, &device, &queue, Want { lit: true, ..Default::default() });
-        assert_eq!(ahead::compiled(), compiled + 10, "kept past its renderer");
+        // (a PC's built-in card draws the zones' depth first: one more, and a
+        // tested one of each of the sky's five and Improved Sky's three)
+        let info = adapter.get_info();
+        let first = info.device_type == wgpu::DeviceType::IntegratedGpu && matches!(info.backend, wgpu::Backend::Vulkan | wgpu::Backend::Dx12);
+        assert_eq!(ahead::compiled(), compiled + if first { 19 } else { 10 }, "kept past its renderer");
     }
 
     // changed while a thread is at it: that one stops, the next is begun, and

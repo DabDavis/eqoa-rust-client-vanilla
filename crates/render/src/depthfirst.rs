@@ -62,7 +62,8 @@ pub(crate) fn built_in(info: &wgpu::AdapterInfo) -> bool {
 }
 
 impl DepthFirst {
-    pub(crate) fn new(device: &wgpu::Device, layouts: [&wgpu::BindGroupLayout; 3], glow: Option<&skyglow::SkyGlow>, format: wgpu::TextureFormat) -> DepthFirst {
+    /// Its programs, Improved Sky's with them where there is one (`glow`).
+    pub(crate) fn new(device: &wgpu::Device, layouts: [&wgpu::BindGroupLayout; 3], glow: bool, format: wgpu::TextureFormat) -> DepthFirst {
         let module = crate::kept::shader_module(device, wgpu::ShaderModuleDescriptor { label: Some("lit"), source: wgpu::ShaderSource::Wgsl(placed(lit::LIT_WGSL).into()) });
         let layout = crate::kept::pipeline_layout(device, &wgpu::PipelineLayoutDescriptor {
             label: Some("depth first"),
@@ -71,7 +72,7 @@ impl DepthFirst {
         });
         let nothing_there = wgpu::CompareFunction::LessEqual;
         let sky = (0..5).map(|m| crate::model_pipeline_tested(device, &layout, &module, ("vs_main", "fs_main"), m, Some(nothing_there), format)).collect();
-        let glow = glow.map(|g| g.pipelines(device, format, layouts[1], nothing_there));
+        let glow = glow.then(|| skyglow::SkyGlow::pipelines(device, format, layouts[1], nothing_there));
         DepthFirst { solid: model_pipeline_depth(device, &layout, &module), sky, glow, drawn: Default::default() }
     }
 
