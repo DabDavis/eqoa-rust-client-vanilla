@@ -51,7 +51,7 @@ const HINT_RIGHT: i32 = 262;
 
 /// `text` in lines no wider than `width` by `measure`, broken at spaces (a
 /// word wider than the width alone on its line).
-fn wrap(text: &str, width: i32, measure: &dyn Fn(&str) -> i32) -> Vec<String> {
+pub(super) fn wrap(text: &str, width: i32, measure: &dyn Fn(&str) -> i32) -> Vec<String> {
     if let Some(rows) = crate::language::wrap(text, width, measure) {
         return rows;
     }

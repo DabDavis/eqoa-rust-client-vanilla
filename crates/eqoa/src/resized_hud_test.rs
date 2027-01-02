@@ -1052,7 +1052,85 @@ fn offline_group_finder() {
         p.group_finder_key(TRIANGLE, true);
         shot(&mut p, "closed");
         assert_eq!(p.mode, 0);
+        // the welcome's cards, and the finder after them
+        p.greet_group_finder();
+        for card in ["welcome-1", "welcome-2", "welcome-3", "welcome-after"] {
+            shot(&mut p, card);
+            p.group_finder_key(CROSS, true);
+        }
+        p.mode = 0;
+        shot(&mut p, "welcome-gone");
     }
+    crate::settings::testing::reset(false);
+    hudlayout::testing_reset();
+}
+
+/// The new player's tutorial, every card in each interface and by each kind of control.
+#[test]
+#[ignore = "manual real-disc offline GPU, the tutorial's cards"]
+fn offline_tutorial() {
+    let (lib, source, out) = offline_assets();
+    crate::settings::testing::reset(false);
+    hudlayout::testing_reset();
+    let mut p = fixture_play();
+    p.session.conn = None;
+    p.session.group_finder = true;
+    let mut world = World::new(lib, &source, &mut p);
+    for (tag, pc, size, keyboard, touched) in [("pc", true, (1280, 720), true, false), ("pad", false, (1280, 720), false, false), ("pad43", false, (640, 480), false, false), ("touch", false, (1280, 590), false, true)] {
+        crate::settings::set_ui_mode(pc).unwrap();
+        hudlayout::testing_reset();
+        p.mode = 0;
+        p.tutorial.boon = Some("4x experience for 4 hours".into());
+        p.tutorial_command("all");
+        let mut n = 0;
+        while p.tutorial.touring() {
+            n += 1;
+            assert!(n <= crate::tutorial::TOUR.len(), "{tag}: the tour does not end");
+            (p.keyboard, p.touched) = (keyboard, touched);
+            for _ in 0..4 { world.frame(&mut p, size); }
+            crate::texpack::write_png(&out.join(format!("tut-{tag}-{n}.png")), size.0, size.1, &world.pixels(&mut p, size)).unwrap();
+            assert!(p.tutorial_press(p.tutorial.hit(true)), "{tag} {n}");
+        }
+        assert_eq!(n, crate::tutorial::TOUR.len(), "{tag}");
+        // a new character's own: who has its first quest, and the way there
+        p.dump.player.level = 1;
+        p.session.quest_marks_offer = true;
+        p.session.quest_marks = vec![net::session::QuestMark { kind: 1, world: p.player.world as u8, x: p.last_pos[0] + 60.0, z: p.last_pos[2] + 30.0, npc: "Commander Nothard".into(),
+            quests: vec![net::session::MarkQuest { name: "The Militia Bracer".into(), levels: (1, 60), ..Default::default() }] }];
+        p.tutorial.begin();
+        for _ in 0..4 { world.frame(&mut p, size); }
+        crate::texpack::write_png(&out.join(format!("tut-{tag}-walk.png")), size.0, size.1, &world.pixels(&mut p, size)).unwrap();
+        p.last_pos[0] += 10.0;
+        for _ in 0..90 {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            world.frame(&mut p, size);
+        }
+        crate::texpack::write_png(&out.join(format!("tut-{tag}-quest.png")), size.0, size.1, &world.pixels(&mut p, size)).unwrap();
+        assert_eq!(p.tutorial.topic(), Some(crate::tutorial::Topic::Quest), "{tag}");
+        p.dump.player.level = 35;
+        // hidden, the bar says it still
+        assert!(p.tutorial_press(p.tutorial.hit(true)));
+        for _ in 0..4 { world.frame(&mut p, size); }
+        crate::texpack::write_png(&out.join(format!("tut-{tag}-small.png")), size.0, size.1, &world.pixels(&mut p, size)).unwrap();
+        p.tutorial_command("off");
+    }
+    // creation's last page with its Tutorial row: on, skipped, [OG]'s row, and alone
+    use crate::{pointer::key, pregame::client::create};
+    let form = net::session::NewChar { name: "Newcomer".into(), race: 0, city: 1, class: 0, ..create::blank_form() };
+    let size = (960, 720);
+    for (tag, offered, keys) in [("on", true, vec![]), ("off", true, vec![key::RIGHT]), ("og", true, vec![key::UP]), ("alone", false, vec![])] {
+        create::set_hardcore_offered(offered);
+        create::set_og_offered(offered);
+        world.frame(&mut p, size);
+        let ui = world.renderer.ui.as_mut().unwrap();
+        ui.begin(size);
+        let (vui, assets) = p.ui_parts().unwrap();
+        create::tests_review(vui, &mut assets.raster(ui), &form, &keys);
+        ui.end();
+        crate::texpack::write_png(&out.join(format!("tut-review-{tag}.png")), size.0, size.1, &world.pixels(&p, size)).unwrap();
+    }
+    create::set_hardcore_offered(false);
+    create::set_og_offered(false);
     crate::settings::testing::reset(false);
     hudlayout::testing_reset();
 }

@@ -5,6 +5,25 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2027-01-02 · A tutorial for your first ten levels
+
+- **New characters get a tutorial: 20 things to do, in four chapters, from your first steps to level 10.** One is up at a time, and
+  doing it moves you on: take a quest, hand it in, wear what you earned, win a fight, visit the coachman.
+- **It leads you to your class's quests**: who to talk to next, which way, and how far.
+- **It sends you to your town's Announcements stone for the free bonus XP** before your first quest pays, on servers that have it.
+- **Hide** makes it a small bar that still says what is next. **Later** puts one thing off, and it comes back. Your progress is kept
+  when you log out. On a controller, Select hides it and holding Select is Later.
+- **Type `/tips off` to pause it and `/tips` to go on.** `/tips all` shows every tip to read, on any character.
+- Don't want it at all? Turn **Show me the basics** off on the last page when you make the character.
+
+## 2027-01-02 · New characters choose how to play
+
+- **Making a character now ends with one question: PC, Controller or Original.** PC gives three rows of abilities, chat
+  tabs and item links. Controller gives three ability bars, chat tabs and item links. Original is the game's own screen.
+- Skip it with Triangle or Escape for Original. Nothing is picked when it opens, so pressing X too soon does nothing.
+- If you have played another character here, you can also take its settings.
+- You can change all of it later in Options. Characters you already have are not changed.
+
 ## 2027-01-02 · A world map that shows you where to go
 
 - **New: a list beside the map.** Your quests come first, then what is near you, each with how far and which way. Click one to see it and mark it.
@@ -149,6 +168,12 @@ is put on the page by `.github/workflows/notes.yml`.
 ## 2026-12-31 · The server list marks the test server
 
 - **The Heirloom Test Server is back**, and the server list shows **Test Server** in red.
+## 2026-12-31 · Group Finder: a short welcome
+
+- **The first time you're standing still with nothing going on, three picture cards show you the Group Finder**: how to
+  get into a group, and how to list your own. They come once, never in a fight or a group, and Not now closes them.
+- Fixed: after you registered from the Group menu or with `/lfg on`, Auto join stayed off the next time you pressed
+  Look for group. It is on again unless you turn it off yourself.
 
 ## 2026-12-30 · Touch controls: upright and sideways each keep their own layout
 

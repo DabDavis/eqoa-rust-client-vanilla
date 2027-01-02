@@ -44,6 +44,7 @@ mod misc;
 mod name;
 mod race;
 mod review;
+mod style;
 pub mod tables;
 
 use crate::client_image::ClientImage;
@@ -83,6 +84,8 @@ pub enum Msg {
     Look([i32; 4]),
     /// 267: create
     Create,
+    /// how the character is to be played (`style`): create, that way
+    Style(crate::playstyle::Style),
 }
 
 /// The page up.
@@ -93,6 +96,8 @@ pub enum Page {
     Name,
     Misc,
     Review,
+    /// the client's own, after Review's Create (`style`)
+    Style,
 }
 
 /// What the pages share besides the form: CLIENT's tables, the model in the
@@ -147,6 +152,9 @@ pub struct Create {
     name: name::NamePage,
     misc: misc::MiscPage,
     review: review::ReviewPage,
+    style: style::StylePage,
+    /// the keys down now
+    down: Vec<i32>,
     env: Env,
     keys: Vec<(i32, bool)>,
     /// 0x0012's answer, for the name page
@@ -172,6 +180,8 @@ impl Default for Create {
             name: name::NamePage::default(),
             misc: misc::MiscPage::default(),
             review: review::ReviewPage::default(),
+            style: style::StylePage::default(),
+            down: Vec::new(),
             env: Env::default(),
             keys: Vec::new(),
             random_name: None,
@@ -216,6 +226,13 @@ pub fn og_offered() -> bool {
     OG_OFFERED.with(|c| c.get())
 }
 
+/// Whether the last page asks how the character is to be played: of a player,
+/// not of a run a script plays (its presses know the game's pages only), but
+/// where `EQOA_PLAY_STYLE` asks for it.
+fn asks_style() -> bool {
+    crate::input::by_hand() || std::env::var_os("EQOA_PLAY_STYLE").is_some()
+}
+
 /// `VIWndCharCreateBlank::Reset`'s form: no name, city 0, and every choice
 /// -1 (the pages then take the race's defaults), no points spent.
 pub fn blank_form() -> NewChar {
@@ -251,6 +268,7 @@ impl Create {
         self.name.reset();
         self.misc.reset(&mut self.env);
         self.review.reset(&mut self.env);
+        self.style = style::StylePage::default();
     }
 
     /// The form as Create sent it (0x002B): what character select makes its
@@ -305,18 +323,23 @@ impl Create {
             if !self.open {
                 break;
             }
+            self.down.retain(|&k| k != key);
             if !down {
-                if self.page == Page::Name {
-                    self.name.key_up(key);
+                match self.page {
+                    Page::Name => self.name.key_up(key),
+                    Page::Style => self.style.key_up(key),
+                    _ => {}
                 }
                 continue;
             }
+            self.down.push(key);
             let msg = match self.page {
                 Page::Race => self.race.key(key, cx.now, &mut self.env, &mut sounds),
                 Page::Class => self.class.key(key, cx.now, &self.form, self.env.expansion, &mut sounds, cx.vui),
                 Page::Name => self.name.key(key, cx.now, cx.vui, &*cx.r, &self.form, session, &mut sounds),
                 Page::Misc => self.misc.key(key, cx.now, &mut self.env, stage.as_deref_mut(), &mut sounds),
                 Page::Review => self.review.key(key, &mut self.env, &mut sounds),
+                Page::Style => self.style.key(key, cx.now, &mut sounds),
             };
             if let Some(m) = msg {
                 out = self.message(m, session, cx.now);
@@ -333,7 +356,7 @@ impl Create {
                 Page::Class => self.class.activate(cx.now, &self.form, self.env.expansion, cx.vui),
                 Page::Name => self.name.activate(cx.now, cx.vui, &self.form),
                 Page::Misc => self.misc.activate(cx.now, &self.form, &self.env),
-                Page::Review => {}
+                Page::Review | Page::Style => {}
             }
         }
         self.env.show3d = false;
@@ -348,6 +371,7 @@ impl Create {
             }
             Page::Misc => self.misc.draw(cx, &mut self.env, stage, &self.form),
             Page::Review => self.review.draw(cx, &mut self.env, stage, &self.form),
+            Page::Style => self.style.draw(cx),
         }
         cx.cues.extend(sounds.drain(..).map(Cue::Ui));
         Out::Stay
@@ -375,6 +399,8 @@ impl Create {
                     self.misc.reactivate(&self.form, &mut self.env);
                     self.show(Page::Misc);
                 }
+                // its own way out is the game's interface, not back
+                Page::Style => {}
             },
             Msg::Race { race, sex, city } => {
                 if (race, sex) != (self.form.race, self.form.sex) {
@@ -406,6 +432,16 @@ impl Create {
                 self.form.options = self.misc.take_options();
                 self.show(Page::Review);
             }
+            // how it is to be played is asked first; not of an [OG] character,
+            // whose interface is the game's for good
+            Msg::Create if self.page != Page::Style && asks_style() && !(self.review.og && og_offered()) => {
+                self.style.open(now, &self.down, self.keyboard);
+                self.show(Page::Style);
+            }
+            Msg::Style(s) => {
+                crate::settings::keep_play_style(&self.form.name, s);
+                return self.message(Msg::Create, session, now);
+            }
             Msg::Create => {
                 // VIClient::CreateCharacter: the form goes out; character
                 // select takes the rest
@@ -416,6 +452,9 @@ impl Create {
                 self.form.hardcore = Some(self.review.hardcore && hardcore_offered());
                 // and [OG] (`net::hardcore`: written only to a server that offered it)
                 self.form.og = Some(self.review.og && og_offered());
+                // the tutorial, as the style page's switch has it; on where that page
+                // is not asked ([OG]: its first card can skip it)
+                crate::tutorial::want(&self.form.name, !self.style.skip_basics);
                 session.create_character(&self.form);
                 self.sent = self.form.clone();
                 return Out::Done;
@@ -461,6 +500,7 @@ impl Create {
             Page::Name => self.name.point(p),
             Page::Misc => self.misc.point(p),
             Page::Review => self.review.point(p),
+            Page::Style => self.style.point(p),
         }
     }
 
@@ -609,6 +649,19 @@ pub(crate) fn legend_sized(vui: &vi::ui::Vui, r: &mut dyn vi::ui::Raster, back: 
 /// A `Vui` for the pages' pointer tests: no words, and an atlas whose every
 /// entry is a 20 by 22 piece of itself (the pages' rows are as tall as their
 /// bars' art).
+/// Creation's last page on a raster, no model (an offline picture's).
+#[cfg(test)]
+pub(crate) fn tests_review(vui: &vi::ui::Vui, r: &mut dyn crate::ui::Layout, form: &NewChar, keys: &[i32]) {
+    let (mut p, mut env) = (review::ReviewPage::default(), Env::default());
+    for &k in keys {
+        p.key(k, &mut env, &mut Vec::new());
+    }
+    let res = crate::pregame::res::Res::new();
+    let mut shared = crate::pregame::Shared::default();
+    let mut cx = Ctx { now: 0, game_frame: true, vui, r, res: &res, shared: &mut shared, cues: &mut Vec::new(), music: &mut Vec::new(), gpu: None };
+    p.draw(&mut cx, &mut env, None, form);
+}
+
 #[cfg(test)]
 pub(crate) fn tests_vui() -> vi::ui::Vui {
     let atlas = (0..252).map(|i| vi::ui::UiTexEntry { x00: i, row: 0, uv0: [0, 0], uv1: [20, 22], mode: 0, alpha: 1.0, flags: 0 }).collect();
@@ -670,7 +723,8 @@ mod tests {
         c.message(Msg::Look([0, 1, 2, 3]), &mut s, 0);
         s.flush();
         let before = SENT.with(|v| v.borrow().len());
-        assert_eq!(c.message(Msg::Create, &mut s, 0), Out::Done);
+        assert_eq!((c.message(Msg::Create, &mut s, 0), c.page), (Out::Stay, Page::Style), "how it is played is asked first");
+        assert_eq!(c.message(Msg::Style(crate::playstyle::Style::Pc), &mut s, 0), Out::Done);
         s.flush();
         let after: Vec<Vec<u8>> = SENT.with(|v| v.borrow()[before..].to_vec());
         assert!(after.iter().any(|d| d.windows(5).any(|w| w == b"Arwen")), "0x002B went out with the name");

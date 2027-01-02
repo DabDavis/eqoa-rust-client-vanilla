@@ -137,7 +137,7 @@ pub struct Standing {
 
 impl Standing {
     /// Grouped with no one and not looking for players, so it may look for a group.
-    fn alone(&self) -> bool {
+    pub fn alone(&self) -> bool {
         self.may && self.mates.is_empty() && self.listed.is_none() || self.looking.is_some()
     }
 }
@@ -380,6 +380,9 @@ const CLOSE: i32 = 1005;
 const ABOVE: i32 = 1006;
 const BELOW: i32 = 1007;
 const SEAT: i32 = 1010;
+/// The welcome's buttons: the next card (the last one's: the finder), and away.
+const ON: i32 = 1020;
+const LATER: i32 = 1021;
 /// A row's own buttons: a group's Join (or Yes to one asking), and No.
 const YES: i32 = 2000;
 const NO: i32 = 3000;
@@ -483,6 +486,11 @@ pub struct FinderWnd {
     page: Page,
     /// auto join, as the player last set it for itself: on, till it is turned off
     auto: bool,
+    /// and as it is on the list of those looking, which another way there (the group search's
+    /// Register, `/lfg on`) may have left off: no choice of the player's to keep
+    live: Option<bool>,
+    /// the welcome's card that is up (`finderwelcome`)
+    welcome: Option<usize>,
     /// the list on the page: its first row, and how many it has
     list: (i32, i32),
     /// whose rows they are, whose is picked out, and those shown last
@@ -626,11 +634,24 @@ impl FinderWnd {
         self.sel = if f.standing.alone() && f.standing.looking.is_none() { LOOK_ROW } else { GROUPS };
     }
 
+    /// The window opened by the welcome: its cards, then the finder as `/lfg` opens it.
+    pub fn open_welcome(&mut self, vui: &Vui, r: &dyn Raster, f: &Finder, v: &View) {
+        self.open_looking(vui, r, f, v);
+        self.welcome = Some(0);
+    }
+
+    pub fn welcoming(&self) -> bool {
+        self.welcome.is_some()
+    }
+
+    /// Auto join as the page has it: the list's, while the player is on it.
+    fn joins(&self) -> bool {
+        self.live.unwrap_or(self.auto)
+    }
+
     /// The listing the server keeps is the one shown, but while a seat is chosen.
     pub fn take(&mut self, f: &Finder, v: &View) {
-        if let Some(auto) = f.standing.looking {
-            self.auto = auto;
-        }
+        self.live = f.standing.looking;
         if self.picker.is_some() {
             return;
         }
@@ -715,6 +736,9 @@ impl FinderWnd {
             };
         }
         let Some(hit) = self.hits.at(p) else { return Vec::new() };
+        if self.welcome.is_some() {
+            return vec![if hit == LATER { key::TRIANGLE } else { key::CROSS }];
+        }
         self.picked = None;
         match hit {
             FIND_TAB..=MINE_TAB => vec![key::CIRCLE; (hit - FIND_TAB - self.page as i32).rem_euclid(3) as usize],
@@ -775,6 +799,28 @@ impl FinderWnd {
             81 | 113 => key::SQUARE,
             k => k,
         };
+        if let Some(card) = self.welcome {
+            if !down {
+                return None;
+            }
+            let last = crate::finderwelcome::CARDS.len() - 1;
+            self.welcome = match k {
+                key::TRIANGLE => {
+                    cues.push(8);
+                    self.welcome = None;
+                    return Some(FinderUp::Close);
+                }
+                key::CROSS if card == last => {
+                    self.moved = Some(now); // a second press is not Look for group's
+                    None
+                }
+                key::CROSS | key::RIGHT => Some((card + 1).min(last)),
+                key::LEFT => Some(card.saturating_sub(1)),
+                _ => return None,
+            };
+            cues.push(if self.welcome == Some(card) { 9 } else { 11 });
+            return None;
+        }
         if let Some(p) = &mut self.picker {
             if !down {
                 return None;
@@ -847,9 +893,10 @@ impl FinderWnd {
                 let looking = f.standing.looking.is_some();
                 let up = match (self.page, self.sel) {
                     (Page::Players, _) => self.chosen().and_then(|id| f.players.iter().find(|l| l.id == id)).filter(|l| f.standing.may && !l.invited && !l.refused).map(|l| FinderUp::Invite(l.id)),
-                    (_, LOOK_ROW) if f.standing.alone() => Some(if looking { FinderUp::LookOff } else { FinderUp::Look(self.auto) }),
+                    (_, LOOK_ROW) if f.standing.alone() => Some(if looking { FinderUp::LookOff } else { FinderUp::Look(self.joins()) }),
                     (_, LOOK_AUTO_ROW) if f.standing.alone() => {
-                        self.auto = !self.auto;
+                        self.auto = !self.joins();
+                        self.live = looking.then_some(self.auto);
                         cues.push(11);
                         return looking.then_some(FinderUp::Look(self.auto));
                     }
@@ -958,6 +1005,9 @@ impl FinderWnd {
         self.hits.clear();
         crate::ui::window_backdrop(vui, r, 642);
         self.window.draw(vui, r);
+        if let Some(card) = self.welcome {
+            return self.draw_welcome(vui, r, card);
+        }
         let [x0, y0] = origin(&self.window, vui, r);
         let n = f.standing.asking.len();
         let players = f.players.len();
@@ -1008,6 +1058,36 @@ impl FinderWnd {
         if f.waiting {
             self.shown = None; // the first list moves nothing
         }
+    }
+
+    /// The welcome's card `card`: the picture, its headline, its words, which of them it is,
+    /// and the buttons.
+    fn draw_welcome(&mut self, vui: &Vui, r: &mut dyn Raster, card: usize) {
+        use crate::finderwelcome::{CARDS, SIZE, WHERE};
+        let [x0, y0] = origin(&self.window, vui, r);
+        let (c, last) = (&CARDS[card], card + 1 == CARDS.len());
+        let [w, h] = [WIDE, WIDE * SIZE[1] / SIZE[0]];
+        vui.fill_rectangle(r, [[x0 - 2, y0 - 2], [x0 + w + 2, y0 + h + 2]], EDGE);
+        r.stretch_blit(c.id, 0, [x0, y0], [w, h], [0, 0], SIZE, 3, 1.0);
+        // the headline, larger where the language leaves it room
+        let title = wide(&lang::text(c.title));
+        let wide_as = vui.string_width(r, &title).max(1);
+        let scale = (WIDE as f32 / wide_as as f32).clamp(0.6, 1.5);
+        let at = [x0 as f32 + (WIDE as f32 - wide_as as f32 * scale) / 2.0, (y0 + h + 10) as f32];
+        r.draw_string_scaled(at, UI_COLORS[0], &title, scale);
+        say(vui, r, &lang::text(c.words), [x0, y0 + h + 48], WIDE, UI_COLORS[0], 1);
+        if last {
+            say(vui, r, &lang::text(WHERE), [x0, y0 + h + 68], WIDE, UI_COLORS[0], 1);
+        }
+        let y = self.window.row_center(vui, r, ROWS - 1)[1] - 2;
+        for i in 0..CARDS.len() as i32 {
+            let x = x0 + 14 + 20 * i;
+            cell(vui, r, [x, y - 5, x + 11, y + 6], if i == card as i32 { GOLD } else { SOFT });
+        }
+        let on = [x0 + WIDE - 190, y - 15, x0 + WIDE, y + 15];
+        self.button(vui, r, &lang::text(if last { "Open Group Finder" } else { "Next" }), on, ON, true);
+        outline(vui, r, on);
+        self.button(vui, r, &lang::text("Not now"), [x0 + WIDE - 300, y - 15, x0 + WIDE - 198, y + 15], LATER, false);
     }
 
     /// A button: its words in the middle of a plate, gold when `on`.
@@ -1091,7 +1171,7 @@ impl FinderWnd {
             if self.sel == LOOK_ROW {
                 outline(vui, r, a);
             }
-            self.switch(vui, r, self.auto, [x0 + 364, y, x0 + WIDE, y + 28], LOOK_AUTO_ROW);
+            self.switch(vui, r, self.joins(), [x0 + 364, y, x0 + WIDE, y + 28], LOOK_AUTO_ROW);
             y += 38;
         }
         // one in a group may look, and join none till it leaves its own
@@ -1117,7 +1197,7 @@ impl FinderWnd {
         if n == 0 {
             let s = if f.waiting {
                 "Looking..."
-            } else if looking && self.auto {
+            } else if looking && self.joins() {
                 "You're on the list. You'll join the first group that fits."
             } else if looking {
                 "You're on the list. Groups can invite you."
@@ -1743,7 +1823,7 @@ pub(crate) mod tests {
         assert!(r.draw().iter().any(|s| s.contains("on the list")));
         assert_eq!(r.click(YES + LOOK_AUTO_ROW), Some(FinderUp::Look(false)));
         r.w.open(&vui(), &NullRaster, &r.f, &VIEW);
-        assert!(r.w.auto, "the server's word");
+        assert!(r.w.joins(), "the server's word");
         r.draw();
         assert_eq!(r.click(YES + LOOK_ROW), Some(FinderUp::LookOff));
         let mates = vec![Mate { name: "Bo".into(), class: 9, level: 21, seat: 0 }];
@@ -1758,6 +1838,49 @@ pub(crate) mod tests {
             r.press(key::UP);
         }
         assert_eq!(r.w.sel, SORT_ROW, "the rows over it are not there");
+    }
+
+    /// On the list without auto join by another way (the old Register, `/lfg on`), the page
+    /// says so; off it again, Look for group has auto join as the player keeps it. The
+    /// control: turned off by the player there, it stays off.
+    #[test]
+    fn another_ways_auto_join_is_not_the_players_choice() {
+        let mut r = Rig::new(Finder { standing: Standing { may: true, looking: Some(false), ..Default::default() }, ..Default::default() });
+        assert!(r.draw().iter().any(|s| s == "Auto join: Off"));
+        r.f.standing.looking = None;
+        r.w.take(&r.f, &VIEW);
+        assert!(r.draw().iter().any(|s| s == "Auto join: On"));
+        assert_eq!(r.click(YES + LOOK_ROW), Some(FinderUp::Look(true)));
+        r.f.standing.looking = Some(true);
+        r.w.take(&r.f, &VIEW);
+        r.draw();
+        assert_eq!(r.click(YES + LOOK_AUTO_ROW), Some(FinderUp::Look(false)));
+        r.f.standing.looking = None;
+        r.w.take(&r.f, &VIEW);
+        r.draw();
+        assert_eq!(r.click(YES + LOOK_ROW), Some(FinderUp::Look(false)), "the control");
+    }
+
+    /// The welcome's cards by the keys and by a click, back and on, the last one's button on
+    /// to Look for group; Not now closes. The control: opened the usual way there is none.
+    #[test]
+    fn the_welcome_leads_to_the_finder() {
+        let mut r = Rig::new(Finder { standing: Standing { may: true, ..Default::default() }, ..Default::default() });
+        assert!(!r.w.welcoming());
+        r.w.open_welcome(&vui(), &NullRaster, &r.f, &VIEW);
+        for (i, c) in crate::finderwelcome::CARDS.iter().enumerate() {
+            assert!(r.w.welcome == Some(i) && r.draw().iter().any(|s| s == c.words), "card {i}");
+            assert_eq!(if i == 0 { r.press(key::CROSS) } else { r.click(ON) }, None);
+        }
+        assert!(!r.w.welcoming() && r.draw().iter().any(|s| s == "Look for group"));
+        assert_eq!(r.press(key::CROSS), Some(FinderUp::Look(true)));
+        r.w.open_welcome(&vui(), &NullRaster, &r.f, &VIEW);
+        r.draw();
+        r.press(key::RIGHT);
+        r.press(key::LEFT);
+        r.press(key::LEFT);
+        assert_eq!(r.w.welcome, Some(0));
+        assert_eq!(r.click(LATER), Some(FinderUp::Close));
     }
 
     /// `/lfg` opens on Look for group, whatever else waits. The controls: opened by
