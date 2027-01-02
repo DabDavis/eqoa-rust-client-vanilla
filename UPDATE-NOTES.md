@@ -5,6 +5,11 @@ in the same push as the changes it describes. The dev release's page shows them
 (`release/notes.sh`, from `.github/workflows/dev.yml`); an edit to this file alone
 is put on the page by `.github/workflows/notes.yml`.
 
+## 2027-01-02 · Telling a household from a boxer
+
+- **The client now makes up a random ID once and sends it to the game server when you log in**, so that players who share an internet connection can be told from one player with several windows. It is only counted for now: no limit has changed.
+- The ID is random. Nothing about your computer, your files or you is read for it, and the server keeps only a scrambled copy while you play. It is kept as `device.txt` with your settings, or in your browser's storage.
+
 ## 2027-01-02 · A tutorial for your first ten levels
 
 - **New characters get a tutorial: 20 things to do, in four chapters, from your first steps to level 10.** One is up at a time, and

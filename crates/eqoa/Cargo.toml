@@ -134,6 +134,8 @@ web-sys = { version = "0.3.106", features = [
     "Blob",
     "BinaryType",
     "CloseEvent",
+    # a page's device id (`device`)
+    "Crypto",
     "console",
     "CssStyleDeclaration",
     "Document",

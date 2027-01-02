@@ -254,6 +254,17 @@ pub const OP_CRASH_REPORT: u16 = 0x7E65;
 /// u32 ticket, the petition it was filed as (0: not kept, and not to be sent
 /// again) ([`Session::crash_filed`]).
 pub const OP_CRASH_FILED: u16 = 0x7E66;
+/// go-eqoa-server's own, no retail message either: which device this client
+/// is on (`eqoa::device`), to tell a house's players from one player's
+/// windows. The server asks once the player is in the world, a u32 version (1)
+/// and [`DEVICE_TAG`] ([`Session::device_asked`]); the client answers a u32
+/// version (1), [`DEVICE_BYTES`] random bytes of its own and the tag. A server that never asks is told
+/// nothing.
+pub const OP_DEVICE: u16 = 0x7E6A;
+/// The length of a device's id.
+pub const DEVICE_BYTES: usize = 16;
+/// A fixed tag that ends both of [`OP_DEVICE`]'s messages.
+pub const DEVICE_TAG: [u8; 8] = [0x99, 0xe4, 0x0b, 0x34, 0x88, 0x87, 0x97, 0x2d];
 /// go-eqoa-server's own, no retail message either: more of each character at
 /// select (`selectinfo`), a u32 after the opcode, both ways. The server offers it
 /// (1) after the session's first character list; the client answers with its supported version and
@@ -2052,6 +2063,9 @@ pub struct Session {
     /// most bytes of each, for the game to send what it kept
     /// (`eqoa::crashfile`), which takes it.
     pub crash_offer: Option<usize>,
+    /// The server asked which device this is ([`OP_DEVICE`]), for the game to
+    /// answer (`eqoa::device`), which takes it.
+    pub device_asked: bool,
     /// The server's answers to the crash reports sent ([`OP_CRASH_FILED`]):
     /// each report's number and its ticket (0 not kept), for the game.
     pub crash_filed: Vec<(u32, u32)>,
@@ -2492,6 +2506,7 @@ impl Session {
             bug_reports: false,
             petition_text: PETITION_TEXT_DISC,
             crash_offer: None,
+            device_asked: false,
             crash_filed: Vec::new(),
             account_settings: None,
             account_list_due: false,
@@ -2850,6 +2865,13 @@ impl Session {
         let b = &note.as_bytes()[..end];
         let mut w = Writer::op(OP_BUG_NOTE);
         w.u32(1).u32(b.len() as u32).bytes(b);
+        self.send(&w.data);
+    }
+
+    /// [`OP_DEVICE`]: this device's id, to a server that asked.
+    pub fn send_device(&mut self, id: &[u8; DEVICE_BYTES]) {
+        let mut w = Writer::op(OP_DEVICE);
+        w.u32(1).bytes(id).bytes(&DEVICE_TAG);
         self.send(&w.data);
     }
 
@@ -4035,6 +4057,11 @@ impl Session {
                 if version != 0 && !r.error && most > 0 {
                     self.crash_offer = Some((most as usize).min(CRASH_REPORT_MOST));
                 }
+            }
+            // which device this is: the game answers (`device`)
+            OP_DEVICE => {
+                let version = r.u32();
+                self.device_asked |= version != 0 && !r.error;
             }
             // a crash report answered: the game lets it go
             OP_CRASH_FILED => {
@@ -6090,6 +6117,32 @@ mod tests {
         let m = ours(&mut s);
         let n = u32::from_le_bytes(m[0][6..10].try_into().unwrap()) as usize;
         assert!(n <= BUG_NOTE_MAX && n % 2 == 0 && m[0].len() == 10 + n, "cut on a character's edge: {n}");
+    }
+
+    // The device's question: kept for the game, a short one not, and answered
+    // with a version and the id's bytes as they are.
+    #[test]
+    fn device_question_and_answer() {
+        let sent = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let mut s = Session::connect_with(Box::new(Rec(sent.clone())), ([127, 0, 0, 1], 40000), ([127, 0, 0, 1], 10070), "test", [0; 32]).unwrap();
+        let ours = |s: &mut Session| -> Vec<Vec<u8>> {
+            s.flush();
+            let m = sent.borrow().iter().flat_map(|d| messages(d)).filter(|(ty, d)| *ty == 251 && d.get(1) == Some(&0x7E)).map(|(_, d)| d).collect();
+            sent.borrow_mut().clear();
+            m
+        };
+        ours(&mut s);
+        deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0x6A, 0x7E, 1, 0]);
+        assert!(!s.device_asked, "a short one");
+        deliver(&mut s, drdp::TYPE_GUARANTEED, vec![0x6A, 0x7E, 1, 0, 0, 0]);
+        assert!(s.device_asked);
+        assert_eq!(ours(&mut s), Vec::<Vec<u8>>::new(), "the game answers, not the session");
+        let id: [u8; DEVICE_BYTES] = std::array::from_fn(|i| i as u8 + 1);
+        s.send_device(&id);
+        let mut want = vec![0x6A, 0x7E, 1, 0, 0, 0];
+        want.extend(id);
+        want.extend(DEVICE_TAG);
+        assert_eq!(ours(&mut s), [want]);
     }
 
     // The crash report offer: taken with its most (this client's at most), a
